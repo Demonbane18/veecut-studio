@@ -1550,6 +1550,7 @@ fn find_material(
     let each = if wanted.len() * 2 <= MOST { 2 } else { 1 };
     // Moving footage first (Editor V1: 50 to 75 percent of the runtime moves), then stills.
     let mut finder = Finder::new(p, true);
+    finder.look_up(wanted.iter().map(|(.., subject)| *subject), progress);
     let mut found = Vec::new();
     for (run, shots, subject) in wanted {
         for _ in 0..each.min(shots) {
@@ -1561,7 +1562,7 @@ fn find_material(
             let files = by_run.entry(run).or_default();
             files.push(materials.len() - 1);
             if files.len() == 1 {
-                found.push(subject.tries[0].ask.clone());
+                found.push(subject.name().to_owned());
             }
         }
     }

@@ -174,6 +174,95 @@ pub(super) fn resolve(id: &str) -> Result<(Candidate, Vec<String>)> {
         .with_context(|| format!("Wikimedia Commons has no usable file with page id {id}"))
 }
 
+const WIKIPEDIA: &str = "https://en.wikipedia.org/w/api.php";
+
+#[derive(Deserialize)]
+struct Articles {
+    query: Option<ArticleQuery>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ArticleQuery {
+    normalized: Vec<Renamed>,
+    redirects: Vec<Renamed>,
+    pages: Vec<Article>,
+}
+
+/// "egg as food" is "Egg as food", and that leads to "Eggs as food".
+#[derive(Deserialize)]
+struct Renamed {
+    from: String,
+    to: String,
+}
+
+#[derive(Deserialize)]
+struct Article {
+    title: String,
+    /// The file name of its first picture, only when its licence is free.
+    pageimage: Option<String>,
+}
+
+/// The first picture of each article of the English Wikipedia, at most 50 of them, as candidates
+/// with the title that was asked for. Two calls, however many there are. An article that does not
+/// exist or has no photo is left out.
+pub(super) fn of_articles(titles: &[String]) -> Result<Vec<(String, Candidate)>> {
+    let list = titles.join("|");
+    let answer: Articles = get_json(
+        WIKIPEDIA,
+        &[
+            ("action", "query"),
+            ("format", "json"),
+            ("formatversion", "2"),
+            ("redirects", "1"),
+            ("prop", "pageimages"),
+            ("piprop", "name"),
+            ("pilimit", "50"),
+            ("pilicense", "free"),
+            ("titles", &list),
+        ],
+        &[],
+    )?;
+    let files = first_pictures(answer.query.unwrap_or_default(), titles);
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let names: Vec<String> = files
+        .iter()
+        .map(|(_, file)| format!("File:{file}"))
+        .collect();
+    let names = names.join("|");
+    let mut params = base("330");
+    params.push(("titles", &names));
+    let pages = ask(&params)?.query.map(|q| q.pages).unwrap_or_default();
+    let found: Vec<(String, Candidate)> = (pages.into_iter())
+        .filter_map(|page| {
+            let file = page.title.trim_start_matches("File:").replace(' ', "_");
+            Some((file, candidate(page, None)?.0))
+        })
+        .collect();
+    let of = |file: &String| found.iter().find(|(name, _)| name == file);
+    let files = files.into_iter();
+    Ok(files
+        .filter_map(|(title, file)| Some((title, of(&file)?.1.clone())))
+        .collect())
+}
+
+/// The file of each of `titles` that has one.
+fn first_pictures(answer: ArticleQuery, titles: &[String]) -> Vec<(String, String)> {
+    let follow = |title: &str, list: &[Renamed]| {
+        let renamed = list.iter().find(|renamed| renamed.from == title);
+        renamed.map_or_else(|| title.to_owned(), |renamed| renamed.to.clone())
+    };
+    (titles.iter())
+        .filter_map(|title| {
+            let page = follow(&follow(title, &answer.normalized), &answer.redirects);
+            let page = answer.pages.iter().find(|found| found.title == page)?;
+            Some((title.clone(), page.pageimage.clone()?))
+        })
+        .collect()
+}
+
 /// One API call; a busy search is retried once after a short pause.
 fn ask(params: &[(&str, &str)]) -> Result<Answer> {
     let mut answer: Answer = get_json(API, params, &[])?;
@@ -311,6 +400,31 @@ fn candidate(page: Page, audio: Option<MediaKind>) -> Option<(Candidate, Vec<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A live answer (en.wikipedia.org, 2026-12-25), trimmed.
+    const ARTICLES: &str = r#"{"batchcomplete":true,"query":{
+      "normalized":[{"fromencoded":false,"from":"kapre","to":"Kapre"}],
+      "redirects":[{"from":"Key (lock)","to":"Lock and key"}],
+      "pages":[
+        {"pageid":172336,"ns":0,"title":"Lock and key","pageimage":"Standard-lock-key.jpg"},
+        {"pageid":2,"ns":0,"title":"Kapre"},
+        {"pageid":3,"ns":0,"title":"Wallet","pageimage":"Wallet.jpg"},
+        {"ns":0,"title":"Nothing Of This","missing":true}]}}"#;
+
+    #[test]
+    fn an_article_gives_its_first_picture_under_the_name_it_was_asked_for() {
+        let answer: Articles = serde_json::from_str(ARTICLES).unwrap();
+        let titles = ["Wallet", "Key (lock)", "kapre", "Nothing Of This"].map(str::to_owned);
+        let files = first_pictures(answer.query.unwrap(), &titles);
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            files,
+            [
+                pair("Wallet", "Wallet.jpg"),
+                pair("Key (lock)", "Standard-lock-key.jpg")
+            ]
+        );
+    }
 
     /// Excerpt of live answers (2026-10-29), trimmed.
     const SAMPLE: &str = r#"{"batchcomplete":true,"query":{"pages":[

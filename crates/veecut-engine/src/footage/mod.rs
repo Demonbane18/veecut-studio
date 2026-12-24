@@ -360,6 +360,17 @@ pub fn search(query: &str, opts: &SearchOptions) -> Result<SearchResult> {
     Ok(out)
 }
 
+/// The first picture of each of these articles of the English Wikipedia, with its rights as Wikimedia
+/// Commons has them. Surer than a search where the article is known to be about the thing.
+pub fn of_articles(titles: &[String]) -> Result<Vec<(String, Candidate)>> {
+    let mut found = Vec::new();
+    for some in titles.chunks(50) {
+        let answer = commons::of_articles(some)?.into_iter();
+        found.extend(answer.map(|(title, c)| (title, c.tidy())));
+    }
+    Ok(found)
+}
+
 /// A downloaded file with its provenance.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fetched {

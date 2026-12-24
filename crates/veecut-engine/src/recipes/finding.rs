@@ -150,6 +150,17 @@ pub(crate) fn places(said: &Transcript, total: f64, share: Share) -> Vec<Place> 
     out
 }
 
+/// Whether an error says that this computer had no connection for a moment.
+fn gone(error: &anyhow::Error) -> bool {
+    let error = format!("{error:#}");
+    error.contains("could not reach") || error.contains("was interrupted")
+}
+
+/// Whether a file may be used without asking, and is large enough.
+fn usable(c: &Candidate) -> bool {
+    !c.flag && (c.width == 0 || c.width.min(c.height) >= 480)
+}
+
 /// How badly a found file suits a search, or nothing when it does not at all.
 fn fits(c: &Candidate, query: &Query, upright: bool, film: bool) -> Option<i32> {
     let title = c.title.to_lowercase();
@@ -176,8 +187,7 @@ fn fits(c: &Candidate, query: &Query, upright: bool, film: bool) -> Option<i32> 
     } else {
         query.names.iter().any(|name| has(name))
     };
-    let small = c.width > 0 && c.width.min(c.height) < 480;
-    if c.flag || !named || small {
+    if !named || !usable(c) {
         return None;
     }
     // A title about much else is mostly a picture of much else. "On the table" is not much.
@@ -207,9 +217,15 @@ fn fits(c: &Candidate, query: &Query, upright: bool, film: bool) -> Option<i32> 
     Some(bad)
 }
 
+type Search<'a> = Box<dyn FnMut(&str, &SearchOptions) -> Result<SearchResult> + 'a>;
+type LookUp<'a> = Box<dyn FnMut(&[String]) -> Result<Vec<(String, Candidate)>> + 'a>;
+
 /// Searches for one video: nothing twice, and no site that keeps failing.
 pub(crate) struct Finder<'a> {
-    search: Box<dyn FnMut(&str, &SearchOptions) -> Result<SearchResult> + 'a>,
+    search: Search<'a>,
+    look_up: LookUp<'a>,
+    /// The first pictures of the articles about what is named.
+    articles: HashMap<String, Candidate>,
     sites: Vec<Provider>,
     /// Failures in a row, by the place in [`Provider::ALL`].
     misses: [u8; Provider::ALL.len()],
@@ -229,7 +245,8 @@ pub(crate) struct Finder<'a> {
 impl<'a> Finder<'a> {
     /// `film`: moving pictures come first.
     pub fn new(p: &Project, film: bool) -> Self {
-        Self::with(p, film, Provider::available(), footage::search)
+        let sites = Provider::available();
+        Self::with(p, film, sites, footage::search, footage::of_articles)
     }
 
     fn with(
@@ -237,9 +254,12 @@ impl<'a> Finder<'a> {
         film: bool,
         sites: Vec<Provider>,
         search: impl FnMut(&str, &SearchOptions) -> Result<SearchResult> + 'a,
+        look_up: impl FnMut(&[String]) -> Result<Vec<(String, Candidate)>> + 'a,
     ) -> Self {
         Self {
             search: Box::new(search),
+            look_up: Box::new(look_up),
+            articles: HashMap::new(),
             sites,
             misses: Default::default(),
             answers: HashMap::new(),
@@ -256,6 +276,35 @@ impl<'a> Finder<'a> {
     /// Whether no site answered a single search.
     pub fn unanswered(&self) -> bool {
         self.asked > 0 && !self.answered
+    }
+
+    /// Asks once for all of `subjects` that have an article: that is quicker than a search for each,
+    /// and the first picture of an article about wallets is a wallet.
+    pub fn look_up<'s>(
+        &mut self,
+        subjects: impl Iterator<Item = &'s Subject>,
+        progress: &mut dyn FnMut(&str),
+    ) {
+        let mut titles: Vec<String> = subjects.filter_map(|s| s.article.clone()).collect();
+        titles.sort();
+        titles.dedup();
+        if titles.is_empty() {
+            return;
+        }
+        progress("Searching footage for the things you name");
+        self.asked += 1;
+        for again in 0..=TRIES {
+            std::thread::sleep(PAUSE * again);
+            match (self.look_up)(&titles) {
+                Ok(found) => {
+                    self.answered = true;
+                    self.articles = found.into_iter().collect();
+                    return;
+                }
+                Err(error) if gone(&error) && again < TRIES => {}
+                Err(error) => return self.warnings.push(format!("Wikipedia: {error:#}")),
+            }
+        }
     }
 
     /// Asks the sites once for `query`.
@@ -341,6 +390,12 @@ impl<'a> Finder<'a> {
 
     /// The best file for `subject` that this video does not have yet.
     fn next(&mut self, subject: &Subject, progress: &mut dyn FnMut(&str)) -> Option<Candidate> {
+        let article = subject.article.as_ref();
+        let mut article = article.and_then(|title| self.articles.remove(title));
+        article = article.filter(|c| usable(c) && self.used.insert(c.id.clone()));
+        if article.is_some() && !self.film {
+            return article;
+        }
         for query in &subject.tries {
             self.ask(query, progress);
             while self.offline > 0 && !self.sites.is_empty() && self.asked < SEARCHES {
@@ -352,7 +407,7 @@ impl<'a> Finder<'a> {
                 return Some(found.clone());
             }
         }
-        None
+        article
     }
 
     /// Finds, downloads and adds a picture of `subject` to the files of `p`.
@@ -367,7 +422,11 @@ impl<'a> Finder<'a> {
         // A file that is gone or too large is no reason to do without.
         for _ in 0..3 {
             let found = self.next(subject, progress)?;
-            let fetched = footage::fetch(ws, &found.id);
+            let mut fetched = footage::fetch(ws, &found.id);
+            if fetched.as_ref().is_err_and(gone) {
+                std::thread::sleep(PAUSE);
+                fetched = footage::fetch(ws, &found.id);
+            }
             match fetched
                 .and_then(|file| footage::add_to_project(ws, p, dir, &file, AssetRole::Broll))
             {
@@ -414,15 +473,17 @@ pub(crate) fn illustrate(
     let places = (places.into_iter().enumerate())
         // Those of a long video are spread over all of it.
         .filter(|(n, _)| all <= MOST || (n + 1) * MOST / all > n * MOST / all);
+    let places: Vec<Place> = places.map(|(_, place)| place).collect();
     let mut finder = Finder::new(p, false);
+    finder.look_up(places.iter().map(|place| &place.subject), progress);
     let mut made = Illustrated::default();
     let mut shots: Vec<(f64, f64, String)> = Vec::new();
-    for (_, place) in places {
+    for place in places {
         gate()?;
         let Some(asset) = finder.bring(ws, dir, p, &place.subject, progress) else {
             continue;
         };
-        made.found.push(place.subject.tries[0].ask.clone());
+        made.found.push(place.subject.name().to_owned());
         shots.push((place.from, place.to, asset));
     }
     let starts: Vec<f64> = shots.iter().skip(1).map(|shot| shot.0).collect();
@@ -587,7 +648,7 @@ mod tests {
             })
         };
         let sites = vec![Provider::Nasa, Provider::Commons, Provider::Openverse];
-        let mut finder = Finder::with(&p, false, sites, search);
+        let mut finder = Finder::with(&p, false, sites, search, |_| Ok(Vec::new()));
         let found: Vec<Option<String>> = subjects(&texts)
             .iter()
             .map(|subject| Some(finder.next(subject, &mut |_| {})?.id))
@@ -632,12 +693,47 @@ mod tests {
                 })
             };
             let sites = vec![Provider::Commons, Provider::Openverse];
-            let mut finder = Finder::with(&p, false, sites, search);
+            let mut finder = Finder::with(&p, false, sites, search, |_| Ok(Vec::new()));
             let found = finder.next(wallet, &mut |_| {}).is_some();
             (found, finder.unanswered())
         };
         assert_eq!(look(2), (true, false));
         assert_eq!(look(99), (false, true), "and it ends");
+    }
+
+    #[test]
+    fn everything_with_an_article_is_asked_for_at_once_and_searched_for_only_after() {
+        let p = Project::new("Script", VideoKind::Explainer, Canvas::vertical());
+        let said = ["my", "wallet", "keys", "wallet"];
+        let subjects = subjects(&said);
+        let mut searched = 0;
+        let mut looked = Vec::new();
+        let search = |_: &str, _: &SearchOptions| {
+            searched += 1;
+            Ok(SearchResult {
+                candidates: vec![candidate("commons:9", "Wallet on a table")],
+                warnings: Vec::new(),
+            })
+        };
+        let look_up = |titles: &[String]| {
+            looked.push(titles.to_vec());
+            anyhow::ensure!(looked.len() > 1, "could not reach en.wikipedia.org");
+            Ok(vec![
+                ("Wallet".into(), candidate("commons:1", "Portemonnaie")),
+                (
+                    "Key (lock)".into(),
+                    candidate("commons:2", "Standard lock key"),
+                ),
+            ])
+        };
+        let mut finder = Finder::with(&p, false, vec![Provider::Commons], search, look_up);
+        finder.look_up(subjects.iter(), &mut |_| {});
+        let mut next = |n: usize| finder.next(&subjects[n], &mut |_| {}).map(|c| c.id);
+        let found = [next(0), next(1), next(2)].map(Option::unwrap);
+        assert_eq!(found, ["commons:1", "commons:2", "commons:9"]);
+        drop(finder);
+        assert_eq!((searched, looked.len()), (1, 2), "again after a moment");
+        assert_eq!(looked[1], ["Key (lock)", "Wallet"]);
     }
 
     #[test]

@@ -19,178 +19,182 @@ pub(crate) enum Topic {
     Work,
 }
 
-/// Words people say, in English then Tagalog, and what to search for. The first word names it.
+/// What people say, what to search for, and an article.
+type Thing = (&'static str, &'static str, &'static str);
+
+/// Words people say, in English then Tagalog, what to search for, and the article of the English
+/// Wikipedia whose first picture shows it. The first word names it.
 #[rustfmt::skip]
-const THINGS: &[(Topic, &[(&str, &str)])] = &[
+const THINGS: &[(Topic, &[Thing])] = &[
     (Topic::Home, &[
-        ("keys key susi", "key ring"),
-        ("wallet wallets pitaka", "leather wallet"),
-        ("bag bags backpack purse", "backpack"),
-        ("door doors doorway pinto", "wooden door"),
-        ("window windows bintana", "house window"),
-        ("bowl bowls mangkok", "empty bowl"),
-        ("bed beds bedroom kama kwarto", "bedroom"),
-        ("pillow pillows unan", "pillow"),
-        ("house houses home bahay tahanan", "house"),
-        ("kitchen kusina", "kitchen"),
-        ("bathroom shower banyo", "bathroom"),
-        ("table tables mesa lamesa", "wooden table"),
-        ("chair chairs sofa couch upuan", "chair"),
-        ("clock alarm orasan relo", "alarm clock"),
-        ("clothes shirt shirts laundry damit labada", "clothes"),
-        ("shoes sneakers sapatos", "shoes"),
-        ("garbage trash basura", "garbage bin"),
-        ("lamp ilaw", "lamp"),
-        ("broom walis", "broom"),
-        ("umbrella payong", "umbrella"),
-        ("gift gifts regalo", "wrapped gift"),
+        ("keys key susi", "key ring", "Key (lock)"),
+        ("wallet wallets pitaka", "leather wallet", "Wallet"),
+        ("bag bags backpack purse", "backpack", "Backpack"),
+        ("door doors doorway pinto", "wooden door", "Door"),
+        ("window windows bintana", "house window", "Window"),
+        ("bowl bowls mangkok", "empty bowl", "Bowl"),
+        ("bed beds bedroom kama kwarto", "bedroom", "Bed"),
+        ("pillow pillows unan", "pillow", "Pillow"),
+        ("house houses home bahay tahanan", "house", "House"),
+        ("kitchen kusina", "kitchen", "Kitchen"),
+        ("bathroom shower banyo", "bathroom", "Bathroom"),
+        ("table tables mesa lamesa", "wooden table", "Table (furniture)"),
+        ("chair chairs sofa couch upuan", "chair", "Chair"),
+        ("clock alarm orasan relo", "alarm clock", "Alarm clock"),
+        ("clothes shirt shirts laundry damit labada", "clothes", "Clothing"),
+        ("shoes sneakers sapatos", "shoes", "Shoe"),
+        ("garbage trash basura", "garbage bin", "Waste container"),
+        ("lamp ilaw", "lamp", "Light fixture"),
+        ("broom walis", "broom", "Broom"),
+        ("umbrella payong", "umbrella", "Umbrella"),
+        ("gift gifts regalo", "wrapped gift", "Gift"),
     ]),
     (Topic::Money, &[
-        ("money cash pera salapi bayad gastos kita sweldo sahod", "cash money"),
-        ("peso pesos piso ₱", "philippine peso banknote"),
-        ("dollar dollars $", "dollar bills"),
-        ("coin coins barya sukli", "coins"),
-        ("savings piggy alkansya ipon mag-ipon nag-iipon makaipon makapag-ipon pag-iipon", "piggy bank"),
-        ("bank banks bangko", "bank building"),
-        ("credit utang", "credit card"),
-        ("gold ginto", "gold bars"),
-        ("market palengke merkado", "street market"),
-        ("shop store stores tindahan sari-sari negosyo", "small shop"),
-        ("groceries grocery supermarket", "supermarket"),
-        ("receipt receipts resibo", "receipt"),
-        ("calculator calculators budget badyet", "calculator"),
+        ("money cash pera salapi bayad gastos kita sweldo sahod", "cash money", "Banknote"),
+        ("peso pesos piso ₱", "philippine peso banknote", "Philippine peso"),
+        ("dollar dollars $", "dollar bills", "United States dollar"),
+        ("coin coins barya sukli", "coins", "Coin"),
+        ("savings piggy alkansya ipon mag-ipon nag-iipon makaipon makapag-ipon pag-iipon", "piggy bank", "Piggy bank"),
+        ("bank banks bangko", "bank building", "Bank"),
+        ("credit utang", "credit card", "Credit card"),
+        ("gold ginto", "gold bars", "Gold bar"),
+        ("market palengke merkado", "street market", "Marketplace"),
+        ("shop store stores tindahan sari-sari negosyo", "small shop", "Sari-sari store"),
+        ("groceries grocery supermarket", "supermarket", "Supermarket"),
+        ("receipt receipts resibo", "receipt", "Receipt"),
+        ("calculator calculators budget badyet", "calculator", "Calculator"),
     ]),
     (Topic::Tech, &[
-        ("phone phones cellphone smartphone smartphones iphone selpon telepono", "smartphone"),
-        ("laptop laptops", "laptop"),
-        ("computer computers pc kompyuter", "computer"),
-        ("keyboard keyboards", "computer keyboard"),
-        ("earphones earphone earbuds headphones headset", "earphones"),
-        ("charger chargers cable", "phone charger"),
-        ("battery batteries baterya", "battery"),
-        ("camera cameras kamera", "camera"),
-        ("microphone mic mikropono", "microphone"),
-        ("television tv telebisyon", "television"),
-        ("robot robots", "robot"),
-        ("wifi router internet", "wifi router"),
-        ("server servers", "server room"),
-        ("electricity kuryente", "power lines"),
+        ("phone phones cellphone smartphone smartphones iphone selpon telepono", "smartphone", "Smartphone"),
+        ("laptop laptops", "laptop", "Laptop"),
+        ("computer computers pc kompyuter", "computer", "Personal computer"),
+        ("keyboard keyboards", "computer keyboard", "Computer keyboard"),
+        ("earphones earphone earbuds headphones headset", "earphones", "Headphones"),
+        ("charger chargers cable", "phone charger", "Battery charger"),
+        ("battery batteries baterya", "battery", "Electric battery"),
+        ("camera cameras kamera", "camera", "Digital camera"),
+        ("microphone mic mikropono", "microphone", "Microphone"),
+        ("television tv telebisyon", "television", "Television set"),
+        ("robot robots", "robot", "Robot"),
+        ("wifi router internet", "wifi router", "Wireless router"),
+        ("server servers", "server room", "Server room"),
+        ("electricity kuryente", "power lines", "Overhead power line"),
     ]),
     (Topic::Sky, &[
-        ("moon", "moon"),
-        ("stars bituin", "starry sky"),
-        ("planet planets planeta", "planet"),
-        ("rocket rockets", "rocket launch"),
-        ("astronaut astronauts", "astronaut"),
-        ("satellite satellites", "satellite"),
-        ("telescope telescopes teleskopyo", "telescope"),
-        ("galaxy galaxies", "galaxy"),
-        ("asteroid asteroids", "asteroid"),
-        ("spacecraft", "spacecraft"),
-        ("sleep sleeping tulog matulog natutulog", "sleeping person"),
+        ("moon", "moon", "Moon"),
+        ("stars bituin", "starry sky", "Night sky"),
+        ("planet planets planeta", "planet", "Planet"),
+        ("rocket rockets", "rocket launch", "Rocket"),
+        ("astronaut astronauts", "astronaut", "Astronaut"),
+        ("satellite satellites", "satellite", "Satellite"),
+        ("telescope telescopes teleskopyo", "telescope", "Telescope"),
+        ("galaxy galaxies", "galaxy", "Galaxy"),
+        ("asteroid asteroids", "asteroid", "Asteroid"),
+        ("spacecraft", "spacecraft", "Spacecraft"),
+        ("sleep sleeping tulog matulog natutulog", "sleeping person", "Sleep"),
     ]),
     (Topic::Nature, &[
-        ("ocean oceans sea waves dagat alon", "ocean waves"),
-        ("beach beaches", "beach"),
-        ("mountain mountains bundok", "mountain"),
-        ("volcano volcanoes bulkan", "volcano"),
-        ("river rivers ilog", "river"),
-        ("rain ulan", "rain"),
-        ("storm storms typhoon bagyo", "typhoon"),
-        ("flood floods baha", "flood street"),
-        ("tree trees punongkahoy", "tree"),
-        ("forest forests gubat", "forest"),
-        ("plant plants halaman tanim", "potted plant"),
-        ("flower flowers bulaklak", "flowers"),
-        ("farm farmer farmers bukid magsasaka", "rice farmer"),
-        ("island islands isla", "island"),
-        ("fire apoy", "fire flames"),
-        ("sunrise sunset", "sunset"),
-        ("dog dogs aso", "dog"),
-        ("cat cats pusa", "cat"),
-        ("bird birds ibon", "bird"),
-        ("animal animals hayop", "animals"),
+        ("ocean oceans sea waves dagat alon", "ocean waves", "Wind wave"),
+        ("beach beaches", "beach", "Beach"),
+        ("mountain mountains bundok", "mountain", "Mountain"),
+        ("volcano volcanoes bulkan", "volcano", "Volcano"),
+        ("river rivers ilog", "river", "River"),
+        ("rain ulan", "rain", "Rain"),
+        ("storm storms typhoon bagyo", "typhoon", "Typhoon"),
+        ("flood floods baha", "flood street", "Flood"),
+        ("tree trees punongkahoy", "tree", "Tree"),
+        ("forest forests gubat", "forest", "Forest"),
+        ("plant plants halaman tanim", "potted plant", "Houseplant"),
+        ("flower flowers bulaklak", "flowers", "Flower"),
+        ("farm farmer farmers bukid magsasaka", "rice farmer", "Paddy field"),
+        ("island islands isla", "island", "Island"),
+        ("fire apoy", "fire flames", "Fire"),
+        ("sunrise sunset", "sunset", "Sunset"),
+        ("dog dogs aso", "dog", "Dog"),
+        ("cat cats pusa", "cat", "Cat"),
+        ("bird birds ibon", "bird", "Bird"),
+        ("animal animals hayop", "animals", "Animal"),
     ]),
     (Topic::Food, &[
-        ("food pagkain ulam meal meals", "plate of food"),
-        ("rice kanin bigas", "bowl of rice"),
-        ("coffee kape", "coffee cup"),
-        ("tea tsaa", "tea cup"),
-        ("water tubig", "glass of water"),
-        ("milk gatas", "milk glass"),
-        ("bread tinapay pandesal", "bread"),
-        ("egg eggs itlog", "eggs"),
-        ("chicken manok", "chicken dish"),
-        ("fish isda", "fish"),
-        ("meat karne pork baboy beef", "meat"),
-        ("vegetable vegetables gulay", "vegetables"),
-        ("fruit fruits prutas", "fruit"),
-        ("mango mangoes mangga", "mango"),
-        ("banana bananas saging", "banana"),
-        ("sugar asukal", "sugar"),
-        ("salt asin", "salt"),
-        ("breakfast almusal", "breakfast"),
-        ("restaurant restaurants karinderya", "restaurant"),
-        ("recipe luto magluto nagluluto", "cooking pan"),
+        ("food pagkain ulam meal meals", "plate of food", "Food"),
+        ("rice kanin bigas", "bowl of rice", "Cooked rice"),
+        ("coffee kape", "coffee cup", "Coffee"),
+        ("tea tsaa", "tea cup", "Tea"),
+        ("water tubig", "glass of water", "Drinking water"),
+        ("milk gatas", "milk glass", "Milk"),
+        ("bread tinapay pandesal", "bread", "Bread"),
+        ("egg eggs itlog", "eggs", "Egg as food"),
+        ("chicken manok", "chicken dish", "Fried chicken"),
+        ("fish isda", "fish", "Fish as food"),
+        ("meat karne pork baboy beef", "meat", "Meat"),
+        ("vegetable vegetables gulay", "vegetables", "Vegetable"),
+        ("fruit fruits prutas", "fruit", "Fruit"),
+        ("mango mangoes mangga", "mango", "Mango"),
+        ("banana bananas saging", "banana", "Banana"),
+        ("sugar asukal", "sugar", "Sugar"),
+        ("salt asin", "salt", "Salt"),
+        ("breakfast almusal", "breakfast", "Breakfast"),
+        ("restaurant restaurants karinderya", "restaurant", "Restaurant"),
+        ("recipe luto magluto nagluluto", "cooking pan", "Cooking"),
     ]),
     (Topic::Body, &[
-        ("brain brains utak", "human brain"),
-        ("eyes mata", "eyes close up"),
-        ("hands kamay", "hands"),
-        ("teeth ngipin toothbrush sipilyo", "toothbrush"),
-        ("skin balat", "skin care"),
-        ("hair buhok", "hair"),
-        ("gym exercise ehersisyo workout", "gym exercise"),
-        ("running jogging takbo", "running shoes"),
-        ("doctor doctors doktor", "doctor"),
-        ("nurse nurses nars", "nurse"),
-        ("hospital hospitals ospital", "hospital"),
-        ("medicine medicines pills gamot", "medicine pills"),
-        ("blood dugo", "blood test"),
+        ("brain brains utak", "human brain", "Human brain"),
+        ("eyes mata", "eyes close up", "Human eye"),
+        ("hands kamay", "hands", "Hand"),
+        ("teeth ngipin toothbrush sipilyo", "toothbrush", "Toothbrush"),
+        ("skin balat", "skin care", "Human skin"),
+        ("hair buhok", "hair", "Hair"),
+        ("gym exercise ehersisyo workout", "gym exercise", "Gym"),
+        ("running jogging takbo", "running shoes", "Running"),
+        ("doctor doctors doktor", "doctor", "Physician"),
+        ("nurse nurses nars", "nurse", "Nursing"),
+        ("hospital hospitals ospital", "hospital", "Hospital"),
+        ("medicine medicines pills gamot", "medicine pills", "Tablet (pharmacy)"),
+        ("blood dugo", "blood test", "Blood test"),
     ]),
     (Topic::People, &[
-        ("family pamilya", "family"),
-        ("children child kids bata anak", "children playing"),
-        ("baby sanggol", "baby"),
-        ("mother mom nanay", "mother and child"),
-        ("father dad tatay", "father and child"),
-        ("friends barkada kaibigan", "friends"),
-        ("crowd", "crowd of people"),
-        ("wedding kasal", "wedding"),
-        ("church simbahan", "church"),
-        ("birthday kaarawan", "birthday cake"),
-        ("concert konsiyerto", "concert"),
+        ("family pamilya", "family", "Family"),
+        ("children child kids bata anak", "children playing", "Child"),
+        ("baby sanggol", "baby", "Infant"),
+        ("mother mom nanay", "mother and child", "Mother"),
+        ("father dad tatay", "father and child", "Father"),
+        ("friends barkada kaibigan", "friends", "Friendship"),
+        ("crowd", "crowd of people", "Crowd"),
+        ("wedding kasal", "wedding", "Wedding"),
+        ("church simbahan", "church", "Church (building)"),
+        ("birthday kaarawan", "birthday cake", "Birthday cake"),
+        ("concert konsiyerto", "concert", "Concert"),
     ]),
     (Topic::Work, &[
-        ("book books libro aklat", "books"),
-        ("notebook notes kuwaderno notbuk", "notebook"),
-        ("paper papers papel", "paper"),
-        ("pen pens bolpen ballpen", "pen"),
-        ("pencil pencils lapis", "pencil"),
-        ("list checklist listahan", "checklist"),
-        ("calendar kalendaryo", "calendar"),
-        ("school schools paaralan eskwela", "classroom"),
-        ("teacher teachers guro titser", "teacher classroom"),
-        ("student students estudyante", "students"),
-        ("office offices opisina trabaho", "office desk"),
-        ("desk desks", "office desk"),
-        ("meeting meetings pulong", "business meeting"),
-        ("factory factories pabrika", "factory"),
-        ("car cars kotse sasakyan", "car"),
-        ("jeepney jeepneys jeep dyip", "jeepney"),
-        ("bus buses", "bus"),
-        ("motorcycle motorcycles motorsiklo motor", "motorcycle"),
-        ("bicycle bike bikes bisikleta", "bicycle"),
-        ("traffic trapik", "traffic jam"),
-        ("road roads street kalsada kalye", "street"),
-        ("airplane plane planes eroplano", "airplane"),
-        ("airport", "airport"),
-        ("train trains tren", "train"),
-        ("ship ships boat boats barko bangka", "ship"),
-        ("map maps mapa", "paper map"),
-        ("city cities lungsod siyudad", "city skyline"),
-        ("bridge bridges tulay", "bridge"),
-        ("building buildings gusali", "building"),
+        ("book books libro aklat", "books", "Book"),
+        ("notebook notes kuwaderno notbuk", "notebook", "Notebook"),
+        ("paper papers papel", "paper", "Paper"),
+        ("pen pens bolpen ballpen", "pen", "Pen"),
+        ("pencil pencils lapis", "pencil", "Pencil"),
+        ("list checklist listahan", "checklist", "Checklist"),
+        ("calendar kalendaryo", "calendar", "Calendar"),
+        ("school schools paaralan eskwela", "classroom", "Classroom"),
+        ("teacher teachers guro titser", "teacher classroom", "Teacher"),
+        ("student students estudyante", "students", "Student"),
+        ("office offices opisina trabaho", "office desk", "Office"),
+        ("desk desks", "office desk", "Desk"),
+        ("meeting meetings pulong", "business meeting", "Meeting"),
+        ("factory factories pabrika", "factory", "Factory"),
+        ("car cars kotse sasakyan", "car", "Car"),
+        ("jeepney jeepneys jeep dyip", "jeepney", "Jeepney"),
+        ("bus buses", "bus", "Bus"),
+        ("motorcycle motorcycles motorsiklo motor", "motorcycle", "Motorcycle"),
+        ("bicycle bike bikes bisikleta", "bicycle", "Bicycle"),
+        ("traffic trapik", "traffic jam", "Traffic congestion"),
+        ("road roads street kalsada kalye", "street", "Street"),
+        ("airplane plane planes eroplano", "airplane", "Airplane"),
+        ("airport", "airport", "Airport"),
+        ("train trains tren", "train", "Train"),
+        ("ship ships boat boats barko bangka", "ship", "Ship"),
+        ("map maps mapa", "paper map", "Map"),
+        ("city cities lungsod siyudad", "city skyline", "Skyline"),
+        ("bridge bridges tulay", "bridge", "Bridge"),
+        ("building buildings gusali", "building", "Building"),
     ]),
 ];
 
@@ -301,11 +305,11 @@ pub(super) fn singular(word: &str) -> &str {
 }
 
 /// The everyday thing a word names. "perang" is "pera" with the little word "na" on it.
-fn thing(word: &str) -> Option<(Topic, &'static str, &'static str)> {
+fn thing(word: &str) -> Option<(Topic, Thing)> {
     let find = |word: &str| {
         THINGS.iter().find_map(|(topic, rows)| {
-            let row = rows.iter().find(|(said, _)| listed(said, word))?;
-            Some((*topic, row.0, row.1))
+            let row = rows.iter().find(|(said, ..)| listed(said, word))?;
+            Some((*topic, *row))
         })
     };
     let linked = word
@@ -324,7 +328,9 @@ pub(crate) struct Subject {
     pub word: usize,
     /// How sure it is that a picture of it can be found; higher comes first.
     pub score: u8,
-    /// What to search for, best first: two or three tries.
+    /// The Wikipedia article about it, where that is sure to be about the same thing.
+    pub article: Option<String>,
+    /// What to search for, best first: one or two tries.
     pub tries: Vec<Query>,
 }
 
@@ -347,6 +353,13 @@ impl Query {
     }
 }
 
+impl Subject {
+    /// What it is called, in English.
+    pub fn name(&self) -> &str {
+        self.tries.last().map_or("", |query| query.ask.as_str())
+    }
+}
+
 /// Something other than an everyday thing is this good at the most and at the least.
 const NAME: u8 = 8;
 const NOUN: u8 = 5;
@@ -359,7 +372,7 @@ pub(crate) fn subjects(words: &[&str]) -> Vec<Subject> {
     // What keeps coming back says what a plain word is about: the boulders of Bennu, the craters of
     // the moon.
     let returns = (0..words.len()).filter(|i| {
-        let far = thing(&said[*i]).is_some_and(|(topic, ..)| topic == Topic::Sky);
+        let far = thing(&said[*i]).is_some_and(|(topic, _)| topic == Topic::Sky);
         far || names.iter().any(|(at, _)| at == i)
     });
     let anchor = (returns.clone())
@@ -382,7 +395,9 @@ pub(crate) fn subjects(words: &[&str]) -> Vec<Subject> {
         let name = names.iter().find(|(at, _)| *at == i).map(|(_, name)| name);
         let known = thing(&said[i]).filter(|_| !acts(words, &said, i));
         // "GOLD" is a mission, "Gold" is gold.
-        if let Some((topic, all, ask)) = known.filter(|_| name.is_none() || !capitals(words[i])) {
+        if let Some((topic, (all, ask, article))) =
+            known.filter(|_| name.is_none() || !capitals(words[i]))
+        {
             let own = all.split(' ').next().unwrap_or(ask);
             let names = (all.split(' '))
                 .chain(ask.split(' ').last())
@@ -405,6 +420,7 @@ pub(crate) fn subjects(words: &[&str]) -> Vec<Subject> {
             found.push(Subject {
                 word: i,
                 score: 10,
+                article: which.is_none().then(|| article.into()),
                 tries: match which {
                     Some(which) => vec![Query::plain(format!("{} {}", said[which], said[i]))],
                     None => [Some(ask), own].into_iter().flatten().map(query).collect(),
@@ -414,7 +430,11 @@ pub(crate) fn subjects(words: &[&str]) -> Vec<Subject> {
             // "Kennedy Space Center" and "Lunar Reconnaissance Orbiter" are one name each.
             let capital = |at: usize| words[at].starts_with(char::is_uppercase);
             let (mut first, mut last) = (i, i);
-            while last + 1 < words.len() && !stops(words[last]) && capital(last + 1) {
+            let number = |at: usize| said[at].parse::<u8>().is_ok();
+            while last + 1 < words.len()
+                && !stops(words[last])
+                && (capital(last + 1) || number(last + 1))
+            {
                 last += 1;
             }
             while first > 1
@@ -431,6 +451,12 @@ pub(crate) fn subjects(words: &[&str]) -> Vec<Subject> {
             found.push(Subject {
                 word: i,
                 score: NAME,
+                // "Mercury" alone is a planet, a metal or a god.
+                article: (last > first).then(|| {
+                    let name = words[first..=last].iter();
+                    let name = name.map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()));
+                    name.collect::<Vec<_>>().join(" ")
+                }),
                 tries,
             });
             i = last;
@@ -452,6 +478,7 @@ pub(crate) fn subjects(words: &[&str]) -> Vec<Subject> {
             found.push(Subject {
                 word: i,
                 score: NOUN + u8::from(pair) + u8::from(anchor.is_some()),
+                article: None,
                 tries: about.into_iter().chain([Query::plain(own)]).collect(),
             });
             i = last;
@@ -464,7 +491,7 @@ pub(crate) fn subjects(words: &[&str]) -> Vec<Subject> {
 /// What the whole of it is about, by the things that are named.
 pub(crate) fn topic(words: &[&str]) -> Option<Topic> {
     let mut times: Vec<(Topic, usize)> = Vec::new();
-    for (topic, ..) in words.iter().filter_map(|word| thing(&bare(word))) {
+    for (topic, _) in words.iter().filter_map(|word| thing(&bare(word))) {
         match times.iter_mut().find(|(known, _)| *known == topic) {
             Some((_, times)) => *times += 1,
             None => times.push((topic, 1)),
@@ -677,6 +704,20 @@ mod tests {
         assert_eq!(
             said("Itago mo ang perang papel sa ilalim ng unan."),
             ["perang", "papel", "unan"]
+        );
+    }
+
+    #[test]
+    fn an_article_is_named_only_where_it_is_sure_to_be_about_the_same() {
+        let words =
+            "My keys. The first Apollo 11 crew saw the Apollo program and geomagnetic storms.";
+        let words: Vec<&str> = words.split_whitespace().collect();
+        let found = subjects(&words);
+        let articles: Vec<Option<&str>> = found.iter().map(|s| s.article.as_deref()).collect();
+        assert_eq!(
+            articles,
+            [Some("Key (lock)"), Some("Apollo 11"), None, None],
+            "Apollo alone is a god: {found:?}"
         );
     }
 

@@ -78,15 +78,17 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Name tags, end cards, the headings of an explainer and "8× SPEED" come without a dark box, and so do the captions of a tutorial. The ones with a box are cards in **Text**. Edits you already have look as before.
 - An agent uses only free voices until you set `agents_may_pay = true` under `[voices]` in `config.toml`, and one that VeeCut starts cannot download a voice for you. Studio says "may cost" beside a Gemini or ElevenLabs voice, and where your script goes.
 - `veecut record` works only in a terminal, so no agent can open your microphone.
-- Skills is a window of pictures: paste a link or drop a folder or `.zip`, see each look on your own edit, apply it, and search what others made. It warns about a missing licence and asks before it adds something that is not marked safe.
-- **Save this look** keeps the captions, colors and other parts this edit changed, under any name you type.
+- **Skills** is now **Styles**, a window of pictures: paste a link or drop a folder or `.zip`, see each style on your own edit with a plain line about it, apply it, and search what others made. It warns about a missing licence and asks before it adds something that is not marked safe. The skills only your AI agent uses are in Connections.
+- **Save this style** keeps the captions, colors and other parts this edit changed, under any name you type.
 - Media > Generate asks for the price first and then says it on the button that spends it. Choose the shape, start from a picture by dropping it on the form, and see what you made before as pictures.
 - A project that uses anything new since 0.3.1 is saved in project format 5. Older versions say it needs a newer VeeCut instead of dropping parts of it. Other projects are saved exactly as before.
 
 - What VeeCut asks you to check is written in plain words with the time it is about, for example "The caption at 0:14 is hidden". Commands stand beside it on the command line only, and in `review_help` with `--json`.
-- What is left to check has a button that does it, such as **Add a title**, and goes away by itself once it is done.
+- What is left to check has a button that does it, such as **Show all of it**, and goes away by itself once it is done. A missing opening title is a suggestion in the prompt box and no longer something to check.
 - An export is named after your project: "My trip.mp4", then "My trip 2.mp4".
-- Connections is one short list with the agents most people use first.
+- Connections says what an AI agent is good for and begins with the one that is free without an account.
+- One name for one thing: **Ratio** is the format of the video, **Mask** cuts a clip out in a shape, and a shape is a star or an arrow. Punch-ins are **Zooms**, Backwards is **Reverse**, Treatment is **Mood**, a `.cube` file is a **Color file**, and Claude Code is **Claude**.
+- **Text** opens on its colorful titles. With a caption selected, its looks stand once on the screen, larger. Words behind a person have **Auto size**.
 - The sample recording says **Make a first cut**, the name of the button.
 
 ### Fixed

@@ -33,10 +33,17 @@ const PALETTES: [(Topic, [(u32, u32); 4]); 9] = [
     (Topic::Work,   [(0x2C2F3A, 0x191B23), (0x4A5164, 0x333848), (0xC25B3F, 0x8F402F), (0xE8D9B8, 0xC9B286)]),
 ];
 
-/// Where the far, the middle and the near disc stand in an upright video: how far their middle is
-/// from the middle of the picture, in its widths and heights, and how large they are, in its
-/// heights. The near one never comes near the words.
+/// Where the far, the middle and the near disc stand: how far their middle is from the middle of
+/// the picture, in its widths and heights, and how large they are, in its heights. The near one is
+/// as bright as the words, so it stays above them, also on its way.
 const PLACES: [[(f32, f32, f32); 3]; 5] = [
+    [(-0.35, -0.28, 1.00), (0.42, 0.32, 0.62), (0.30, -0.35, 0.20)],
+    [(0.32, -0.32, 1.06), (-0.44, 0.27, 0.58), (-0.32, -0.37, 0.24)],
+    [(0.10, 0.44, 1.00), (-0.48, -0.30, 0.60), (0.34, -0.31, 0.21)],
+    [(-0.42, 0.22, 1.08), (0.36, -0.42, 0.60), (-0.26, -0.38, 0.25)],
+    [(0.40, 0.12, 1.00), (-0.34, 0.46, 0.66), (-0.36, -0.33, 0.21)],
+];
+5] = [
     [(0.35, -0.30, 1.00), (-0.45, 0.34, 0.62), (0.34, 0.36, 0.22)],
     [
         (-0.32, -0.34, 1.06),
@@ -71,8 +78,8 @@ fn own(words: &[&str]) -> usize {
     })
 }
 
-/// Where the discs of layer `layer` are from the first to the last second. `turned` is a wide
-/// video, `first` the arrangement it begins with.
+/// Where the disc of `layer` is from the first to the last second. `first` is the arrangement it
+/// begins with.
 fn keys(starts: &[f64], total: f64, layer: usize, first: usize, aspect: f32) -> Vec<Key> {
     let mirrored = if (first / PLACES.len()).is_multiple_of(2) {
         1.0
@@ -85,12 +92,8 @@ fn keys(starts: &[f64], total: f64, layer: usize, first: usize, aspect: f32) -> 
         let (from, to) = (at(place), at(place + 1));
         let mix = |a: f32, b: f32| a + (b - a) * drift;
         let (x, y, size) = (mix(from.0, to.0), mix(from.1, to.1), mix(from.2, to.2));
-        // The same picture lying on its side.
-        let (x, y, scale) = if aspect > 1.0 {
-            (y, -x, size * aspect)
-        } else {
-            (x, y, size)
-        };
+        // Larger where the sides are far apart.
+        let scale = size * if aspect > 1.0 { 1.4 } else { 1.0 };
         // The shape fills the canvas; this makes it round.
         Key {
             x: x * mirrored,
@@ -225,6 +228,9 @@ mod tests {
                     let far = (pair[1].x - pair[0].x).abs() + (pair[1].y - pair[0].y).abs();
                     assert!(far > 0.001, "it stands still from {}", pair[0].t);
                 }
+                let near = item.id.ends_with('3');
+                let low = keys.iter().map(|key| key.y + key.scale / 2.0);
+                assert!(!near || low.fold(-1.0, f32::max) < -0.09, "behind the words");
             }
         }
     }

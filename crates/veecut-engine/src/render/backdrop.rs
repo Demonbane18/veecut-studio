@@ -201,12 +201,14 @@ fn copy_around(src: &[u8], target: &mut Pixmap, hole: Option<Hole>) {
 /// Scales the opaque `small` up into `target` with bilinear taps, outside `hole`.
 fn enlarge(small: &[u8], sw: usize, sh: usize, target: &mut Pixmap, hole: Option<Hole>) {
     let (w, h) = (target.width() as usize, target.height() as usize);
-    // The two source lines around output pixel `i` and how far between them it is, 0 to 256.
-    let tap = |i: usize, from: usize, to: usize| {
-        let at = ((2 * i + 1) * from * 128 / to).saturating_sub(128);
-        let near = (at >> 8).min(from - 1);
-        (near, (near + 1).min(from - 1), (at & 255) as u32)
+    // The two source lines around output pixel `i` and how far between them it is, 0 to 255.
+    // In 16.16 steps, so no pixel pays for a division.
+    let tap = |i: usize, step: usize, from: usize| {
+        let at = (i * step + step / 2).saturating_sub(1 << 15);
+        let near = (at >> 16).min(from - 1);
+        (near, (near + 1).min(from - 1), (at >> 8) as u32 & 255)
     };
+    let (across, down) = ((sw << 16) / w, (sh << 16) / h);
     // Red and blue, and green and alpha, are weighed two at a time.
     let lerp = |a: u32, b: u32, f: u32| {
         const PAIR: u32 = 0x00ff_00ff;
@@ -216,10 +218,10 @@ fn enlarge(small: &[u8], sw: usize, sh: usize, target: &mut Pixmap, hole: Option
     };
     let small = small.as_chunks::<4>().0;
     around(target, hole, |y, cols, out| {
-        let (y0, y1, fy) = tap(y, sh, h);
+        let (y0, y1, fy) = tap(y, down, sh);
         let (top, bottom) = (&small[y0 * sw..], &small[y1 * sw..]);
         for (x, p) in cols.zip(out.as_chunks_mut::<4>().0) {
-            let (x0, x1, fx) = tap(x, sw, w);
+            let (x0, x1, fx) = tap(x, across, sw);
             let at = |row: &[[u8; 4]], x: usize| u32::from_le_bytes(row[x]);
             let a = lerp(at(top, x0), at(top, x1), fx);
             let b = lerp(at(bottom, x0), at(bottom, x1), fx);

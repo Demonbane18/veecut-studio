@@ -4,6 +4,7 @@ use super::*;
 use crate::graphics::{self, Graphics};
 use crate::project::{CaptionMode, Item, ItemBody, Rect, TextPreset, TrackKind};
 use crate::recipes::{self, EditRequest};
+use crate::transcript::TranscriptWord;
 
 fn plain(word: &str) -> String {
     word.chars()
@@ -713,6 +714,8 @@ fn styles_apply_by_their_short_name() {
 #[test]
 fn starting_over_brings_back_the_recipes_draft() {
     let desk = desk();
+    let error = desk.refuses("start_over");
+    assert!(error.contains("no first draft"), "{error}");
     let source = desk
         .p
         .asset_path(desk.file.parent().unwrap(), &desk.p.assets[0]);
@@ -740,6 +743,8 @@ fn starting_over_brings_back_the_recipes_draft() {
             .unwrap_err()
             .is::<NothingToDo>()
     );
+    made.keep("caption_style color=#FFE100");
+    assert_eq!(made.run("start_over").project.tracks, draft.tracks);
     for ask in [
         "remove_captions",
         "add_title text=Oops",
@@ -761,10 +766,19 @@ fn starting_over_brings_back_the_recipes_draft() {
     corrected.save(&words).unwrap();
     let again = made.run("start_over");
     assert_eq!(projects(), before);
-    // A try leaves the corrections alone. The draft's own words come once it is saved.
+    // A try leaves the corrections alone. The draft's own words come once it is saved, and the
+    // edit that Undo goes back to still has the corrected ones.
     assert_eq!(made.words(), corrected);
     again.keep_words(&dir).unwrap();
-    assert_eq!(made.words(), heard);
+    let words = |p: &Project| -> Vec<Vec<TranscriptWord>> {
+        let heard = recipes::heard(&dir, p).unwrap();
+        heard
+            .into_iter()
+            .map(|transcript| transcript.words)
+            .collect()
+    };
+    assert_eq!(words(&again.project), [heard.words]);
+    assert_eq!(words(&made.p), [corrected.words]);
     assert_eq!(length(&again.project), length(&draft));
     assert_eq!(text(&again.project), text(&draft));
 }

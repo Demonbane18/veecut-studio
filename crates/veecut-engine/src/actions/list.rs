@@ -2,18 +2,24 @@
 //!
 //! An action is listed only when [`super::run`] can do it.
 
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
 use anyhow::{Context, Result, bail};
+use serde_json::Value;
 
 use super::said::Said;
-use super::{Action, Edit, FileKind, Group, Input, InputKind, Report, clock, nothing, quote};
+use super::{
+    Action, Edit, FileKind, Group, Input, InputKind, Report, Scene, clock, nothing, quote,
+};
 use crate::captions;
 use crate::graphics::{self, FaceFit};
-use crate::project::{AssetRole, ItemBody, Project, TrackKind, VideoKind};
+use crate::project::{Asset, AssetRole, ItemBody, PROJECT_FILE, Project, TrackKind, VideoKind};
 use crate::recipes::{self, EditRequest, REVIEW_PREFIX, SUMMARY_PREFIX, count};
 use crate::render::{self, Quality, RenderOptions};
 use crate::transcript::Transcript;
 use crate::workspace::relink;
-use crate::{footage, qa};
+use crate::{footage, qa, speak, transcribe};
 
 use VideoKind::{
     Clips, Documentary, Explainer, Podcast, Promo, TalkingHeadLong, TalkingHeadShort, Tutorial,
@@ -1437,44 +1443,94 @@ pub(super) fn choice_label(action: &str, input: &str, id: &str) -> &'static str 
     }
 }
 
+/// Where the first draft of an edit is.
+enum Draft {
+    /// Among the saved versions.
+    Saved(Box<Project>),
+    /// The recipe made one, and it is no longer among them.
+    Gone,
+    /// Nothing made one: the edit was put together by hand.
+    Never,
+}
+
+fn first_draft(scene: &Scene) -> Result<Draft> {
+    let made = |p: &Project| p.markers.iter().any(|m| m.note.starts_with(SUMMARY_PREFIX));
+    let saved = scene.ws.snapshots(scene.dir())?;
+    let versions = saved.iter().map(PathBuf::as_path).chain([scene.file]);
+    // A recipe saves an empty project first. Without a version before it, the first one with the
+    // recipe's notes can be a later one: the oldest versions go when there are many, and a copied
+    // project starts without any.
+    let mut older = false;
+    for version in versions.filter_map(|file| Project::load(file).ok()) {
+        if made(&version) && !version.main().items.is_empty() {
+            return Ok(match older {
+                true => Draft::Saved(version.into()),
+                false => Draft::Gone,
+            });
+        }
+        older = true;
+    }
+    Ok(match made(scene.project) {
+        true => Draft::Gone,
+        false => Draft::Never,
+    })
+}
+
 /// Goes back to the draft the recipe made. While the first saved versions are still there that is
 /// the very same draft; after that the recipe runs again on the same recordings.
 pub(super) fn start_over(edit: &mut Edit) -> Result<Report> {
-    let made = |p: &Project| p.markers.iter().any(|m| m.note.starts_with(SUMMARY_PREFIX));
-    let dir = edit.scene.dir();
-    let snapshots = edit.scene.ws.snapshots(dir)?;
-    let intact = snapshots
-        .first()
-        .and_then(|first| first.file_stem()?.to_str()?.parse::<u64>().ok())
-        == Some(1);
-    let draft = if intact {
-        snapshots
-            .iter()
-            .filter_map(|file| Project::load(file).ok())
-            .find(|p| made(p) && !p.main().items.is_empty())
-    } else {
-        None
-    };
-    let was = made(&edit.p);
-    if let Some(draft) = draft {
-        if draft.tracks == edit.p.tracks && draft.canvas == edit.p.canvas {
-            return nothing("This still is the first draft.");
+    let now = edit.scene.project;
+    let draft = match first_draft(edit.scene)? {
+        Draft::Saved(draft) => *draft,
+        Draft::Gone => again(edit)?,
+        Draft::Never => {
+            bail!("There is no first draft to go back to. Undo takes back one change at a time.")
         }
-        edit.p = Project {
-            name: edit.p.name.clone(),
-            ..draft
-        };
-    } else if intact && was {
+    };
+    // Files somebody added to the project change nothing in the edit.
+    let same = Project {
+        name: now.name.clone(),
+        assets: now.assets.clone(),
+        sources: now.sources.clone(),
+        faces: now.faces.clone(),
+        ..draft.clone()
+    };
+    if same == *now {
         return nothing("This still is the first draft.");
-    } else {
-        again(edit)?;
     }
+    edit.p = Project {
+        name: now.name.clone(),
+        ..draft
+    };
     edit.look_at = Some(0.0);
     Ok(("Back to the first draft".into(), None))
 }
 
+/// Bytes the speech model needs before [`start_over`] can run the recipe again.
+pub(super) fn start_over_downloads(scene: &Scene) -> Option<u64> {
+    if !matches!(first_draft(scene), Ok(Draft::Gone)) {
+        return None;
+    }
+    let p = scene.project;
+    let listens = |asset: &&Asset| match asset.role {
+        AssetRole::Source | AssetRole::Voice => {
+            asset.has_audio && !matches!(p.kind, Vlog | Promo | Clips)
+        }
+        AssetRole::Music => p.kind == VideoKind::MusicVideo,
+        _ => false,
+    };
+    // The sample recording and VeeCut's own voices bring their words along.
+    let unknown = |asset: &&Asset| {
+        let file = p.asset_path(scene.dir(), asset);
+        recipes::sample::transcript(&file, &asset.id).is_none()
+            && speak::words_of(&file, &asset.id).is_none()
+    };
+    p.assets.iter().filter(listens).find(unknown)?;
+    transcribe::download_size(&recipes::transcribe_options(None).ok()?)
+}
+
 /// Runs the recipe for this kind of video on the same recordings and takes over its draft.
-fn again(edit: &mut Edit) -> Result<()> {
+fn again(edit: &mut Edit) -> Result<Project> {
     let (ws, dir) = (edit.scene.ws, edit.scene.dir());
     let p = &edit.p;
     if p.kind == VideoKind::Clips {
@@ -1505,29 +1561,136 @@ fn again(edit: &mut Edit) -> Result<()> {
         edit.stop,
     )?;
     let made = report.projects.first().context("the recipe made nothing")?;
-    let taken = (|| -> Result<Project> {
-        let draft = Project::load(&made.join(crate::project::PROJECT_FILE))?;
-        // The draft's words belong to its assets, so they come along.
-        edit.transcripts.clear();
-        for file in Transcript::paths(made)? {
-            let name = file.file_name().context("a transcript has a name")?;
-            let words = (
-                name.to_string_lossy().into_owned(),
-                Transcript::load(&file)?,
-            );
-            edit.transcripts.push(words);
-        }
-        Ok(draft)
-    })();
+    let taken = take_over(edit, made);
     // The recipe's own folder was only a place to work in.
     for folder in &report.projects {
         let _ = std::fs::remove_dir_all(folder);
     }
-    edit.p = Project {
-        name: edit.p.name.clone(),
-        ..taken?
+    taken
+}
+
+/// The draft in the folder `made`, for the folder of this edit, with its words in
+/// `edit.transcripts`. A recording keeps the id it has here, unless other words were heard in it
+/// this time: undo goes back to an edit that still needs the old ones.
+fn take_over(edit: &mut Edit, made: &Path) -> Result<Project> {
+    let dir = edit.scene.dir();
+    let draft = Project::load(&made.join(PROJECT_FILE))?;
+    let load = |folder: &Path| -> Result<Vec<(String, Transcript)>> {
+        let named = |file: &PathBuf| {
+            let name = file.file_name().context("a transcript has a name")?;
+            Ok((name.to_string_lossy().into_owned(), Transcript::load(file)?))
+        };
+        Transcript::paths(folder)?.iter().map(named).collect()
     };
-    Ok(())
+    let saved = load(dir).unwrap_or_default();
+    let words = load(made)?;
+    let real = |file: PathBuf| std::fs::canonicalize(&file).unwrap_or(file);
+    let known: Vec<(String, PathBuf)> = (edit.p.assets.iter())
+        .map(|asset| (asset.id.clone(), real(edit.p.asset_path(dir, asset))))
+        .collect();
+    let mut ids: BTreeMap<String, String> = BTreeMap::new();
+    for asset in &draft.assets {
+        let file = real(draft.asset_path(made, asset));
+        let heard = words.iter().find(|(_, words)| words.asset == asset.id);
+        let fits = |id: &String| {
+            let old = saved.iter().find(|(_, words)| words.asset == *id);
+            heard.zip(old).is_none_or(|((_, new), (_, old))| {
+                let same = Transcript {
+                    asset: id.clone(),
+                    ..new.clone()
+                };
+                same == *old
+            })
+        };
+        let free = |id: &String| !ids.values().any(|taken| taken == id);
+        let here = known.iter().filter(|(_, path)| *path == file);
+        let id = here
+            .map(|(id, _)| id)
+            .find(|id| free(id) && fits(id))
+            .cloned();
+        let id = id.unwrap_or_else(|| {
+            let taken = |id: &String| {
+                known.iter().any(|(known, _)| known == id)
+                    || saved.iter().any(|(_, words)| words.asset == *id)
+                    || !free(id)
+            };
+            let mut new = (1..).map(|n| format!("asset-{n}")).filter(|id| !taken(id));
+            new.next().expect("numbers go on")
+        });
+        ids.insert(asset.id.clone(), id);
+        // What the recipe made in its own folder, as the masks of a cut-out, goes with the draft.
+        if let Ok(inside) = file.strip_prefix(real(made.to_path_buf())) {
+            let to = dir.join(inside);
+            if let Some(folder) = to.parent().filter(|_| !to.exists()) {
+                std::fs::create_dir_all(folder)?;
+                std::fs::copy(&file, &to)
+                    .with_context(|| format!("copying {}", inside.display()))?;
+            }
+        }
+    }
+    let words = words.into_iter().map(|(_, mut words)| {
+        if let Some(id) = ids.get(&words.asset) {
+            words.asset.clone_from(id);
+        }
+        words
+    });
+    let words: Vec<Transcript> = words.collect();
+    // The words of the first recording are in `transcript.json`, where people and agents look.
+    const MAIN: &str = "transcript.json";
+    let stays = |(name, old): &(String, Transcript)| {
+        name == MAIN && words.iter().any(|words| words.asset == old.asset)
+    };
+    let mut main = saved.iter().any(stays);
+    edit.transcripts.clear();
+    for words in words {
+        let name = match saved.iter().find(|(_, old)| old.asset == words.asset) {
+            Some((name, _)) => name.clone(),
+            None if !std::mem::replace(&mut main, true) => MAIN.to_string(),
+            None => format!("transcript-{}.json", words.asset),
+        };
+        edit.transcripts.push((name, words));
+    }
+    renamed(&draft, &ids)
+}
+
+/// `p` with other ids for its assets, wherever it names one.
+fn renamed(p: &Project, ids: &BTreeMap<String, String>) -> Result<Project> {
+    fn walk(value: &mut Value, ids: &BTreeMap<String, String>) {
+        match value {
+            Value::Object(fields) => {
+                for (name, value) in fields {
+                    match value {
+                        Value::String(id) if name == "asset" => {
+                            if let Some(new) = ids.get(id) {
+                                id.clone_from(new);
+                            }
+                        }
+                        value => walk(value, ids),
+                    }
+                }
+            }
+            Value::Array(list) => list.iter_mut().for_each(|value| walk(value, ids)),
+            _ => {}
+        }
+    }
+    let new = |id: String| ids.get(&id).cloned().unwrap_or(id);
+    let mut p = p.clone();
+    for asset in &mut p.assets {
+        asset.id = new(std::mem::take(&mut asset.id));
+    }
+    p.faces = p
+        .faces
+        .into_iter()
+        .map(|(id, faces)| (new(id), faces))
+        .collect();
+    p.sources = p
+        .sources
+        .into_iter()
+        .map(|(id, source)| (new(id), source))
+        .collect();
+    let mut value = serde_json::to_value(&p)?;
+    walk(&mut value, ids);
+    Ok(serde_json::from_value(value)?)
 }
 
 /// Problems a viewer would notice, in plain words, found without rendering anything.
@@ -1621,7 +1784,7 @@ pub(super) fn problems(edit: &Edit) -> Vec<String> {
 }
 
 /// Words a cut goes through.
-fn clipped_words(dir: &std::path::Path, p: &Project) -> Vec<String> {
+fn clipped_words(dir: &Path, p: &Project) -> Vec<String> {
     const LOST: f64 = 0.12;
     let mut lost = Vec::new();
     for transcript in recipes::heard(dir, p).unwrap_or_default() {

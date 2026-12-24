@@ -192,11 +192,21 @@ pub struct Done {
 }
 
 impl Done {
-    /// Puts the words of a new draft in the project's folder, over the ones that are there. Call
-    /// it once the project is saved: corrections a person made must outlive a try.
+    /// Puts the words of a new draft in the project's folder. Call it once the project is saved: a
+    /// try changes no file. Words of the edit before stay beside them, for Undo.
     pub fn keep_words(&self, dir: &Path) -> Result<()> {
-        let mut files = self.transcripts.iter();
-        files.try_for_each(|(name, words)| words.save(&dir.join(name)))
+        for (name, words) in &self.transcripts {
+            let file = dir.join(name);
+            match Transcript::load(&file) {
+                Ok(old) if old == *words => continue,
+                Ok(old) if old.asset != words.asset => {
+                    old.save(&dir.join(format!("transcript-{}.json", old.asset)))?;
+                }
+                _ => {}
+            }
+            words.save(&file)?;
+        }
+        Ok(())
     }
 }
 
@@ -380,8 +390,14 @@ fn run_after(
 }
 
 /// Bytes that running `steps` downloads before anything else: the speech model, when nobody has
-/// listened to this edit yet and the model is not here. A window asks before it starts that.
+/// listened to this edit yet, or a recipe has to listen again, and the model is not here. A window
+/// asks before it starts that.
 pub fn download_first(steps: &[Match], scene: &Scene) -> Option<u64> {
+    if steps.iter().any(|step| step.action == "start_over")
+        && let Some(bytes) = list::start_over_downloads(scene)
+    {
+        return Some(bytes);
+    }
     let needs_words = |step: &Match| match step.action {
         "cut_pauses" | "cut_retakes" | "cut_phrase" | "make_shorter" | "speed_silence"
         | "add_captions" | "punch_ins" | "add_broll" => true,

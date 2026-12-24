@@ -4,7 +4,7 @@
 mod audio;
 mod compose;
 mod decode;
-mod fx;
+pub(crate) mod fx;
 mod grade;
 pub(crate) mod hdr;
 pub(crate) mod layer;
@@ -25,6 +25,7 @@ use crate::graphics::Graphics;
 use crate::media::{self, ffmpeg};
 use crate::project::{Canvas, Project};
 
+pub(crate) use compose::frame_px;
 use compose::{Grade, Scratch};
 use decode::DecoderPool;
 pub use decode::canvas_rect;

@@ -1,0 +1,526 @@
+//! Where the person or the action is over time, and a crop that follows it into a new shape.
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::Serialize;
+
+use super::frames::Video;
+use super::made::{self, MadeFrom, Tool};
+use super::shake::{Move, Plane, Step, watch};
+use super::warp::{View, redraw};
+use super::{Job, Made, Shot, TimeMap, unwound};
+use crate::analyze;
+use crate::project::{Asset, Clip, FaceSample, Fit, Point, Project};
+
+/// What the crop is aimed at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Seen {
+    Face,
+    /// No face, so what moves and what stands out by its colour.
+    Action,
+    /// Nothing moves and nobody is there.
+    Nothing,
+}
+
+/// Where to look in a clip over time.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Subject {
+    pub seen: Seen,
+    /// Seconds of the clip's file, and the middle of the subject in fractions of its picture.
+    pub path: Vec<(f64, Point)>,
+}
+
+/// Seconds between two looks.
+const STEP: f64 = 0.25;
+
+/// Finds what a clip is about: the face, from the project's face boxes when it has them, or else
+/// the action. The path is as it was seen, not yet smoothed.
+pub fn subject(job: &mut Job, project: &Project, item: &str) -> Result<Subject> {
+    let shot = Shot::of(project, job.dir, item)?;
+    shot.plays()?;
+    ensure!(shot.shows(), "A sound has no picture.");
+    look(job, project, &shot, shape(project, &shot))
+}
+
+fn look(job: &mut Job, project: &Project, shot: &Shot, shape: f64) -> Result<Subject> {
+    let (from, to) = (shot.from, shot.to);
+    // Faces are looked for twice a second.
+    let enough = |faces: &[FaceSample]| faces.len() as f64 >= ((to - from) * 0.6).max(1.0);
+    let mut faces: Vec<FaceSample> = project
+        .faces
+        .get(&shot.asset.id)
+        .into_iter()
+        .flatten()
+        .filter(|f| f.t >= from - 0.5 && f.t <= to + 0.5)
+        .copied()
+        .collect();
+    if !enough(&faces) {
+        faces = analyze::face_track(&shot.file, (from, to))?;
+    }
+    job.check()?;
+    if enough(&faces) {
+        let mut path: Vec<(f64, Point)> = faces
+            .iter()
+            .map(|f| (f.t, Point::new(f.x + f.w / 2.0, f.y + f.h / 2.0)))
+            .collect();
+        steady_middle(&mut path);
+        return Ok(Subject {
+            seen: Seen::Face,
+            path,
+        });
+    }
+    action(job, project, shot, shape)
+}
+
+/// Takes the median of every five points, so one wrong detection does not pull the crop away.
+fn steady_middle(path: &mut [(f64, Point)]) {
+    let seen: Vec<Point> = path.iter().map(|p| p.1).collect();
+    let median = |i: usize, of: fn(&Point) -> f32| {
+        // Fewer at the ends, evenly on both sides.
+        let reach = i.min(seen.len() - 1 - i).min(2);
+        let mut near: Vec<f32> = seen[i - reach..=i + reach].iter().map(of).collect();
+        near.sort_by(f32::total_cmp);
+        near[reach]
+    };
+    for (i, (_, point)) in path.iter_mut().enumerate() {
+        *point = Point::new(median(i, |p| p.x), median(i, |p| p.y));
+    }
+}
+
+/// Columns and rows the action is counted in.
+const BINS: usize = 48;
+/// How much there is to see in each column and each row of a picture.
+type Profile = [[f32; BINS]; 2];
+
+/// Follows what moves once the camera's own move is taken out, and what stands out by its colour.
+fn action(job: &mut Job, project: &Project, shot: &Shot, shape: f64) -> Result<Subject> {
+    let video = Video::open(&shot.file, project.canvas.fps)?;
+    let count = video.count(shot.to - shot.from);
+    let moving = watch(job, &video, shot.from, count, |step, a, b| {
+        let moved = match step {
+            Step::Moved(moved) => moved,
+            Step::Unclear => Move::default(),
+            // All of the picture changes, which says nothing.
+            Step::Cut => return [[0f32; BINS]; 2],
+        };
+        changes(
+            moved,
+            &a[a.len().min(2) - 1],
+            &b[b.len().min(2) - 1],
+            a[0].w,
+        )
+    })?;
+    let each = ((video.fps * STEP).round() as usize).max(1);
+    let mut steps: Vec<Profile> = moving
+        .chunks(each)
+        .map(|some| {
+            let mut sum = [[0f32; BINS]; 2];
+            for (_, one) in some {
+                for (sum, one) in sum.as_flattened_mut().iter_mut().zip(one.as_flattened()) {
+                    *sum += one / some.len() as f32;
+                }
+            }
+            sum
+        })
+        .collect();
+    let total = |step: &Profile| step[0].iter().sum::<f32>();
+    // Less than one step of brightness on a thirtieth of the picture is no action.
+    let busiest = steps.iter().map(total).fold(0.03, f32::max);
+    let mut pictures = video.read_colours(shot.from, video.fps / each as f64, steps.len(), BINS)?;
+    let mut cells = vec![0; BINS * BINS * 3];
+    for step in &mut steps {
+        job.check()?;
+        pictures.next(&mut cells)?;
+        // A step with little going on has little to say.
+        let weight = (total(step) / busiest * 4.0).min(1.0) / total(step).max(1e-6);
+        for (sum, colour) in step
+            .as_flattened_mut()
+            .iter_mut()
+            .zip(colours(&cells).as_flattened())
+        {
+            *sum = *sum * weight + colour;
+        }
+    }
+    if steps.iter().all(|step| total(step) < 0.1) {
+        return Ok(Subject {
+            seen: Seen::Nothing,
+            path: vec![(shot.from, Point::CENTER)],
+        });
+    }
+    let (share_x, share_y) = shares(&shot.asset, shape);
+    let xs = best_way(steps.iter().map(|s| &s[0]), share_x);
+    let ys = best_way(steps.iter().map(|s| &s[1]), share_y);
+    let path = xs
+        .into_iter()
+        .zip(ys)
+        .enumerate()
+        .map(|(i, (x, y))| {
+            let middle = (i * each) as f64 + each as f64 / 2.0;
+            (shot.from + middle / video.fps, Point::new(x, y))
+        })
+        .collect();
+    Ok(Subject {
+        seen: Seen::Action,
+        path,
+    })
+}
+
+/// What stands out by its colour from the rest of a picture, given as from
+/// [`Video::read_colours`]: orange balloons on a grey sea do, the sea does not, however much it
+/// moves. A profile adds up to 1, or to 0 when nothing stands out.
+fn colours(cells: &[u8]) -> Profile {
+    let (light, colour) = cells.split_at(BINS * BINS);
+    let (blue, red) = colour.split_at(BINS * BINS);
+    let cells: Vec<[f32; 3]> = (0..BINS * BINS)
+        // Brightness counts little: a white sky is nobody's subject.
+        .map(|i| {
+            [
+                f32::from(light[i]) * 0.15,
+                f32::from(blue[i]),
+                f32::from(red[i]),
+            ]
+        })
+        .collect();
+    // How far each cell is from the others on average. Some of them stand for all.
+    let others: Vec<[f32; 3]> = cells.iter().step_by(11).copied().collect();
+    let rare: Vec<f32> = cells
+        .iter()
+        .map(|a| {
+            let far = |b: &[f32; 3]| {
+                ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+            };
+            others.iter().map(far).sum::<f32>() / others.len() as f32
+        })
+        .collect();
+    let mut sorted = rare.clone();
+    sorted.sort_by(f32::total_cmp);
+    let usual = sorted[sorted.len() * 6 / 10];
+    let mut out = [[0f32; BINS]; 2];
+    if sorted[sorted.len() - 1] - usual < 3.0 {
+        return out;
+    }
+    let mut sum = 0.0;
+    for (i, rare) in rare.iter().enumerate() {
+        let (x, y) = (i % BINS, i / BINS);
+        let off = |k: usize| (k as f32 + 0.5) / BINS as f32 - 0.5;
+        // Whoever filmed it had the subject nearer the middle than the edge.
+        let aimed = (-(off(x).powi(2) + off(y).powi(2)) / 0.22).exp();
+        let much = (rare - usual).max(0.0).powi(2) * aimed;
+        out[0][x] += much;
+        out[1][y] += much;
+        sum += much;
+    }
+    out.map(|side| side.map(|v| v / sum))
+}
+
+/// How much changes from `a` to `b` in each column and row, apart from the camera's move, which
+/// is given in pixels of a picture `w` wide.
+fn changes(moved: Move, a: &Plane, b: &Plane, w: usize) -> Profile {
+    // Noise and what is left of the camera's move are not action.
+    const NOISE: f32 = 10.0;
+    let scale = a.w as f64 / w as f64;
+    let (mx, my) = ((a.w - 1) as f64 / 2.0, (a.h - 1) as f64 / 2.0);
+    let mut out = [[0f32; BINS]; 2];
+    let each = 1.0 / (a.w * a.h) as f32;
+    for y in 2..a.h - 2 {
+        for x in 2..a.w - 2 {
+            let (u, v) = moved.apply((x as f64 - mx) / scale, (y as f64 - my) / scale);
+            let (u, v) = (u * scale + mx, v * scale + my);
+            if u < 1.0 || v < 1.0 || u > (a.w - 2) as f64 || v > (a.h - 2) as f64 {
+                continue;
+            }
+            let off = (b.at(u as f32, v as f32) - a.at(x as f32, y as f32)).abs() - NOISE;
+            if off > 0.0 {
+                out[0][x * BINS / a.w] += off * each;
+                out[1][y * BINS / a.h] += off * each;
+            }
+        }
+    }
+    out
+}
+
+/// The middle of a window as large as `share` of the picture that keeps the most of what there is
+/// to see in view over all steps, without running back and forth for it.
+fn best_way<'a>(steps: impl Iterator<Item = &'a [f32; BINS]>, share: f64) -> Vec<f32> {
+    const PLACES: usize = 41;
+    let half = share as f32 / 2.0;
+    if half > 0.49 {
+        return steps.map(|_| 0.5).collect();
+    }
+    let place = |k: usize| half + (1.0 - 2.0 * half) * k as f32 / (PLACES - 1) as f32;
+    // Crossing the whole picture has to be worth about a second of all there is to see.
+    let effort = 1.0 / STEP as f32;
+    let mut gained = [0f32; PLACES];
+    let mut came_from: Vec<[usize; PLACES]> = Vec::new();
+    for step in steps {
+        let mut next = [0f32; PLACES];
+        let mut from = [0usize; PLACES];
+        for k in 0..PLACES {
+            let middle = place(k);
+            let view: f32 = step
+                .iter()
+                .enumerate()
+                .map(|(i, change)| {
+                    let off = ((i as f32 + 0.5) / BINS as f32 - middle).abs() / half;
+                    // Action in the middle of the window counts most.
+                    change * (1.0 - 0.5 * off * off) * f32::from(off < 1.0)
+                })
+                .sum();
+            let (best, before) = (0..PLACES)
+                .map(|j| (gained[j] - effort * (place(j) - middle).abs(), j))
+                .max_by(|a, b| a.0.total_cmp(&b.0))
+                .expect("there are places");
+            next[k] = best + view - 0.02 * (middle - 0.5).abs();
+            from[k] = before;
+        }
+        gained = next;
+        came_from.push(from);
+    }
+    let mut k = (0..PLACES)
+        .max_by(|&a, &b| gained[a].total_cmp(&gained[b]))
+        .expect("there are places");
+    let mut way: Vec<f32> = came_from
+        .iter()
+        .rev()
+        .map(|from| {
+            let here = place(k);
+            k = from[k];
+            here
+        })
+        .collect();
+    way.reverse();
+    way
+}
+
+/// The shape (width over height) a clip is shown in.
+fn shape(p: &Project, shot: &Shot) -> f64 {
+    let (w, h) = shot.room(p);
+    f64::from(w) / f64::from(h)
+}
+
+/// The parts of a picture's width and height that fill `shape`.
+fn shares(asset: &Asset, shape: f64) -> (f64, f64) {
+    let wide = f64::from(asset.width) / f64::from(asset.height.max(1));
+    ((shape / wide).min(1.0), (wide / shape).min(1.0))
+}
+
+/// How far the subject may be from the middle of the crop before the crop goes along, as a share
+/// of the crop's size.
+const LEASH: f64 = 0.12;
+/// When it never gets further than this, the crop stays where it is.
+const STAY: f64 = 0.2;
+
+/// Aims a clip's crop at its subject, for example to fill a vertical video with wide footage. If
+/// the subject stays in one place this only sets the clip's focus; if it moves, a new file is made
+/// in which the crop follows it. Used again it lets go of what the last run did.
+pub fn follow(job: &mut Job, project: &Project, item: &str) -> Result<Made> {
+    let is_follow = |tool: &Tool| matches!(tool, Tool::Follow { .. });
+    let mut next = match unwound(job, project, item, is_follow)? {
+        Some((next, _)) => next,
+        None => project.clone(),
+    };
+    let shot = Shot::of(&next, job.dir, item)?;
+    shot.plays()?;
+    ensure!(shot.shows(), "A sound has no picture.");
+    let (w, h) = (f64::from(shot.asset.width), f64::from(shot.asset.height));
+    let shape = shape(&next, &shot);
+    let (share_x, share_y) = shares(&shot.asset, shape);
+    ensure!(
+        share_x.min(share_y) < 0.98,
+        "The whole picture fits this shape already."
+    );
+    let sideways = share_x < share_y;
+    let share = share_x.min(share_y);
+    let subject = job.part((0.0, 0.3), |job| look(job, &next, &shot, shape))?;
+    let along = |p: &Point| f64::from(if sideways { p.x } else { p.y });
+    let inside = |v: f64| v.clamp(share / 2.0, 1.0 - share / 2.0);
+    let places: Vec<(f64, f64)> = subject
+        .path
+        .iter()
+        .map(|(t, p)| (*t, inside(along(p))))
+        .collect();
+    let least = places.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+    let most = places.iter().map(|p| p.1).fold(0.0, f64::max);
+    let what = match subject.seen {
+        Seen::Face => "the face",
+        Seen::Action => "the action",
+        Seen::Nothing => bail!("Nobody and nothing moves here, so there is nothing to follow."),
+    };
+    let done = |said: String, next: &Project| -> Result<Made> {
+        Ok(Made {
+            said,
+            items: vec![item.into()],
+            moved: TimeMap::default(),
+            project: made::checked(project, next)?,
+        })
+    };
+    if (most - least) / 2.0 <= STAY * share {
+        let mut points: Vec<f32> = subject
+            .path
+            .iter()
+            .map(|(_, p)| if sideways { p.y } else { p.x })
+            .collect();
+        points.sort_by(f32::total_cmp);
+        let across = points[points.len() / 2];
+        let along = ((least + most) / 2.0) as f32;
+        let clip = shot.clip_in(&mut next)?;
+        clip.fit = Fit::Cover;
+        clip.focus = Some(if sideways {
+            Point::new(along, across)
+        } else {
+            Point::new(across, along)
+        });
+        return done(format!("The picture is centred on {what}"), &next);
+    }
+
+    let wide = shot.wider(&next);
+    let lead = shot.from - wide.from;
+    let video = Video::open(&wide.file, next.canvas.fps)?;
+    let count = video.count(wide.to - wide.from);
+    let way = glide(&places, (wide.from, video.fps, count), share);
+    let path: Vec<(f64, Point)> = way
+        .iter()
+        .enumerate()
+        .step_by(((video.fps / 10.0).round() as usize).max(1))
+        .map(|(i, &v)| {
+            let v = (v * 1e5).round() as f32 / 1e5;
+            let at = if sideways {
+                Point::new(v, 0.5)
+            } else {
+                Point::new(0.5, v)
+            };
+            (i as f64 / video.fps, at)
+        })
+        .collect();
+    let even = |side: f64, most: usize| (((side / 2.0).round() as usize) * 2).clamp(2, most);
+    let size = (
+        even(share_x * w, video.width),
+        even(share_y * h, video.height),
+    );
+    let tool = Tool::Follow {
+        shape,
+        way: path.clone(),
+        focus: shot.clip.focus,
+    };
+    let role = shot.asset.role;
+    let asset = made::make(job, &mut next, &wide, tool, role, |job, out, tool| {
+        job.part((0.3, 1.0), |job| {
+            redraw(job, &wide, &video, out, size, |i| {
+                let off = way[i] - 0.5;
+                View {
+                    x: if sideways { off * w } else { 0.0 },
+                    y: if sideways { 0.0 } else { off * h },
+                    turn: 0.0,
+                    scale: 1.0,
+                }
+            })
+        })?;
+        Ok(tool)
+    })?;
+    let crop = (share_x as f32, share_y as f32);
+    let time = |t| t - wide.from;
+    made::keep_known(job, &mut next, &wide, &asset, true, time, |face| {
+        let (cx, cy) = (face.x + face.w / 2.0, face.y + face.h / 2.0);
+        let middle = into(&path, crop, time(face.t), Point::new(cx, cy));
+        let (w, h) = (face.w / crop.0, face.h / crop.1);
+        FaceSample {
+            x: middle.x - w / 2.0,
+            y: middle.y - h / 2.0,
+            w,
+            h,
+            ..face
+        }
+    })?;
+    let length = shot.item.duration;
+    let clip = shot.clip_in(&mut next)?;
+    clip.asset = asset;
+    clip.src_in = lead;
+    clip.fit = Fit::Cover;
+    clip.focus = None;
+    aim(clip, length, |t, p| into(&path, crop, lead + t, p));
+    done(format!("The picture follows {what}"), &next)
+}
+
+/// The middle of the crop at each of `count` frames from source second `from` on: it goes along
+/// only when the subject reaches the end of its leash, and starts and stops gently.
+fn glide(places: &[(f64, f64)], (from, fps, count): (f64, f64, usize), share: f64) -> Vec<f64> {
+    let leash = LEASH * share;
+    let mut here = places[0].1;
+    let mut way: Vec<Move> = (0..count)
+        .map(|i| {
+            let there = between(places, from + i as f64 / fps);
+            here = here.clamp(there - leash, there + leash);
+            Move {
+                x: here,
+                ..Move::default()
+            }
+        })
+        .collect();
+    way = super::shake::smooth(&way, fps * 0.5);
+    way.iter()
+        .map(|m| m.x.clamp(share / 2.0, 1.0 - share / 2.0))
+        .collect()
+}
+
+/// The value at `t` on straight lines between points in order of time.
+fn between(points: &[(f64, f64)], t: f64) -> f64 {
+    let i = points.partition_point(|p| p.0 <= t);
+    match (i.checked_sub(1).map(|i| points[i]), points.get(i)) {
+        (Some(a), Some(b)) => a.1 + (b.1 - a.1) * (t - a.0) / (b.0 - a.0),
+        (Some(a), None) => a.1,
+        (None, Some(b)) => b.1,
+        (None, None) => 0.5,
+    }
+}
+
+/// The middle of the crop at second `t` of the made file.
+fn middle(path: &[(f64, Point)], t: f64) -> Point {
+    let on = |of: fn(&Point) -> f32| {
+        let line: Vec<(f64, f64)> = path.iter().map(|(t, p)| (*t, f64::from(of(p)))).collect();
+        between(&line, t) as f32
+    };
+    Point::new(on(|p| p.x), on(|p| p.y))
+}
+
+/// Where a point of the whole picture is in the cropped one.
+fn into(path: &[(f64, Point)], (w, h): (f32, f32), t: f64, p: Point) -> Point {
+    let at = middle(path, t);
+    Point::new((p.x - at.x) / w + 0.5, (p.y - at.y) / h + 0.5)
+}
+
+/// Points the zooms and the camera move of a clip somewhere else. `to` gets seconds of the clip's
+/// file from where the clip starts, and a point.
+fn aim(clip: &mut Clip, length: f64, to: impl Fn(f64, Point) -> Point) {
+    let speed = clip.speed;
+    let inside = |p: Point| Point::new(p.x.clamp(0.0, 1.0), p.y.clamp(0.0, 1.0));
+    for zoom in &mut clip.zooms {
+        let t = (zoom.at + zoom.duration / 2.0) * speed;
+        zoom.focus = zoom.focus.map(|p| inside(to(t, p)));
+    }
+    if let Some(camera) = &mut clip.ken_burns {
+        camera.from_focus = camera.from_focus.map(|p| inside(to(0.0, p)));
+        camera.to_focus = camera.to_focus.map(|p| inside(to(length * speed, p)));
+    }
+}
+
+/// Gives a clip its whole picture back.
+pub(super) fn unfollow(
+    p: &mut Project,
+    shot: &Shot,
+    made: &MadeFrom,
+    asset: &str,
+) -> Result<TimeMap> {
+    let Tool::Follow { shape, way, focus } = &made.tool else {
+        bail!("this clip follows nothing");
+    };
+    let (w, h) = shares(p.asset(asset).context("the recording is gone")?, *shape);
+    let clip = shot.clip_in(p)?;
+    clip.asset = asset.into();
+    clip.src_in = made.from + shot.from;
+    clip.focus = *focus;
+    aim(clip, shot.item.duration, |t, p| {
+        let at = middle(way, shot.from + t);
+        Point::new((p.x - 0.5) * w as f32 + at.x, (p.y - 0.5) * h as f32 + at.y)
+    });
+    Ok(TimeMap::default())
+}

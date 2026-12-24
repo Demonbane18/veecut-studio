@@ -5,6 +5,7 @@ pub mod agent;
 pub mod analyze;
 pub mod captions;
 pub mod config;
+pub mod derive;
 pub mod footage;
 pub mod fsutil;
 pub mod generate;

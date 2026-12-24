@@ -12,55 +12,11 @@ const END: [char; 4] = ['.', '?', '!', '…'];
 /// A word that opens a line and leans on what was said before it: it goes on with that, or points
 /// at it.
 const LEANS: &[&str] = &[
-    "and",
-    "but",
-    "because",
-    "or",
-    "nor",
-    "also",
-    "then",
-    "which",
-    "who",
-    "whose",
-    "it",
-    "its",
-    "it's",
-    "they",
-    "they're",
-    "they've",
-    "their",
-    "he",
-    "he's",
-    "she",
-    "she's",
-    "his",
-    "her",
-    "him",
-    "them",
-    "that",
-    "that's",
-    "this",
-    "those",
-    "these",
-    "pero",
-    "kasi",
-    "dahil",
-    "kaya",
-    "tapos",
-    "saka",
-    "sila",
-    "siya",
-    "nila",
-    "niya",
-    "ito",
-    "iyon",
-    "iyan",
-    "yun",
-    "yan",
-    "'yun",
-    "'yan",
-    "ganun",
-    "ganoon",
+    "and", "but", "because", "or", "nor", "also", "then", "which", "who", "whose", "it", "its",
+    "it's", "they", "they're", "they've", "their", "he", "he's", "she", "she's", "his", "her",
+    "him", "them", "that", "that's", "this", "those", "these", "pero", "kasi", "dahil", "kaya",
+    "tapos", "saka", "sila", "siya", "nila", "niya", "ito", "iyon", "iyan", "yun", "yan", "'yun",
+    "'yan", "ganun", "ganoon",
 ];
 /// These lean in Tagalog only: "At our plant in Utah" begins something in English.
 const LEANS_IN_TAGALOG: &[&str] = &["at", "o"];
@@ -160,142 +116,17 @@ const TURNS: &[&str] = &[
 const GOES_ON: &[&str] = &["and", "but", "because", "or", "which", "also", "then"];
 /// Words that say nothing about what a line is about.
 const PLAIN: &[&str] = &[
-    "a",
-    "an",
-    "and",
-    "are",
-    "as",
-    "at",
-    "be",
-    "but",
-    "by",
-    "for",
-    "from",
-    "i",
-    "if",
-    "in",
-    "is",
-    "it",
-    "of",
-    "on",
-    "or",
-    "so",
-    "that",
-    "this",
-    "to",
-    "was",
-    "we",
-    "with",
-    "you",
-    "your",
-    "they",
-    "their",
-    "there",
-    "what",
-    "when",
-    "where",
-    "why",
-    "how",
-    "like",
-    "um",
-    "uh",
-    "have",
-    "has",
-    "had",
-    "not",
-    "were",
-    "our",
-    "us",
-    "he",
-    "she",
-    "his",
-    "her",
-    "its",
-    "it's",
-    "that's",
-    "we're",
-    "they're",
-    "you're",
-    "i'm",
-    "we've",
-    "i've",
-    "will",
-    "would",
-    "can",
-    "could",
-    "just",
-    "about",
-    "into",
-    "also",
-    "then",
-    "than",
-    "them",
-    "these",
-    "those",
-    "which",
-    "who",
-    "more",
-    "some",
-    "all",
-    "do",
-    "does",
-    "did",
-    "going",
-    "gonna",
-    "get",
-    "got",
-    "really",
-    "very",
-    "well",
-    "now",
-    "know",
-    "mean",
-    "thing",
-    "things",
-    "because",
-    "been",
-    "being",
-    "out",
-    "up",
-    "down",
-    "over",
-    "here",
-    "okay",
-    "yeah",
-    "let",
-    "let's",
-    "don't",
-    "ang",
-    "mga",
-    "ay",
-    "ko",
-    "mo",
-    "yung",
-    "ito",
-    "kasi",
-    "pero",
-    "naman",
-    "lang",
-    "din",
-    "rin",
-    "po",
-    "ba",
-    "si",
-    "ni",
-    "para",
-    "may",
-    "nila",
-    "niya",
-    "siya",
-    "sila",
-    "kami",
-    "tayo",
-    "namin",
-    "natin",
-    "ng",
-    "na",
-    "sa",
-    "at",
+    "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from", "i", "if", "in", "is",
+    "it", "of", "on", "or", "so", "that", "this", "to", "was", "we", "with", "you", "your", "they",
+    "their", "there", "what", "when", "where", "why", "how", "like", "um", "uh", "have", "has",
+    "had", "not", "were", "our", "us", "he", "she", "his", "her", "its", "it's", "that's", "we're",
+    "they're", "you're", "i'm", "we've", "i've", "will", "would", "can", "could", "just", "about",
+    "into", "also", "then", "than", "them", "these", "those", "which", "who", "more", "some",
+    "all", "do", "does", "did", "going", "gonna", "get", "got", "really", "very", "well", "now",
+    "know", "mean", "thing", "things", "because", "been", "being", "out", "up", "down", "over",
+    "here", "okay", "yeah", "let", "let's", "don't", "ang", "mga", "ay", "ko", "mo", "yung", "ito",
+    "kasi", "pero", "naman", "lang", "din", "rin", "po", "ba", "si", "ni", "para", "may", "nila",
+    "niya", "siya", "sila", "kami", "tayo", "namin", "natin", "ng", "na", "sa", "at",
 ];
 
 /// Whole sentences. The end marks of a speech model say where one ends, so a breath in the middle
@@ -428,10 +259,7 @@ pub(super) fn headline(text: &str, max: usize) -> String {
     let mut out = String::new();
     for word in words.skip(skip) {
         if !out.is_empty() && out.chars().count() + word.chars().count() + 1 > max {
-            return out
-                .trim_end_matches([',', ';', ':', '.'])
-                .to_owned()
-                + "…";
+            return out.trim_end_matches([',', ';', ':', '.']).to_owned() + "…";
         }
         if !out.is_empty() {
             out.push(' ');
@@ -474,9 +302,14 @@ impl Line {
             || ["bye", "goodbye", "paalam", "salamat"]
                 .iter()
                 .any(|word| self.tokens.iter().any(|token| token == word))
-            || ["see you", "end of the video", "thank you so much", "for watching"]
-                .iter()
-                .any(|words| said.contains(words))
+            || [
+                "see you",
+                "end of the video",
+                "thank you so much",
+                "for watching",
+            ]
+            .iter()
+            .any(|words| said.contains(words))
     }
 
     /// Nobody speaks this fast. A speech model stuck on one phrase does.
@@ -666,7 +499,11 @@ impl Talk {
                 continue;
             };
             // What is left of the first take up to the second one belongs to it.
-            let first = if sure { first.start..again.start } else { first };
+            let first = if sure {
+                first.start..again.start
+            } else {
+                first
+            };
             for line in first.clone().chain(again.clone()) {
                 used[line] = true;
             }

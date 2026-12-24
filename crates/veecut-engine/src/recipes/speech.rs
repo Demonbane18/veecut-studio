@@ -713,8 +713,7 @@ pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()>
     let transcript = hear(job.ws, &recording, "source", &opts, &job.cancel, progress)?;
     let mut plan = analyze::plan_cuts(&transcript, &samples, SAMPLE_RATE, &job.cut_settings());
     edges::settle(&source, &transcript, &mut plan.keep);
-    let moments =
-        analyze::highlights_with_cuts(&transcript, &plan.keep, 20.0, 60.0, job.req.clips.max(1));
+    let moments = analyze::highlights(&transcript, &plan.keep, 20.0, 60.0, job.req.clips.max(1));
     if moments.is_empty() {
         bail!(
             "found no self-contained moment between 20 and 60 seconds; is the recording long enough?"
@@ -1794,7 +1793,7 @@ mod tests {
         }
         t.duration = t.words.last().unwrap().end;
         let keep: Vec<_> = t.words.iter().map(|w| (w.start, w.end)).collect();
-        let moments = analyze::highlights_with_cuts(&t, &keep, 20.0, 60.0, 1);
+        let moments = analyze::highlights(&t, &keep, 20.0, 60.0, 1);
         assert_eq!(moments.len(), 1);
         let m = &moments[0];
         let ranges: Vec<_> = keep

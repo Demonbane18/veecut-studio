@@ -70,10 +70,10 @@ const DOUBLING: &[&str] = &[
 /// Nobody stresses these, so said twice in a row they are a stutter, also with a comma between: "the,
 /// the, the milestones". "Is" is not here: "what it is, is a boat".
 const SMALL: &[&str] = &[
-    "a", "an", "the", "and", "or", "of", "to", "in", "on", "at", "for", "with", "from", "by", "was",
-    "were", "are", "i", "i'm", "we", "we're", "he", "she", "it", "it's", "they", "they're", "you",
-    "my", "our", "your", "their", "that", "that's", "there's", "if", "as", "ang", "ng", "sa", "na",
-    "mga", "ay", "yung",
+    "a", "an", "the", "and", "or", "of", "to", "in", "on", "at", "for", "with", "from", "by",
+    "was", "were", "are", "i", "i'm", "we", "we're", "he", "she", "it", "it's", "they", "they're",
+    "you", "my", "our", "your", "their", "that", "that's", "there's", "if", "as", "ang", "ng",
+    "sa", "na", "mga", "ay", "yung",
 ];
 /// Herk Edit Kit's stop words for retake signatures.
 const STOP: &[&str] = &[
@@ -756,7 +756,9 @@ fn mistakes(w: &[&TranscriptWord], tokens: &[String]) -> Vec<Mistake> {
                 .iter()
                 .all(|word| SMALL.contains(&word.as_str()));
             let doubled = tokens[first..second] == tokens[second..=i]
-                && tokens[first..second].iter().any(|word| *word != tokens[first]);
+                && tokens[first..second]
+                    .iter()
+                    .any(|word| *word != tokens[first]);
             if small && doubled && w[second].start - w[second - 1].end < 0.5 {
                 out.push(Mistake {
                     words: first..second,
@@ -792,7 +794,15 @@ fn mistakes(w: &[&TranscriptWord], tokens: &[String]) -> Vec<Mistake> {
             let repeated = repeated_sentences(w, si, sj);
             if !repeated.is_empty() {
                 for (range, again) in repeated {
-                    push_retake(&mut out, w, range, (again, gap), score, prefix_restart, false);
+                    push_retake(
+                        &mut out,
+                        w,
+                        range,
+                        (again, gap),
+                        score,
+                        prefix_restart,
+                        false,
+                    );
                 }
                 continue;
             }

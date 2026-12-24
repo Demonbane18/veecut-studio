@@ -3,8 +3,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::lines::{Talk, headline, stands_alone};
 use super::clean_token;
+use super::lines::{Talk, headline, stands_alone};
 use crate::transcript::{Sentence, Transcript, TranscriptWord};
 
 /// A candidate clip, in source seconds.
@@ -69,7 +69,11 @@ pub fn highlights(
             let whole = i == 0 || lines[i - 1].ends();
             if !whole
                 || strict && (alone == 0.0 || talk.answers(i))
-                || aborted_restart(words, lines.get(i + 1).map(|l| &l.sentence), &first.sentence)
+                || aborted_restart(
+                    words,
+                    lines.get(i + 1).map(|l| &l.sentence),
+                    &first.sentence,
+                )
             {
                 continue;
             }
@@ -81,14 +85,15 @@ pub fn highlights(
                 if kept > max_len {
                     break;
                 }
-                if kept + 1e-6 < min_len
-                    || strict && (!last.ends() || last.asks() || last.reacts())
+                if kept + 1e-6 < min_len || strict && (!last.ends() || last.asks() || last.reacts())
                 {
                     continue;
                 }
                 let inside = &lines[i..=k];
                 let topics = || inside.iter().flat_map(|line| &line.topics);
-                let known = topics().filter(|topic| talk.lines_with[**topic] >= 2).count();
+                let known = topics()
+                    .filter(|topic| talk.lines_with[**topic] >= 2)
+                    .count();
                 let density = known as f64 / topics().count().max(1) as f64;
                 let window = &words[first.sentence.first..last.sentence.end_word];
                 let rate = window.len() as f64 / kept.max(1e-6);
@@ -108,7 +113,10 @@ pub fn highlights(
                     title: headline(&first.sentence.text, 60),
                     reason: String::new(),
                 };
-                if told.iter().any(|t| holds(&clip, t.first) && holds(&clip, t.again)) {
+                if told
+                    .iter()
+                    .any(|t| holds(&clip, t.first) && holds(&clip, t.again))
+                {
                     score -= 0.4;
                 }
                 if inside.iter().any(|line| line.says_goodbye()) {
@@ -175,9 +183,7 @@ pub fn strengths(transcript: &Transcript, sentences: &[Sentence]) -> Vec<Strengt
     sentences
         .iter()
         .map(|sentence| {
-            while at + 1 < talk.lines.len()
-                && talk.lines[at].sentence.end_word <= sentence.first
-            {
+            while at + 1 < talk.lines.len() && talk.lines[at].sentence.end_word <= sentence.first {
                 at += 1;
             }
             let topics = &talk.lines[at].topics;

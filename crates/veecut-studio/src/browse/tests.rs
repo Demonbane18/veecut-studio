@@ -288,7 +288,7 @@ fn a_new_title_begins_over_the_head_of_somebody_who_talks() {
         let ItemBody::Text(text) = &title.body else {
             panic!("not a text");
         };
-        let frame = graphics::text_frame(text, &rig.project().canvas).unwrap();
+        let frame = veecut_engine::graphics::text_frame(text, &rig.project().canvas).unwrap();
         rig.studio.undo(false);
         frame.y + frame.h / 2.0
     };

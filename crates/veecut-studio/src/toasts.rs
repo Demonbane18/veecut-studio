@@ -159,7 +159,7 @@ impl Studio {
     }
 
     /// Says `says` about something the engine refused. Copy has what it said itself.
-    pub(super) fn trouble(&mut self, says: impl Into<String>, error: &anyhow::Error) {
+    pub(super) fn notice_as(&mut self, says: impl Into<String>, error: &anyhow::Error) {
         self.notices.error(says.into(), format!("{error:#}"));
     }
 

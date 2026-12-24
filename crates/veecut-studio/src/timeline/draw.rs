@@ -52,6 +52,7 @@ pub(super) struct Ink<'a> {
 }
 
 /// What a file looks like: its pictures, or until they are read the one on its card.
+#[derive(Clone, Copy)]
 enum Face<'a> {
     Pictures(&'a Pictures),
     Card(&'a egui::TextureHandle),
@@ -63,7 +64,7 @@ impl<'a> Face<'a> {
         pictures.or_else(|| ink.cards.get(&clip.asset).map(Self::Card))
     }
 
-    fn paint(&self, painter: &egui::Painter, rect: Rect, clip: &Clip, per_point: f64) {
+    fn paint(self, painter: &egui::Painter, rect: Rect, clip: &Clip, per_point: f64) {
         match self {
             Self::Pictures(pictures) => pictures.paint(painter, rect, clip.src_in, per_point),
             Self::Card(card) => stand_in(painter, rect, card),

@@ -938,6 +938,16 @@ impl Studio {
         missing.map(|(_, name)| name.clone()).collect()
     }
 
+    /// The notes that the button over the editor counts, in their own words.
+    fn notes_to_check(&self) -> Vec<String> {
+        let project = self.document.as_ref().map(|doc| &doc.project);
+        let kept = project.into_iter().flat_map(inspector::pending_reviews);
+        let notes = kept.chain(self.open_findings());
+        notes
+            .map(|(_, words)| crate::timeline::strip_emphasis(words))
+            .collect()
+    }
+
     /// What is still open, each with the way to it.
     fn checks_ui(
         &self,
@@ -945,16 +955,9 @@ impl Studio {
         missing: &[String],
         blockers: &[(String, Source)],
     ) -> Option<Act> {
-        let doc = self.document.as_ref()?;
         let mut act = None;
-        // All that the button over the editor counts.
-        let kept = inspector::pending_reviews(&doc.project).map(|(_, words)| words);
-        let found = self.open_findings().map(|(_, words)| words);
-        let notes: Vec<String> = kept
-            .chain(found)
-            .map(crate::timeline::strip_emphasis)
-            .collect();
-        let checks = checks(missing, &notes, self.notes.unfinished_edits().count());
+        let unfinished = self.notes.unfinished_edits().count();
+        let checks = checks(missing, &self.notes_to_check(), unfinished);
         if let Some(run) = &self.ask.run {
             let doing = self.notes.get(run.id);
             let doing = doing.map_or_else(String::new, |note| note_flow::in_words(&note.steps));

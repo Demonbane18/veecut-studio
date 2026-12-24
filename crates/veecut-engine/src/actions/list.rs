@@ -1163,7 +1163,7 @@ pub(super) static ACTIONS: &[Action] = &[
         group: Group::Picture,
         words: &[
             "make this title bigger",
-            "make this sticker smaller",
+            "make this title smaller",
             "palakihin itong sticker",
         ],
         inputs: &[
@@ -1440,7 +1440,7 @@ pub(super) static ACTIONS: &[Action] = &[
         about: "The title or sticker you selected wiggles, floats or pulses",
         icon: "vibrate",
         group: Group::Motion,
-        words: &["make this title wiggle", "make this sticker float"],
+        words: &["make this title wiggle", "make this title float"],
         inputs: &[
             choice(
                 "move",

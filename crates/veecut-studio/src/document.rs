@@ -141,7 +141,7 @@ impl Studio {
             }
             Err(error) => {
                 let says = format!("That does not work {}.", on_what(&doc.project, &changes));
-                self.trouble(says, &error);
+                self.notice_as(says, &error);
                 false
             }
         }

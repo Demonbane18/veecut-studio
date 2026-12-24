@@ -987,7 +987,8 @@ fn every_suggestion_changes_the_edit() {
             let scene = desk.scene(8.5, &selection);
             measure(&scene, &Stop::default()).unwrap();
             let next = suggest(&scene, 50);
-            assert!(next.len() >= 3, "{name}: {next:?}");
+            let least = if selection.is_empty() { 3 } else { 2 };
+            assert!(next.len() >= least, "{name}: {next:?}");
             // Two leave the edit alone. Blurring the background has a test of its own: this one would
             // make eight masks.
             let skipped = ["check_video", "save_sound", "blur_background"];

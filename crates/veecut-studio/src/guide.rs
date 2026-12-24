@@ -200,6 +200,15 @@ impl Studio {
 
     /// The steps, then what VeeCut did to the recording, in the lower left corner over the media.
     pub(super) fn steps_card(&mut self, ctx: &egui::Context) {
+        // A window has its own next step; the card would only show through behind it.
+        self.menus.steps &= !(self.export.open
+            || self.comparison.is_some()
+            || self.caption_review.is_some()
+            || self.versions.is_some()
+            || self.closing.is_some()
+            || self.shortcuts_open
+            || self.services.window_open()
+            || self.services.style_dialog_open());
         let (true, Some(doc)) = (self.menus.steps, &self.document) else {
             return;
         };

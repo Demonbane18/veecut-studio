@@ -12,7 +12,7 @@ The welcome screen lists your projects and the files in `inbox/`. With no projec
 
 A file without the picture or sound that kind needs is refused before Auto-edit starts. Cancel during Auto-edit keeps the chosen file.
 
-**First steps** is a small card at the lower left that opens after your first Auto-edit. Its six steps, from adding a recording to the exported file, tick themselves. Close it and it stays closed (`[studio] guide = false` in `~/.veecut/config.toml`); the help menu (?) at the top right brings it back.
+**First steps** is a small card at the lower left that opens after your first Auto-edit. Its six steps, from adding a recording to the exported file, tick themselves. It goes away when you open a window such as Export. Close it yourself and it stays closed (`[studio] guide = false` in `~/.veecut/config.toml`); the help menu (?) at the top right brings it back.
 
 Need a second version, say a 16:9 cut of a 9:16 edit? Right-click a project on the welcome screen and choose **Make a copy**, or run `veecut copy --name "Wide version"`. The copy has the same edit and points at the same media; the original stays as it is. The same menu renames a project.
 

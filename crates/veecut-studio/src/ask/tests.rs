@@ -489,6 +489,34 @@ fn real_requests_on_a_real_edit() {
 }
 
 #[test]
+fn first_steps_stay_off_the_right_card_and_close_under_a_window() {
+    let name = "first_steps_stay_off_the_right_card_and_close_under_a_window";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    for size in [[738.0, 492.0], [960.0, 640.0], [1440.0, 900.0]] {
+        rig.size = size.into();
+        rig.studio.menus.steps = true;
+        for _ in 0..3 {
+            rig.frame(vec![]);
+        }
+        let card = find(&rig.parts, "Close first steps").unwrap().rect;
+        assert!(card.right() < rig.size.x / 2.0, "{size:?}");
+        rig.studio.open_export();
+        rig.frame(vec![]);
+        rig.studio.export.open = false;
+        rig.frame(vec![]);
+        rig.frame(vec![]);
+        assert!(!rig.sees("First steps"), "{size:?}");
+        assert!(
+            rig.studio.guide.on,
+            "it opens again with the next first cut"
+        );
+    }
+}
+
+#[test]
 fn while_it_listens_the_box_shows_only_that_and_escape_ends_it() {
     let name = "while_it_listens_the_box_shows_only_that_and_escape_ends_it";
     if !isolated(module_path!(), name) {

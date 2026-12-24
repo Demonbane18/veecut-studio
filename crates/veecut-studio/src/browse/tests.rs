@@ -282,3 +282,83 @@ fn a_narrow_card_reaches_its_last_kind_by_the_arrow() {
     assert!(rig.sees("Add a picture"));
     assert!(rig.sees("Back") && !rig.sees("More kinds"));
 }
+
+#[test]
+fn a_title_and_what_is_typed_in_it_leave_the_captions_alone() {
+    if !isolated(
+        module_path!(),
+        "a_title_and_what_is_typed_in_it_leave_the_captions_alone",
+    ) {
+        return;
+    }
+    let mut rig = rig();
+    // Captions where a title goes by itself.
+    let mut changes = vec![Op::Set {
+        path: "/captions/position".into(),
+        value: json!(0.4),
+    }];
+    for page in 0..4 {
+        let words = vec![Word {
+            text: "geomagnetic storms".into(),
+            start: 0.0,
+            end: 3.0,
+            emphasis: false,
+        }];
+        let body = ItemBody::Caption(Caption { words });
+        let start = f64::from(page) * 3.0;
+        changes.push(Op::AddItem {
+            track: "captions".into(),
+            item: Item::new(format!("page-{page}"), start, 3.0, body),
+        });
+    }
+    assert!(rig.studio.apply(changes));
+    let mut graphics = veecut_engine::graphics::Graphics::new();
+    let captions = graphics.caption_placements(rig.project());
+    let title = |rig: &Rig| {
+        let texts = added(rig).into_iter();
+        let mut texts = texts.filter(|item| matches!(item.body, ItemBody::Text(_)));
+        texts.next().expect("a title")
+    };
+
+    rig.studio.seek(4.0);
+    open(&mut rig, "Text");
+    rig.click("Title", false);
+    for _ in 0..3 {
+        rig.frame(vec![]);
+    }
+    assert_eq!(graphics.caption_placements(rig.project()), captions);
+    // Many more words need another place, and find it while they are typed.
+    let long = "Why nobody ever tells you what the sun does to your phone at night";
+    rig.frame(vec![egui::Event::Text(long.into())]);
+    rig.frame(vec![]);
+    let draft = rig.studio.picture.draft(rig.project());
+    let mut shown = rig.project().clone();
+    ops::apply_all(&mut shown, &draft).unwrap();
+    assert_eq!(graphics.caption_placements(&shown), captions);
+    rig.click("Done", false);
+    rig.frame(vec![]);
+    assert!(*rig.project() == shown, "it stays where it was seen");
+    let ItemBody::Text(text) = title(&rig).body else {
+        unreachable!()
+    };
+    assert_eq!(text.text, long);
+
+    // Once somebody moved it, it is theirs, and the captions make room.
+    let id = title(&rig).id;
+    let to = Point::new(0.5, 0.4);
+    let moved = Op::Patch {
+        item: id.clone(),
+        patch: json!({ "position": to }),
+    };
+    assert!(rig.studio.apply(vec![moved]));
+    let typed = Op::Patch {
+        item: id,
+        patch: json!({ "text": "Short" }),
+    };
+    assert!(rig.studio.apply(vec![typed]));
+    let ItemBody::Text(text) = title(&rig).body else {
+        unreachable!()
+    };
+    assert_eq!(text.position, Some(to));
+    assert_ne!(graphics.caption_placements(rig.project()), captions);
+}

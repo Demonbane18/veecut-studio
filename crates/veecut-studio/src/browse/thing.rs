@@ -4,7 +4,10 @@ use super::*;
 use crate::previews::{self, Footage, Subject};
 use crate::timeline::{Dragged, nearest_cut};
 use std::sync::Arc;
-use veecut_engine::stickers::{self, Put, Sticker};
+use veecut_engine::{
+    graphics,
+    stickers::{self, Put, Sticker},
+};
 
 /// How long something from a gallery stays on the video at first.
 const SECONDS: f64 = 3.0;
@@ -89,16 +92,24 @@ fn add_text(
         anyhow::bail!("a text card holds text");
     };
     let (start, duration) = ops::time_for(project, at, SECONDS);
+    let mut text = Text {
+        position: center,
+        ..text.clone()
+    };
+    if center.is_none() {
+        // The size of a card is a suggestion, so it may be smaller where there is little room.
+        graphics::clear_text(project, &mut text, (start, start + duration), true);
+    }
     let track = track_for(project, TrackKind::Text, "Text", track, (start, duration))?;
     let done = ops::apply(
         project,
         &Op::AddText {
-            text: text.text.clone(),
+            text: text.text,
             start,
             duration,
             preset: text.preset,
-            position: center,
-            style: Some(text.style.clone()),
+            position: text.position,
+            style: Some(text.style),
             anim_in: Some(text.anim_in),
             anim_out: Some(text.anim_out),
             track: Some(track),
@@ -183,6 +194,9 @@ impl Studio {
         if !matches!(thing, Thing::Effect(_)) {
             self.seek(item.start + (item.duration * 0.5).min(0.7));
         }
+        if center.is_none() {
+            self.found_place(thing, &id);
+        }
         if let (Thing::Text(_), Some(doc)) = (thing, &self.document) {
             self.picture.type_in(&doc.project, &id);
         }
@@ -193,6 +207,28 @@ impl Studio {
             at,
             shown: self.playhead,
         });
+    }
+
+    /// The card that was let go on the timeline became `fresh`.
+    pub(in crate::app) fn card_landed(&mut self, fresh: &HashSet<String>) {
+        if let Some((_, thing)) = self.browse.carried.take() {
+            for id in fresh {
+                self.found_place(&thing, id);
+            }
+        }
+    }
+
+    /// The text `id` came from this card and VeeCut found its place.
+    fn found_place(&mut self, thing: &Thing, id: &str) {
+        if let Thing::Text(model) = thing
+            && let ItemBody::Text(text) = &model.body
+        {
+            let text = Text {
+                position: None,
+                ..text.clone()
+            };
+            self.picture.found_place(id, &text);
+        }
     }
 
     /// Whether the card called `card` added what is selected now.

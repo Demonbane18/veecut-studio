@@ -136,9 +136,10 @@ pub fn export_shown(
         .then(|| Sound::mix(project, project_dir, start, duration));
 
     let unfinished = Unfinished::beside(out)?;
-    let tmp = unfinished.file("video", out);
+    let tmp = unfinished.file("video", out)?;
     // With sound, the frames are encoded to a file of their own first.
     let silent = sound.as_ref().map(|_| unfinished.file("silent", out));
+    let silent = silent.transpose()?;
     let frames_out: &Path = silent.as_deref().unwrap_or(&tmp);
     let mut enc = spawn_encoder(
         frames_out,
@@ -271,7 +272,7 @@ pub fn export_sound(
     refuse_asset_overwrite(project, project_dir, out)?;
     let (start, _, duration) = span(project, range)?;
     let unfinished = Unfinished::beside(out)?;
-    let tmp = unfinished.file("sound", out);
+    let tmp = unfinished.file("sound", out)?;
     let (wav, _) = Sound::mix(project, project_dir, start, duration).wait(progress)?;
     let ceiling = project.audio.true_peak_db;
     let loudness = audio::write_sound(wav.path(), &tmp, &extension, ceiling)?;
@@ -585,9 +586,10 @@ impl Unfinished {
     }
 
     /// Where to write a file with `out`'s extension; it goes on drop unless [`publish`]ed.
-    fn file(&self, name: &str, out: &Path) -> TempPath {
+    fn file(&self, name: &str, out: &Path) -> Result<TempPath> {
         let extension = out.extension().unwrap_or("mp4".as_ref());
-        TempPath::from_path(self.dir.path().join(name).with_extension(extension))
+        let path = self.dir.path().join(name).with_extension(extension);
+        TempPath::try_from_path(&path).with_context(|| format!("naming {}", path.display()))
     }
 }
 
@@ -1469,7 +1471,7 @@ mod smoke {
         let out = at("edit-v1.mp4");
         std::fs::write(&out, b"finished").unwrap();
         let running = Unfinished::beside(&out).unwrap();
-        let frames = running.file("silent", &out);
+        let frames = running.file("silent", &out).unwrap();
         std::fs::write(&frames, b"frames").unwrap();
         // Killed a moment ago: its lock is free.
         let killed = at(".veecut-export-killed");

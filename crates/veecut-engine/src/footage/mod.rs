@@ -430,7 +430,7 @@ pub fn fetch(ws: &Workspace, id: &str) -> Result<Fetched> {
     let mut errors = Vec::new();
     let mut got = None;
     for url in &urls {
-        match download(url, &part, cap, candidate.kind, false, None, None) {
+        match download_found(url, &part, cap, candidate.kind) {
             Ok(ext) => {
                 got = Some(ext);
                 break;
@@ -471,7 +471,6 @@ pub fn fetch(ws: &Workspace, id: &str) -> Result<Fetched> {
 }
 
 /// Downloads a generated result with the same caps, signature and probe checks as found media.
-/// Unlike footage search, generation accepts HTTPS only, including every redirect.
 pub(crate) fn fetch_generated(
     ws: &Workspace,
     id: &str,
@@ -752,8 +751,9 @@ fn get_json<T: DeserializeOwned>(
 /// GETs a small file (a thumbnail) into memory.
 fn get_bytes(url: &str, cap: u64) -> Result<Vec<u8>> {
     let mut resp = HTTP
-        .get(&safe_url(url))
+        .get(&safe_url(&nasa::https(url)))
         .config()
+        .https_only(true)
         .timeout_global(Some(Duration::from_secs(20)))
         .build()
         .call()
@@ -774,8 +774,15 @@ fn create_download_part(part: &Path) -> Result<fs::File> {
         .with_context(|| format!("creating {}", part.display()))
 }
 
+/// [`download`] from an address a provider gave. Somebody on the same network could swap a file
+/// that comes without encryption, and ffmpeg opens it next.
+fn download_found(url: &str, part: &Path, cap: u64, kind: MediaKind) -> Result<&'static str> {
+    download(&nasa::https(url), part, cap, kind, true, None, None)
+}
+
 /// Streams `url` into `part`, at most `cap` bytes, and returns the file extension its first
-/// bytes show. Redirects are followed; an HTML check page or the wrong kind of file is refused.
+/// bytes show. Redirects are followed, with `https_only` never to a plain `http://` address; an
+/// HTML check page or the wrong kind of file is refused. Only a generated result has a `stop`.
 fn download(
     url: &str,
     part: &Path,
@@ -791,7 +798,8 @@ fn download(
             && remaining.is_none_or(|time| !time.is_zero()),
         "Higgsfield download paused; resume the job"
     );
-    let label = if https_only { "Higgsfield result" } else { url };
+    let generated = stop.is_some();
+    let label = if generated { "Higgsfield result" } else { url };
     let resp = HTTP
         .get(&safe_url(url))
         .config()
@@ -813,7 +821,7 @@ fn download(
         .build()
         .call()
         .map_err(|e| {
-            if https_only {
+            if generated {
                 match e {
                     ureq::Error::StatusCode(code) => {
                         anyhow!("Higgsfield result answered HTTP {code}")
@@ -1016,6 +1024,25 @@ mod tests {
         .unwrap();
         assert_eq!(ext, "png");
         server.join().unwrap();
+    }
+
+    #[test]
+    fn found_files_are_asked_for_with_encryption() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/song.mp3", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 3];
+            std::io::Read::read_exact(&mut stream, &mut request).unwrap();
+            request
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("song.part");
+        assert!(download_found(&url, &part, IMAGE_CAP, MediaKind::Music).is_err());
+        assert_ne!(&server.join().unwrap(), b"GET");
+        // Nor does a server get a request that a redirect or a caller left without it.
+        let plain = download(&url, &part, IMAGE_CAP, MediaKind::Music, true, None, None);
+        assert!(plain.unwrap_err().to_string().contains("https"));
     }
 
     #[cfg(unix)]

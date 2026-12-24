@@ -37,6 +37,7 @@ use anyhow::{Context, Result, bail};
 use crate::generate::Stop;
 use crate::project::{Color, Project, VideoKind};
 use crate::recipes::CANCELLED;
+use crate::transcript::Transcript;
 use crate::workspace::Workspace;
 
 pub use captions::named_looks as caption_looks;
@@ -186,6 +187,17 @@ pub struct Done {
     pub look_at: Option<f64>,
     /// Things to check, in plain words.
     pub warnings: Vec<String>,
+    /// The words of a new draft by file name, for [`Done::keep_words`].
+    pub transcripts: Vec<(String, Transcript)>,
+}
+
+impl Done {
+    /// Puts the words of a new draft in the project's folder, over the ones that are there. Call
+    /// it once the project is saved: corrections a person made must outlive a try.
+    pub fn keep_words(&self, dir: &Path) -> Result<()> {
+        let mut files = self.transcripts.iter();
+        files.try_for_each(|(name, words)| words.save(&dir.join(name)))
+    }
 }
 
 /// The edit already is what the action would make it, so nothing changed. Travels inside
@@ -222,6 +234,8 @@ struct Edit<'a> {
     changed: Vec<String>,
     look_at: Option<f64>,
     warnings: Vec<String>,
+    /// The words of a new draft, which the project's folder does not have yet.
+    transcripts: Vec<(String, Transcript)>,
     progress: &'a mut dyn FnMut(&str),
     stop: &'a Stop,
 }
@@ -250,6 +264,18 @@ pub fn run(
     progress: &mut dyn FnMut(&str),
     stop: &Stop,
 ) -> Result<Done> {
+    run_after(Vec::new(), id, inputs, scene, progress, stop)
+}
+
+/// [`run`] on what an earlier step made, with the transcripts that came with it.
+fn run_after(
+    transcripts: Vec<(String, Transcript)>,
+    id: &str,
+    inputs: &Inputs,
+    scene: &Scene,
+    progress: &mut dyn FnMut(&str),
+    stop: &Stop,
+) -> Result<Done> {
     let action = find(id).with_context(|| unknown(id))?;
     let mut edit = Edit {
         scene,
@@ -258,6 +284,7 @@ pub fn run(
         changed: Vec::new(),
         look_at: None,
         warnings: Vec::new(),
+        transcripts,
         progress,
         stop,
     };
@@ -328,6 +355,7 @@ pub fn run(
         mut changed,
         look_at,
         warnings,
+        transcripts,
         ..
     } = edit;
     p.normalize();
@@ -346,6 +374,7 @@ pub fn run(
         changed,
         look_at: look_at.map(|t| t.clamp(0.0, (end - 0.05).max(0.0))),
         warnings,
+        transcripts,
         project: p,
     })
 }
@@ -385,7 +414,8 @@ pub fn run_all(
             at: scene.at.min(before.duration()),
             ..*scene
         };
-        let done = match run(step.action, &step.inputs, &now, progress, stop) {
+        let words = (merged.as_ref()).map_or_else(Vec::new, |done| done.transcripts.clone());
+        let done = match run_after(words, step.action, &step.inputs, &now, progress, stop) {
             Ok(done) => done,
             Err(error) if error.is::<NothingToDo>() && steps.len() > 1 => {
                 skipped.push(error.to_string());
@@ -406,6 +436,7 @@ pub fn run_all(
                     .collect(),
                 look_at: done.look_at.or(first.look_at),
                 warnings: first.warnings.into_iter().chain(done.warnings).collect(),
+                transcripts: done.transcripts,
                 project: done.project,
             },
         });

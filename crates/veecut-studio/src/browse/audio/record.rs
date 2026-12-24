@@ -139,6 +139,8 @@ impl Studio {
     fn start_recording(&mut self, ctx: &egui::Context) {
         self.apply(inspector::take_draft(ctx));
         self.browse.audio.player.stop();
+        // The prompt box gives the microphone back.
+        self.ask.stop_voice();
         if self.playback.playing {
             self.toggle_play(ctx);
         }

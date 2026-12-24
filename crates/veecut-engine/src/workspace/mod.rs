@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
+use crate::agent::in_agent_run;
 use crate::fsutil;
 use crate::media;
 use crate::ops::{self, Op};
@@ -230,11 +231,11 @@ impl Workspace {
 
     /// A place VeeCut may write an output file to (a frame, a contact sheet, a render): refused
     /// when `path` is a folder or a link to nothing; is, or sits inside, `inbox/`, `.veecut/` or a
-    /// skill root; is a project's `project.json` or transcript, or sits in its history; is
-    /// `my-style.toml`, `my-rules.md`, `skills.lock.json`, `.env`, `.gitignore` or a file harness
-    /// wiring writes; or is a file a project in this workspace uses as an asset. Links are
-    /// followed first, and names compare without case, as macOS and Windows treat them. The
-    /// error names the path and why.
+    /// skill root; is a file in `my-sounds/` already; is a project's `project.json` or transcript,
+    /// or sits in its history; is `my-style.toml`, `my-rules.md`, `skills.lock.json`, `.env`,
+    /// `.gitignore` or a file harness wiring writes; or is a file a project in this workspace uses
+    /// as an asset. Links are followed first, and names compare without case, as macOS and Windows
+    /// treat them. The error names the path and why.
     pub fn check_output(&self, path: &Path) -> Result<()> {
         let real = resolve_output(path)?;
         if real.is_dir() {
@@ -275,6 +276,9 @@ impl Workspace {
                 return refuse(why.into());
             }
         }
+        if real.exists() && inside(&self.root.join("my-sounds")) {
+            return refuse("it is one of the sounds in my-sounds/".into());
+        }
         let files = [
             "my-style.toml",
             "my-rules.md",
@@ -308,6 +312,20 @@ impl Workspace {
                     return refuse(format!("it is {id}, a file project {slug} uses"));
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Whether words may be read from the text file `path`. They end up on the screen, in what an
+    /// agent reads and at the company whose voice says them. [`read_words`] has the rules for
+    /// everybody; an agent's file also has to be in this workspace.
+    pub fn check_words(&self, path: &Path) -> Result<()> {
+        let real = words_file(path)?;
+        if in_agent_run() && !real.starts_with(self.root.canonicalize()?) {
+            bail!(
+                "{} is outside this workspace; agents can only use files inside it",
+                path.display()
+            );
         }
         Ok(())
     }
@@ -806,6 +824,51 @@ impl Workspace {
             .context("No draft number left. Choose a different output name.")?;
         Ok(outbox.join(format!("{slug}-v{next}.mp4")))
     }
+}
+
+/// The words in a text file: a script, lines or lyrics. A hidden file is refused, also behind a
+/// link: `.env` has the person's keys. So is a link in a workspace that leads out of it, because a
+/// workspace can come from somebody else.
+pub fn read_words(path: &Path) -> Result<String> {
+    const MOST: u64 = 1 << 20;
+    let bytes = fsutil::read_up_to(&words_file(path)?, MOST)?;
+    let words = String::from_utf8(bytes).ok();
+    words.with_context(|| format!("{} is not a plain text file (UTF-8)", path.display()))
+}
+
+/// The file behind `path`, once [`read_words`] may read it.
+fn words_file(path: &Path) -> Result<PathBuf> {
+    let reading = || format!("reading {}", path.display());
+    let given = std::path::absolute(path).with_context(reading)?;
+    let real = path.canonicalize().with_context(reading)?;
+    let root = match Workspace::open(path) {
+        Ok(ws) => Some(ws.root.canonicalize()?),
+        Err(_) => None,
+    };
+    let inside = root.as_ref().and_then(|root| real.strip_prefix(root).ok());
+    if let (Some(root), None, Some(folder)) = (&root, inside, given.parent())
+        // A folder may be on another disk: people link those themselves.
+        && folder.canonicalize().with_context(reading)?.starts_with(root)
+    {
+        bail!(
+            "{} is a link that leads out of the workspace; put the file itself there",
+            path.display()
+        );
+    }
+    let hidden = |name: &std::ffi::OsStr| name.to_string_lossy().starts_with('.');
+    let secret = match inside {
+        // `.git` can hold a password.
+        Some(inside) => inside.iter().any(hidden),
+        // A link may lead into such a folder.
+        None => (real.iter()).any(|name| hidden(name) && !given.iter().any(|shown| shown == name)),
+    };
+    if secret || given.file_name().is_some_and(hidden) {
+        bail!(
+            "{} is a hidden file, and those can hold keys. Put the words in a file of their own.",
+            path.display()
+        );
+    }
+    Ok(real)
 }
 
 /// Takes the project's lock (see [`fsutil::lock`]) for one save, edit, undo or redo. A lock that
@@ -1975,10 +2038,12 @@ mod tests {
             ws.root.join(".veecut/workspace.toml"),
             ws.root.join(".claude/skills/frame.png"),
             ws.root.join("AGENTS.md"),
+            ws.root.join("my-sounds/music/song.mp3"),
             source,
             broll,
             shouted,
         ];
+        fs::write(ws.root.join("my-sounds/music/song.mp3"), "mine").unwrap();
         (ws, dir, places)
     }
 
@@ -1995,6 +2060,7 @@ mod tests {
         for allowed in [
             ws.outbox().join("x.png"),
             dir.join(".cache/frame.png"),
+            ws.root.join("my-sounds/music/new song.mp3"),
             tmp.path().join("elsewhere.png"),
         ] {
             ws.check_output(&allowed).unwrap();
@@ -2016,6 +2082,53 @@ mod tests {
         std::os::unix::fs::symlink(tmp.path().join("gone/frame.png"), &dangling).unwrap();
         let error = format!("{:#}", ws.check_output(&dangling).unwrap_err());
         assert!(error.contains(&dangling.display().to_string()), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn words_never_come_from_a_hidden_file_or_through_a_link_out_of_the_workspace() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(&tmp.path().join("ws")).unwrap();
+        let at = |name: &str| ws.root.join(name);
+        let outside = tmp.path().join("outside.txt");
+        for file in [&at(".env"), &at("inbox/lines.txt"), &outside] {
+            fs::write(file, "KEY=1234").unwrap();
+        }
+        fs::create_dir(at(".git")).unwrap();
+        fs::write(at(".git/config"), "password").unwrap();
+        for (link, to) in [
+            ("inbox/keys.txt", at(".env")),
+            ("inbox/leaves.txt", outside.clone()),
+            ("inbox/stays.txt", at("inbox/lines.txt")),
+        ] {
+            symlink(to, at(link)).unwrap();
+        }
+        // A person may keep recordings on another disk.
+        let disk = tmp.path().join("disk");
+        fs::create_dir(&disk).unwrap();
+        fs::write(disk.join("lines.txt"), "KEY=1234").unwrap();
+        symlink(&disk, at("inbox/disk")).unwrap();
+        fs::create_dir(tmp.path().join(".ssh")).unwrap();
+        fs::write(tmp.path().join(".ssh/config"), "KEY=1234").unwrap();
+        symlink(tmp.path().join(".ssh"), at("inbox/shoot")).unwrap();
+
+        for refused in [
+            ".env",
+            "inbox/../.env",
+            ".git/config",
+            "inbox/keys.txt",
+            "inbox/leaves.txt",
+            "inbox/shoot/config",
+        ] {
+            let error = read_words(&at(refused)).unwrap_err().to_string();
+            assert!(error.contains(refused), "{refused}: {error}");
+            assert!(ws.check_words(&at(refused)).is_err(), "{refused}");
+        }
+        for fine in ["inbox/lines.txt", "inbox/stays.txt", "inbox/disk/lines.txt"] {
+            assert_eq!(read_words(&at(fine)).unwrap(), "KEY=1234", "{fine}");
+        }
+        assert_eq!(read_words(&outside).unwrap(), "KEY=1234");
     }
 
     /// Damaged project files (cut short, a value swapped for another type or an extreme number)

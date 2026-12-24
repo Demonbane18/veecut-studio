@@ -545,6 +545,15 @@ fn while_it_listens_the_box_shows_only_that_and_escape_ends_it() {
     assert_eq!(rig.studio.services.prompt, "make it", "the words stay");
 }
 
+#[cfg(unix)]
+#[test]
+fn what_is_said_is_recorded_where_nobody_else_can_look() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = super::voice::private_folder().unwrap();
+    let mode = folder.path().metadata().unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+}
+
 #[test]
 fn a_recording_is_read_on_this_computer_or_says_what_is_missing() {
     let tmp = tempfile::tempdir().unwrap();

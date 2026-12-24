@@ -11,7 +11,7 @@ mod listen;
 mod receipt;
 pub mod sample;
 mod speech;
-pub use choose::{Missing, Need, choose, quoted};
+pub use choose::{Missing, Need, choose, quoted, quoted_path};
 pub use listen::{heard, listen, unheard};
 pub(crate) use listen::{listen_downloads, speakers};
 pub use receipt::save_edit_receipt;

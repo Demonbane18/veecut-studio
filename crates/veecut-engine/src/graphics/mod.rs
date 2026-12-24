@@ -62,6 +62,9 @@ pub(crate) use placement::faces_between;
 pub use placement::{CaptionPlacement, CaptionReport, FaceFit, Slot, caption_news, caption_report};
 use raster::{ACCENT, DARK, Geometry, Layer, Span, Spec};
 use timing::{Motion, accents, active_caption, active_word, motion, repeat, spoken_word};
+
+/// The largest font file a project may bring. Fonts with every Chinese character have 30 MB.
+const MAX_FONT_BYTES: u64 = 256 << 20;
 pub use timing::{Motion as Animated, animation};
 
 const FONTS: &[&[u8]] = &[
@@ -199,7 +202,7 @@ impl Graphics {
             if !self.loaded_fonts.insert(key.clone()) {
                 continue;
             }
-            let Ok(bytes) = std::fs::read(&key) else {
+            let Ok(bytes) = crate::fsutil::read_up_to(&key, MAX_FONT_BYTES) else {
                 self.loaded_fonts.remove(&key);
                 continue;
             };

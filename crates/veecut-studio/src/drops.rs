@@ -592,7 +592,7 @@ impl Studio {
     fn paint_drop(&self, ctx: &egui::Context, plan: &Plan, target: &Target) {
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
-            egui::Id::new("file_drop"),
+            egui::Id::unique("file_drop"),
         ));
         let window = ctx.content_rect();
         painter.rect_filled(window, 0.0, theme::BG_APP.gamma_multiply(0.7));

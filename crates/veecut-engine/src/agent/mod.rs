@@ -61,14 +61,14 @@ pub enum AgentKind {
 const PROMPT: &str = "{prompt}";
 
 /// The one MCP server a Claude run may load: `veecut mcp`, as the workspace's opencode.json
-/// registers it for OpenCode.
-const VEECUT_MCP_JSON: &str = r#"{"mcpServers":{"veecut":{"command":"veecut","args":["mcp"]}}}"#;
+/// registers it for OpenCode. It gets [`AGENT_RUN_ENV`] by name, because an agent need not pass
+/// its own environment on.
+const VEECUT_MCP_JSON: &str = r#"{"mcpServers":{"veecut":{"command":"veecut","args":["mcp"],"env":{"VEECUT_AGENT_RUN":"1"}}}}"#;
 
 /// The same server for Codex, as a `-c` override: Codex runs with `--ignore-user-config`, so
 /// nothing else registers it. The tools are pre-approved like Claude's `mcp__veecut` rule,
 /// because an `exec` run has nobody to ask.
-const CODEX_VEECUT_MCP: &str =
-    r#"mcp_servers.veecut={command="veecut",args=["mcp"],default_tools_approval_mode="approve"}"#;
+const CODEX_VEECUT_MCP: &str = r#"mcp_servers.veecut={command="veecut",args=["mcp"],env={VEECUT_AGENT_RUN="1"},default_tools_approval_mode="approve"}"#;
 
 /// The Antigravity model available on a free Google account.
 pub const ANTIGRAVITY_DEFAULT_MODEL: &str = "gemini-4-hydrogen-medium";
@@ -459,6 +459,21 @@ fn build_command(
 /// Set to "1" in the environment of every agent [`run`] starts (not readiness probes), so a
 /// `veecut` command the agent runs can refuse to start another agent inside the run.
 pub const AGENT_RUN_ENV: &str = "VEECUT_AGENT_RUN";
+
+/// What `veecut mcp` sets [`AGENT_RUN_ENV`] to for itself when an agent VeeCut did not start calls
+/// it. That agent can ask its person something, which one in a run cannot.
+pub const OUTSIDE_AGENT: &str = "mcp";
+
+/// Whether an agent runs this command: VeeCut started that agent, or this process is the MCP
+/// server, which only agents call.
+pub fn in_agent_run() -> bool {
+    std::env::var_os(AGENT_RUN_ENV).is_some_and(|value| !value.is_empty())
+}
+
+/// Whether VeeCut started the agent that runs this command.
+pub fn started_by_veecut() -> bool {
+    std::env::var_os(AGENT_RUN_ENV).is_some_and(|value| !value.is_empty() && value != OUTSIDE_AGENT)
+}
 
 /// Runs the agent with `prompt` in the workspace root, with the model and effort in
 /// `selection`. Assistant replies and raw logs stay separate. ACP keeps its wire format even
@@ -1068,7 +1083,10 @@ IFS= read -r line
                 server["args"],
                 serde_json::json!(["mcp", "--workspace", root])
             );
-            assert_eq!(server["env"], serde_json::json!([]));
+            assert_eq!(
+                server["env"],
+                serde_json::json!([{ "name": AGENT_RUN_ENV, "value": "1" }])
+            );
             assert_eq!(run[2]["id"], 3);
             assert_eq!(
                 run[2]["params"]["prompt"][0]["text"],
@@ -1276,7 +1294,9 @@ mod output_tests {
         assert_eq!(
             claude,
             serde_json::json!({
-                "mcpServers": { "veecut": { "command": "veecut", "args": ["mcp"] } }
+                "mcpServers": { "veecut": {
+                    "command": "veecut", "args": ["mcp"], "env": { AGENT_RUN_ENV: "1" }
+                } }
             })
         );
         assert!(
@@ -1300,6 +1320,7 @@ mod output_tests {
         assert_eq!(servers.keys().collect::<Vec<_>>(), ["veecut"]);
         assert_eq!(servers["veecut"]["command"].as_str(), Some("veecut"));
         assert_eq!(servers["veecut"]["args"][0].as_str(), Some("mcp"));
+        assert_eq!(servers["veecut"]["env"][AGENT_RUN_ENV].as_str(), Some("1"));
         assert_eq!(
             servers["veecut"]["default_tools_approval_mode"].as_str(),
             Some("approve")

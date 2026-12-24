@@ -32,8 +32,12 @@ It may change the project through VeeCut, and you can undo that. What else it ca
 An agent that VeeCut starts, or that works through VeeCut's MCP tools, also cannot:
 
 - spend Higgsfield credits, until you turn on **Agents may spend credits** on the Higgsfield card (or set `agents_may_spend = true`)
+- use a Gemini or ElevenLabs voice, which gets your script and may charge you, until you set `agents_may_pay = true` under `[voices]` in `~/.veecut/config.toml`
+- download a voice, when VeeCut started it: it has nobody to ask. Your own agent asks you first
+- record from your microphone
 - install, add, update or remove skills
-- write files outside the workspace through VeeCut
+- write files outside the workspace through VeeCut, or over your recordings and your own sounds
+- take the words of a video from a hidden file such as `.env`, or from a text outside the workspace
 - approve the rights of found footage
 
 **These limits stop a mistaken or misled agent, not a hostile one.** If you start an agent yourself and it runs `veecut` in its own shell, VeeCut cannot tell its commands from yours, and that agent's own permission settings decide.

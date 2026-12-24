@@ -47,6 +47,15 @@ impl Engine {
         }
     }
 
+    /// Who gets the script, for a voice that is not on this computer.
+    pub fn company(self) -> Option<&'static str> {
+        match self {
+            Engine::Phonon | Engine::Zonos => None,
+            Engine::Gemini => Some("Google"),
+            Engine::ElevenLabs => Some("ElevenLabs"),
+        }
+    }
+
     fn languages(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Engine::Phonon => &LANGUAGES[..1],
@@ -310,6 +319,12 @@ pub(super) fn choose(name: Option<&str>, language: &str) -> Result<Chosen> {
             return Ok(all.swap_remove(at));
         }
     }
+    let at = best(&all, language)?;
+    Ok(all.swap_remove(at))
+}
+
+/// The voice that a script in this language gets when nobody chose. It is free.
+fn best(all: &[Chosen], language: &str) -> Result<usize> {
     // A voice that was recorded in the language, else the one that reads Filipino best. That is
     // not Tala, who leaves out a sentence now and then.
     let best = CATALOGUE
@@ -317,11 +332,31 @@ pub(super) fn choose(name: Option<&str>, language: &str) -> Result<Chosen> {
         .find(|e| e.language == language && e.name != TALA)
         .or_else(|| CATALOGUE.iter().find(|e| e.engine == Engine::Zonos))
         .expect("the catalogue has one");
-    let at = all
-        .iter()
+    all.iter()
         .position(|chosen| chosen.voice.name == best.name)
-        .with_context(|| format!("no voice that runs on this computer speaks {speaks}"))?;
-    Ok(all.swap_remove(at))
+        .with_context(|| {
+            let speaks = language_name(language);
+            format!("no voice that runs on this computer speaks {speaks}")
+        })
+}
+
+/// Stops an agent before a voice of a service gets the script and charges the person for it.
+/// Nothing shows that the person chose the voice an agent names.
+pub(super) fn refuse_paid(voice: &Voice, language: &str) -> Result<()> {
+    if voice.engine.key().is_none() {
+        return Ok(());
+    }
+    let all = all();
+    let free = match best(&all, language) {
+        Ok(at) => format!("Use {}, which is free.", all[at].voice.name),
+        Err(_) => "No free voice on this computer speaks this language.".into(),
+    };
+    bail!(
+        "{} is a voice of {:?}. It gets the script and may charge the person, so agents may not use it, and nothing was sent. {free} Only the person can allow it, with agents_may_pay = true under [voices] in {}.",
+        voice.name,
+        voice.engine,
+        config::Config::path().display()
+    )
 }
 
 fn find(all: &[Chosen], name: &str) -> Result<usize> {

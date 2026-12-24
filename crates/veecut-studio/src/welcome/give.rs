@@ -502,16 +502,8 @@ impl Studio {
             kit::row(ui, "Voice", theme::busy);
             return;
         };
-        let able = voices.iter().filter_map(|voice| {
-            let size = match voice.state {
-                speak::State::Ready => String::new(),
-                speak::State::Download { bytes } => format!(", {}", speak::size(bytes)),
-                // They are set up in Connections, with what they cost.
-                speak::State::NeedsKey { .. } => return None,
-            };
-            let words = format!("{}, {}{size}", voice.name, voice.about.to_lowercase());
-            Some((voice.id.clone(), words))
-        });
+        let able = voices.iter();
+        let able = able.filter_map(|voice| Some((voice.id.clone(), voice_words(voice)?)));
         let able: Vec<(String, String)> = able.collect();
         let mut choices = vec![(None, "Auto")];
         choices.extend(
@@ -522,6 +514,10 @@ impl Studio {
         let mut voice = options.voice.as_deref();
         if kit::choice_row(ui, "Voice", &mut voice, &choices).changed() {
             options.voice = voice.map(str::to_owned);
+        }
+        if let Some(sent) = self.start.script_goes_to() {
+            let left = egui::Layout::left_to_right(egui::Align::Center);
+            kit::row(ui, "", |ui| ui.with_layout(left, |ui| ui.weak(sent)));
         }
     }
 
@@ -584,9 +580,12 @@ impl Studio {
         let download = ready.and_then(|ready| ready.download.as_deref());
         let paid = self.start.pictures.accepted().map(|paid| paid.words());
         let finds = self.start.finds(kind).then_some(FIND);
+        let script = self.start.means(Some(kind)) == Means::Script;
+        let sent = self.start.script_goes_to().filter(|_| script);
         let lines = [
             (Icon::DOWNLOAD_SIMPLE, download.filter(|_| listens)),
             (Icon::COINS, paid.as_deref()),
+            (Icon::MICROPHONE, sent.as_deref()),
             (Icon::GLOBE, finds),
         ];
         for (icon, words) in lines {
@@ -767,6 +766,20 @@ enum Tile {
     Remove(usize),
     Move(usize, usize),
     Part(usize, Option<Part>),
+}
+
+/// A voice in the list, with what it needs or costs. `None` for one that waits for a key.
+pub(super) fn voice_words(voice: &Voice) -> Option<String> {
+    let (name, about) = (&voice.name, voice.about.to_lowercase());
+    Some(match voice.state {
+        speak::State::Download { bytes } => format!("{name}, {about}, {}", speak::size(bytes)),
+        speak::State::NeedsKey { .. } => return None,
+        // Up front, where a narrow list does not cut it off.
+        speak::State::Ready if voice.engine.key().is_some() => {
+            format!("{name} ({:?}, may cost), {about}", voice.engine)
+        }
+        speak::State::Ready => format!("{name}, {about}"),
+    })
 }
 
 fn icon_of(what: InboxKind) -> Icon {

@@ -63,6 +63,8 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Changed
 
+- An agent uses only free voices until you set `agents_may_pay = true` under `[voices]` in `config.toml`, and one that VeeCut starts cannot download a voice for you. Studio says "may cost" beside a Gemini or ElevenLabs voice, and where your script goes.
+- `veecut record` works only in a terminal, so no agent can open your microphone.
 - A project that uses anything new since 0.3.1 is saved in project format 5. Older versions say it needs a newer VeeCut instead of dropping parts of it. Other projects are saved exactly as before.
 
 - What VeeCut asks you to check is written in plain words with the time it is about, for example "The caption at 0:14 is hidden". Commands stand beside it on the command line only, and in `review_help` with `--json`.
@@ -71,6 +73,13 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 ### Fixed
 
 - After the sound of a clip got its own track, VeeCut still knows what is said, so cutting pauses and phrases keeps working.
+- A script, lines or lyrics can no longer come from a hidden file such as `.env`, or through a link that leads out of the workspace.
+- `veecut say`, `music` and `render --audio` never replace a recording in `inbox/`, a sound in `my-sounds/` or a file an edit uses.
+- Commands that VeeCut suggests can be pasted whatever is in the name of a file.
+- Trying "start over" with `veecut do --dry-run` leaves your corrected transcripts alone.
+- A project from somebody else can no longer fill the disk with cleaned-up sound, or the memory with an endless font or color file.
+- Found music, sounds and pictures are downloaded only over an encrypted connection.
+- A Filipino voice works on a network with a proxy.
 - A project with hundreds of files no longer reads pictures of all of them into memory when it opens.
 - Speech with **Clean up voice** on came 25 ms after the picture. It is on the picture now.
 - The last moment of a clip with a changed speed is no longer silent.

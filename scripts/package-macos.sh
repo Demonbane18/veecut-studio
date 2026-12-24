@@ -53,7 +53,7 @@ cat > "$contents/Info.plist" <<EOF
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSMicrophoneUsageDescription</key>
-  <string>VeeCut records your voice-overs. They stay on this Mac.</string>
+  <string>VeeCut records your voice-overs and saves them on this Mac.</string>
 </dict>
 </plist>
 EOF

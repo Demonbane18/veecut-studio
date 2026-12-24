@@ -155,8 +155,8 @@ fn pick(files: &[String], kind: MediaKind) -> Vec<String> {
     out
 }
 
-/// The library lists `http://` links that redirect to `https://`.
-fn https(url: &str) -> String {
+/// The library lists `http://` links that redirect to `https://`, and so do other providers.
+pub(super) fn https(url: &str) -> String {
     match url.strip_prefix("http://") {
         Some(rest) => format!("https://{rest}"),
         None => url.to_string(),

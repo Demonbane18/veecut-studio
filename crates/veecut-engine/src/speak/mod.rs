@@ -20,6 +20,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::agent;
 use crate::analyze;
 use crate::captions;
 use crate::config;
@@ -118,6 +119,9 @@ pub fn voices_in(language: &str) -> Vec<Voice> {
 /// Makes the voice-over, or finds it in the cache. Every sentence is checked and said again when
 /// it came out silent, far too long or, as far as a speech model that is here already can tell,
 /// with other words.
+///
+/// An agent gets a voice that costs money only with `[voices] agents_may_pay`, and one that VeeCut
+/// started cannot agree to a download: it has nobody to ask.
 pub fn speak(request: &Speak, progress: &mut dyn FnMut(&str), cancel: &Stop) -> Result<Spoken> {
     /// More than two hours of speech.
     const LONGEST: usize = 200_000;
@@ -132,9 +136,13 @@ pub fn speak(request: &Speak, progress: &mut dyn FnMut(&str), cancel: &Stop) -> 
     );
     let language = request.language()?;
     let chosen = voices::choose(request.voice.as_deref(), language)?;
+    if agent::in_agent_run() && !config::Config::load()?.voices.agents_may_pay {
+        voices::refuse_paid(&chosen.voice, language)?;
+    }
+    let agreed = request.download && !agent::started_by_veecut();
     let cache = Cache::open(&config::home().join("speech"), &chosen)?;
     let mut booth = |progress: &mut dyn FnMut(&str)| -> Result<Box<dyn Booth + '_>> {
-        voices::install(&chosen.voice, request.download, progress, cancel)?;
+        voices::install(&chosen.voice, agreed, progress, cancel)?;
         progress(&format!("Preparing the voice of {}", chosen.voice.name));
         Ok(Box::new(Studio::open(&chosen, language, cancel, progress)?))
     };
@@ -403,6 +411,21 @@ fn read_wav(bytes: &[u8]) -> Result<Sound> {
     })
 }
 
+/// Asks the voice at `url`. A redirect is an answer like any other: the key and the words go to
+/// that address and no further. The server on this computer is asked directly: a proxy would not
+/// find it, and must not hear the person's own voice.
+fn client(url: &str, patience: Duration) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(patience))
+        .max_redirects(0)
+        .http_status_as_error(false);
+    let config = match url.starts_with("http://127.0.0.1:") {
+        true => config.proxy(None),
+        false => config,
+    };
+    config.build().into()
+}
+
 /// Sends a JSON request and returns the status and body of the answer. The request has a thread of
 /// its own, so `check` ends the wait at once: it runs ten times a second.
 fn post(
@@ -413,12 +436,7 @@ fn post(
 ) -> Result<(u16, Vec<u8>)> {
     /// The longest line on a slow computer takes a few minutes.
     const PATIENCE: Duration = Duration::from_secs(600);
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(PATIENCE))
-        .http_status_as_error(false)
-        .build()
-        .into();
-    let mut request = agent.post(url);
+    let mut request = client(url, PATIENCE).post(url);
     for (name, value) in headers {
         request = request.header(*name, value);
     }

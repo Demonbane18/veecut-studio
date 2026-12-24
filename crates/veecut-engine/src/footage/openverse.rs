@@ -92,7 +92,8 @@ pub(super) fn resolve(id: &str) -> Result<(Candidate, Vec<String>)> {
 }
 
 fn sound(i: &Item, kind: MediaKind) -> Option<(Candidate, Vec<String>)> {
-    let url = i.url.clone().filter(|u| !u.is_empty())?;
+    // Studio plays it from there before anybody fetches it.
+    let url = super::nasa::https(i.url.as_ref().filter(|u| !u.is_empty())?);
     if i.id.is_empty() {
         return None;
     }

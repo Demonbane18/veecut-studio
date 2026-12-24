@@ -361,13 +361,24 @@ impl Scene<'_> {
 impl Edit<'_> {
     /// The words of the working copy. Listens first when nobody has.
     pub(super) fn said(&mut self) -> Result<Said> {
-        let dir = self.scene.dir();
-        if let Some(said) = Said::saved(dir, &self.p) {
-            return Ok(said);
+        if self.transcripts.is_empty() {
+            if let Some(said) = Said::saved(self.scene.dir(), &self.p) {
+                return Ok(said);
+            }
+            (self.progress)("Listening to the words first");
         }
-        (self.progress)("Listening to the words first");
-        let heard = recipes::listen(self.scene.ws, dir, &self.p, self.stop, self.progress)?;
+        let heard = self.listen()?;
         Ok(Said::new(&self.p, &heard))
+    }
+
+    /// The transcripts of the working copy: those of a new draft, else the saved ones, else what
+    /// VeeCut hears now.
+    pub(super) fn listen(&mut self) -> Result<Vec<Transcript>> {
+        if !self.transcripts.is_empty() {
+            return Ok(self.transcripts.iter().map(|(_, t)| t.clone()).collect());
+        }
+        let (ws, dir) = (self.scene.ws, self.scene.dir());
+        recipes::listen(ws, dir, &self.p, self.stop, self.progress)
     }
 
     /// [`Said::plan`] on the working copy, with the sound measured.

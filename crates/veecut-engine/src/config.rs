@@ -27,6 +27,7 @@ pub struct Config {
     pub agent: AgentConfig,
     pub transcribe: TranscribeConfig,
     pub speak: SpeakConfig,
+    pub voices: VoicesConfig,
     pub studio: StudioConfig,
     pub higgsfield: HiggsfieldConfig,
 }
@@ -216,6 +217,16 @@ pub struct SpeakConfig {
     /// `[speak] voice = "Ximena"`: the voice for every script in a language it speaks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice: Option<String>,
+}
+
+/// Who may use voices that cost money.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoicesConfig {
+    /// Lets an agent use the voices of a service with the person's key, which get the script and
+    /// may charge for it. Off, it has the free ones: nothing proves to VeeCut that a person chose
+    /// the voice an agent names.
+    pub agents_may_pay: bool,
 }
 
 /// Studio's own settings.

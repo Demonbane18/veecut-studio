@@ -74,6 +74,8 @@ pub(super) struct Ask {
     pub(super) may_download: Option<u64>,
     list: list::List,
     voice: voice::Voice,
+    /// Where the microphone records to.
+    folder: Option<tempfile::TempDir>,
     /// It was too narrow for words on the buttons of the row.
     narrow: bool,
     /// What its buttons open.

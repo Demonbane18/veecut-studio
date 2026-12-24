@@ -256,6 +256,68 @@ fn a_sentence_that_never_comes_out_right_is_named() {
     );
 }
 
+/// A server on this computer that gives every request the same answer, and what it was asked.
+fn answers(answer: String) -> (String, std::sync::mpsc::Receiver<String>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/", listener.local_addr().unwrap());
+    let (asked, requests) = channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = String::new();
+            let mut buf = [0; 4096];
+            while !request.ends_with('}') {
+                match stream.read(&mut buf).unwrap() {
+                    0 => break,
+                    n => request.push_str(&String::from_utf8_lossy(&buf[..n])),
+                }
+            }
+            stream.write_all(answer.as_bytes()).unwrap();
+            let _ = asked.send(request);
+        }
+    });
+    (address, requests)
+}
+
+#[test]
+fn a_key_goes_to_its_service_and_no_further() {
+    let end = "Content-Length: 0\r\nConnection: close\r\n\r\n";
+    let (elsewhere, stolen) = answers(format!("HTTP/1.1 200 OK\r\n{end}"));
+    // 307 has the client send the same request again, with its body.
+    let moved = format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {elsewhere}\r\n{end}");
+    let (service, asked) = answers(moved);
+    let key = [("xi-api-key", "1234".to_string())];
+    let answer = post(&service, &key, &json!({"text": "Hi"}), &mut || Ok(()));
+    assert_eq!(answer.unwrap().0, 307);
+    assert!(asked.recv().unwrap().contains("xi-api-key: 1234"));
+    assert!(stolen.try_recv().is_err());
+}
+
+#[test]
+fn the_voice_on_this_computer_is_not_asked_through_a_proxy() {
+    const CHILD: &str = "VEECUT_TEST_PROXY";
+    if std::env::var_os(CHILD).is_some() {
+        let end = "Content-Length: 0\r\nConnection: close\r\n\r\n";
+        let (voice, _asked) = answers(format!("HTTP/1.1 200 OK\r\n{end}"));
+        let answer = post(&voice, &[], &json!({}), &mut || Ok(()));
+        assert_eq!(answer.unwrap().0, 200);
+        return;
+    }
+    let name = "speak::tests::the_voice_on_this_computer_is_not_asked_through_a_proxy";
+    let done = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name])
+        .env(CHILD, "1")
+        // Nobody listens there.
+        .env("ALL_PROXY", "http://127.0.0.1:9")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&done.stdout);
+    assert!(done.status.success() && said.contains("1 passed"), "{said}");
+}
+
 #[test]
 fn a_voice_is_copied_only_with_the_persons_word() {
     let home = tempfile::tempdir().unwrap();

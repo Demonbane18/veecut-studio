@@ -12,7 +12,7 @@ use crate::project::{
     Caption, CaptionMode, CaptionStyle, Clip, Color, Item, ItemBody, Project, Track, TrackKind,
     Word,
 };
-use crate::recipes::{self, count};
+use crate::recipes::count;
 use crate::transcript::{Transcript, TranscriptWord};
 
 /// The caption looks by the names people know them by, for whoever shows them to choose from.
@@ -135,8 +135,7 @@ pub(super) fn add(edit: &mut Edit) -> Result<Report> {
         set(edit, "mode", json!(CaptionMode::Highlight))?;
     }
     if captions::current(&edit.p).is_empty() {
-        let dir = edit.scene.dir();
-        let heard = recipes::listen(edit.scene.ws, dir, &edit.p, edit.stop, edit.progress)?;
+        let heard = edit.listen()?;
         edit.find_faces()?;
         let pages = captions::build_all(&edit.p, &heard);
         if pages.is_empty() {

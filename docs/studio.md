@@ -102,7 +102,7 @@ Marker wipes a highlighter band in behind its words. Meter is a twelve-segment b
 - **Transitions** go on the cut nearest to the playhead, or on the one you clicked in the timeline, and play once so you can see them. **Length** sets how long, **On every cut** copies it to all of them, and **None** takes it off. You can also drag one onto a cut.
 - **Stickers** land beside the face with a small pop. Search in English or Tagalog (`puso`, `apoy`, `pera`). With one selected, choose **Pulse**, **Float** or **Wiggle**. The words of labels and the colours of arrows and ticks can be changed at the right. **Mine** keeps pictures of your own, such as a logo.
 
-VeeCut only knows where the face is after Auto-edit looked at the recording.
+VeeCut only knows where the face is after a first cut looked at the recording.
 
 ## Edit on the picture
 

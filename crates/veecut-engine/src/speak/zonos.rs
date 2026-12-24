@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 use base64::Engine as _;
 use serde_json::{Value, json};
 
-use super::{Sound, post, read_wav};
+use super::{Sound, client, post, read_wav};
 use crate::agent::{Group, spawn_group};
 use crate::generate::Stop;
 
@@ -184,14 +184,11 @@ impl Server {
             key,
             log,
         };
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(2)))
-            .build()
-            .into();
         let health = format!("{}/health", server.address);
+        let agent = client(&health, Duration::from_secs(2));
         let began = Instant::now();
         // It answers with an error for as long as it reads the model.
-        while agent.get(&health).call().is_err() {
+        while !(agent.get(&health).call()).is_ok_and(|answer| answer.status().is_success()) {
             server.check(cancel)?;
             ensure!(
                 began.elapsed() < LOADING,

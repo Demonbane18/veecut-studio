@@ -15,6 +15,7 @@ use clap::{Args, Subcommand};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
+pub(crate) use veecut_engine::agent::in_agent_run;
 use veecut_engine::agent::{self, AgentKind};
 use veecut_engine::config::{self, Config};
 use veecut_engine::fix::Fix;
@@ -596,24 +597,25 @@ fn complete_command(args: &EditArgs, missing: &recipes::Missing) -> String {
     let (flags, files): (Vec<_>, Vec<_>) =
         (missing.needs.iter()).partition(|need| need.give[0].starts_with("--"));
     let mut words: Vec<String> = vec!["veecut".into(), "edit".into()];
-    let path = |path: &PathBuf| path.to_string_lossy().into_owned();
+    let path = |path: &PathBuf| recipes::quoted_path(path);
+    let text = |word: &String| recipes::quoted(word);
     words.extend(args.files.iter().map(path));
-    words.extend(files.iter().flat_map(|need| need.give.clone()));
+    words.extend(files.iter().flat_map(|need| need.give.iter().map(text)));
     let mut flag = |name: &str, value: Option<String>| {
         words.extend(value.into_iter().flat_map(|value| [name.to_owned(), value]));
     };
     flag("--kind", Some(missing.kind.slug().into()));
-    flag("--aspect", args.aspect.clone());
+    flag("--aspect", args.aspect.as_ref().map(text));
     flag("--music", args.music.as_ref().map(path));
     flag("--voice", args.voice.as_ref().map(path));
     flag("--motion", args.motion.map(|motion| motion.slug().into()));
-    flag("--copy", args.copy.clone());
-    flag("--name", args.name.clone());
-    flag("--hook", args.hook.clone());
-    flag("--language", args.language.clone());
+    flag("--copy", args.copy.as_ref().map(text));
+    flag("--name", args.name.as_ref().map(text));
+    flag("--hook", args.hook.as_ref().map(text));
+    flag("--language", args.language.as_ref().map(text));
     flag("--clips", args.clips.map(|clips| clips.to_string()));
-    flag("--picture-style", args.picture_style.clone());
-    flag("--skill", args.skill.clone());
+    flag("--picture-style", args.picture_style.as_ref().map(text));
+    flag("--skill", args.skill.as_ref().map(text));
     for (name, on) in [
         ("--no-render", args.no_render),
         ("--find", args.find),
@@ -625,14 +627,13 @@ fn complete_command(args: &EditArgs, missing: &recipes::Missing) -> String {
         words.push("--broll".into());
         words.extend(args.broll.iter().map(path));
     }
-    words.extend(flags.iter().flat_map(|need| need.give.clone()));
-    let line: Vec<String> = words.iter().map(|word| recipes::quoted(word)).collect();
+    words.extend(flags.iter().flat_map(|need| need.give.iter().map(text)));
     let works = if missing.needs.iter().all(|need| need.found) {
         "This works"
     } else {
         "For example"
     };
-    format!("{works}: {}", line.join(" "))
+    format!("{works}: {}", words.join(" "))
 }
 
 fn aspect_of(s: &str) -> Result<Canvas> {
@@ -1068,6 +1069,22 @@ impl Ctx {
         Ok(())
     }
 
+    /// Where a sound goes that the caller named. Asked before the sound is made, so that a place
+    /// it may not have costs nobody any time.
+    pub(crate) fn named_output(&self, path: &Path) -> Result<PathBuf> {
+        self.check_named(path)?;
+        output_path(&self.ws, path)
+    }
+
+    /// [`Ctx::named_output`] for a WAV file.
+    pub(crate) fn named_wav(&self, path: &Path) -> Result<PathBuf> {
+        let wav = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+        anyhow::ensure!(wav, "{} is not a .wav file name", path.display());
+        self.named_output(path)
+    }
+
     /// An input file: a path as given, or a name inside inbox/ or the workspace.
     pub(crate) fn input(&self, path: &Path) -> Result<PathBuf> {
         self.find_input(path, Path::is_file)
@@ -1443,7 +1460,7 @@ impl Ctx {
                 ));
             }
         };
-        let next = format!("veecut edit {}", recipes::quoted(&next));
+        let next = format!("veecut edit {}", recipes::quoted_path(Path::new(&next)));
         Ok(Out::new(
             format!(
                 "No projects yet. {}\nStart with `{next}`",
@@ -1735,8 +1752,8 @@ impl Ctx {
         if let Some(first) = near.first() {
             let _ = writeln!(
                 text,
-                "To cut one, use its own words: veecut cut-phrase {:?} --occurrence {}",
-                first.said(),
+                "To cut one, use its own words: veecut cut-phrase {} --occurrence {}",
+                recipes::quoted(&first.said()),
                 first.occurrence
             );
         }
@@ -2168,8 +2185,7 @@ impl Ctx {
         range: Option<(f64, f64)>,
         progress: &mut dyn FnMut(&str),
     ) -> Result<Out> {
-        self.check_named(file)?;
-        let out = output_path(&self.ws, file)?;
+        let out = self.named_output(file)?;
         progress("Making the sound");
         let report = render::export_sound(p, dir, &out, range, range.is_none(), &mut |_| true)?;
         let path = rel(&self.ws, &out);
@@ -2709,6 +2725,9 @@ impl Ctx {
                 Some(_) => Some(self.project(&args)?.0.join(PROJECT_FILE)),
                 None => None,
             };
+            // A person sits at this window, also when an agent opened it.
+            // SAFETY: no other thread runs yet.
+            unsafe { std::env::remove_var(agent::AGENT_RUN_ENV) };
             veecut_studio::run(veecut_studio::StudioOptions {
                 workspace: self.ws.root.clone(),
                 project,
@@ -3515,12 +3534,6 @@ fn agent_json(
     document
 }
 
-/// Whether an agent runs this command: VeeCut started that agent, or this process is the MCP
-/// server, which only agents call.
-pub(crate) fn in_agent_run() -> bool {
-    std::env::var_os(agent::AGENT_RUN_ENV).is_some_and(|value| !value.is_empty())
-}
-
 /// An agent may run `veecut` commands, but one VeeCut started must not start another agent or a
 /// sign-in nobody can answer, or change the installed skills, whose instructions steer every later
 /// run. Those commands refuse while `marker` (the value of [`agent::AGENT_RUN_ENV`]) is set.
@@ -3548,9 +3561,10 @@ pub fn agent_command(workspace: Option<&Path>, args: AgentArgs, json: bool) -> R
 /// `prompt` for an agent run on the project in `dir`: every veecut command it runs takes that
 /// project.
 fn project_prompt(dir: &Path, prompt: &str) -> String {
-    let dir = dir.display();
     format!(
-        "Project: {dir}\nWork only on this project: pass -p \"{dir}\" to every veecut command (MCP tools: project).\n\n{prompt}"
+        "Project: {}\nWork only on this project: pass -p {} to every veecut command (MCP tools: project).\n\n{prompt}",
+        dir.display(),
+        recipes::quoted_path(dir)
     )
 }
 
@@ -4111,7 +4125,8 @@ pub(crate) mod tests {
         let trip = ctx.ws.inbox().join("our trip");
         std::fs::create_dir_all(&trip).unwrap();
         std::fs::write(trip.join("a.jpg"), "x").unwrap();
-        assert_eq!(status().json["next"], "veecut edit \"inbox/our trip\"");
+        let next = format!("veecut edit {}", recipes::quoted("inbox/our trip"));
+        assert_eq!(status().json["next"], next);
         std::fs::write(ctx.ws.inbox().join("talk.mp4"), "x").unwrap();
         assert_eq!(status().json["next"], "veecut edit inbox/talk.mp4");
         assert!(status().text.contains("talk.mp4") && status().text.contains("our trip/ (1 file)"));
@@ -4149,10 +4164,12 @@ pub(crate) mod tests {
             error.contains("music") && error.contains("the lines it shows"),
             "{error}"
         );
+        let [trip, lines, own] =
+            ["our trip", r"Line one\nLine two", r"Sun\nSea"].map(recipes::quoted);
         assert!(
-            error.ends_with(
-                "For example: veecut edit \"our trip\" --kind promo --no-render --music song.mp3 --copy \"Line one\\nLine two\""
-            ),
+            error.ends_with(&format!(
+                "For example: veecut edit {trip} --kind promo --no-render --music song.mp3 --copy {lines}"
+            )),
             "{error}"
         );
         // A song in the inbox makes it a command that runs as it is.
@@ -4168,9 +4185,9 @@ pub(crate) mod tests {
             ..vlog()
         });
         assert!(
-            error.ends_with(
-                "This works: veecut edit \"our trip\" --kind promo --copy \"Sun\\nSea\" --no-render --music inbox/song.wav"
-            ),
+            error.ends_with(&format!(
+                "This works: veecut edit {trip} --kind promo --copy {own} --no-render --music inbox/song.wav"
+            )),
             "{error}"
         );
         // A file that is not there is named, and so is one that is no kind of video.
@@ -5323,7 +5340,7 @@ fill = "#FFFFEE"
             prompt.starts_with("Project: /w/projects/talk\n"),
             "{prompt}"
         );
-        assert!(prompt.contains("-p \"/w/projects/talk\""), "{prompt}");
+        assert!(prompt.contains("-p /w/projects/talk to"), "{prompt}");
         assert!(prompt.ends_with("make it shorter"));
     }
 }

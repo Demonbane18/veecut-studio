@@ -655,6 +655,10 @@ impl Studio {
         self.show_landing(&before);
         self.save()?;
         let doc = self.document.as_ref().context("no project is open")?;
+        // Not when somebody else's save took its place just now.
+        if doc.project == done.project {
+            done.keep_words(doc.dir())?;
+        }
         let lengths = [before.duration(), doc.project.duration()];
         let prints = [&before, &doc.project].map(notes::fingerprint);
         let note = self.notes.get_mut(id).context(GONE)?;

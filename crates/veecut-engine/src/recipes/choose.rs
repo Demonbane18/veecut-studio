@@ -91,6 +91,10 @@ pub fn choose(
         req.name.get_or_insert_with(|| speech::stem(dir));
     }
     let (texts, mut media): (Vec<_>, Vec<_>) = all.into_iter().partition(|file| is_text(file));
+    // Nobody named the ones in a folder, and one can be a link to anything.
+    for text in &texts {
+        ws.check_words(text)?;
+    }
     if files.is_empty() && kind.is_none() {
         media.extend(ws.newest_inbox_video());
     }
@@ -297,9 +301,7 @@ fn assign(req: &mut EditRequest, given: Vec<Given>, texts: Vec<PathBuf>) -> Resu
                 texts.sort_by_key(|text| !is_lyrics(text));
                 if !texts.is_empty() {
                     let text = texts.remove(0);
-                    req.copy = Some(std::fs::read_to_string(&text).with_context(|| {
-                        format!("reading {}; it must be a UTF-8 text file", text.display())
-                    })?);
+                    req.copy = Some(crate::workspace::read_words(&text)?);
                 }
             }
         }
@@ -459,14 +461,45 @@ pub(super) fn check(ws: &Workspace, req: &EditRequest) -> Result<()> {
     Ok(())
 }
 
-/// An argument as a shell takes it.
+/// An argument for the shell of this system, which takes it as it is: a file name or a spoken word
+/// can come from somebody else, and nothing in it may run when a person pastes the command.
 pub fn quoted(argument: &str) -> String {
+    quoted_for(argument, cfg!(windows))
+}
+
+/// [`quoted`] for a path. One that starts with a dash is no option.
+pub fn quoted_path(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    match path.starts_with('-') {
+        true => quoted(&format!("./{path}")),
+        false => quoted(&path),
+    }
+}
+
+fn quoted_for(argument: &str, windows: bool) -> String {
     let plain = |c: char| c.is_alphanumeric() || "-_./:=,+@%".contains(c);
     if !argument.is_empty() && argument.chars().all(plain) {
-        argument.into()
-    } else {
-        format!("\"{}\"", argument.replace('"', "\\\""))
+        return argument.into();
     }
+    let quote = if windows { '"' } else { '\'' };
+    let mut out = String::from(quote);
+    let mut chars = argument.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            // PowerShell runs what follows `$` or a backquote inside quotes, and a curly quote
+            // ends them; a backquote before stops that. From cmd such a file is not found.
+            '"' if windows => out.push_str("\"\""),
+            '$' | '`' | '“' | '”' | '„' if windows => out.extend(['`', c]),
+            '\'' if !windows => out.push_str(r"'\''"),
+            // Inside quotes this one would hide what follows from fish.
+            '\\' if !windows && matches!(chars.peek(), None | Some('\'' | '\\')) => {
+                out.push_str(r"'\\'");
+            }
+            _ => out.push(c),
+        }
+    }
+    out.push(quote);
+    out
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -745,6 +778,51 @@ mod tests {
             assign(&mut tutorial, vec![given(name, None, true)], Vec::new()).unwrap();
             assert_eq!(tutorial.canvas.is_some(), tall);
         }
+    }
+
+    #[test]
+    fn nothing_in_a_file_name_runs_when_its_command_is_pasted() {
+        let names = [
+            "take $(echo ran).mp4",
+            "take `echo ran`.mp4",
+            "Mia's \"last\" take\\.mp4",
+            "a;b&c|d>e!f\ng*?[~].mp4",
+            r"a\' ; echo ran ; 'b\\c\",
+            "",
+        ];
+        #[cfg(unix)]
+        for name in names {
+            let line = format!("printf %s {}", quoted(name));
+            let shell = std::process::Command::new("sh")
+                .args(["-c", &line])
+                .output();
+            assert_eq!(String::from_utf8_lossy(&shell.unwrap().stdout), name);
+        }
+        let windows = |name| quoted_for(name, true);
+        assert_eq!(windows(names[0]), "\"take `$(echo ran).mp4\"");
+        assert_eq!(windows(names[1]), "\"take ``echo ran``.mp4\"");
+        assert_eq!(windows("a” & \"b"), "\"a`” & \"\"b\"");
+        assert_eq!(windows(r"inbox\take 1.mp4"), r#""inbox\take 1.mp4""#);
+        // In fish `\'` is a quote mark inside quotes.
+        assert_eq!(quoted_for(r"a\'b\n", false), r"'a'\\''\''b\n'");
+        assert_eq!(quoted("inbox/take-1.mp4"), "inbox/take-1.mp4");
+        assert_eq!(quoted_path(Path::new("-rf.mp4")), "./-rf.mp4");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_text_in_a_folder_is_no_way_to_a_hidden_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(dir.path()).unwrap();
+        let shoot = ws.inbox().join("shoot");
+        std::fs::create_dir(&shoot).unwrap();
+        std::fs::write(ws.root.join(".env"), "KEY=1234").unwrap();
+        std::os::unix::fs::symlink(ws.root.join(".env"), shoot.join("lines.txt")).unwrap();
+        let mut req = EditRequest::new(VideoKind::Promo);
+        let kind = Some(VideoKind::Promo);
+        let error = choose(&ws, &[shoot], kind, &mut req, &mut |_| {}).unwrap_err();
+        assert!(error.to_string().contains("lines.txt"), "{error}");
+        assert_eq!(req.copy, None);
     }
 
     #[test]

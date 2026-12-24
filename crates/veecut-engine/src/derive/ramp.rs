@@ -14,8 +14,10 @@ use super::made::{self, Tool};
 use super::sound::{Pcm, RATE};
 use super::{EPS, Job, Made, SPARE, Shot, Strength, seconds, unwound};
 use crate::actions::NothingToDo;
+use crate::ops::Crossfades;
 use crate::project::Project;
 use crate::render::fx::par_rows;
+use crate::{captions, voices};
 
 /// How a clip's speed changes from its start to its end. The slow and normal parts of a curve
 /// play at the clip's own speed or below it, the fast parts above it.
@@ -177,8 +179,8 @@ impl Ramp {
 /// there is taken off again. With `mute` the ramp has no sound.
 ///
 /// On the main track everything after the clip moves along, and captions, titles and sounds over
-/// it stay on their moment. Under a voice on its own track the ramp keeps the clip's length
-/// instead, so nothing moves away from what is said.
+/// it stay on their moment. Under another voice the ramp keeps the clip's length instead, so nothing
+/// moves away from what is said. Only the captions of the clip's own words go along with it.
 pub fn ramp(
     job: &mut Job,
     project: &Project,
@@ -188,14 +190,18 @@ pub fn ramp(
     mute: bool,
 ) -> Result<Made> {
     let is_ramp = |tool: &Tool| matches!(tool, Tool::Ramp { .. });
-    let old = unwound(job, project, item, is_ramp)?;
+    let mut flat = project.clone();
+    let mut fades = Crossfades::lift(&mut flat);
+    let old = unwound(job, &flat, item, is_ramp)?;
     let (mut next, first) = match old {
         Some((next, moved)) => (next, moved),
         None if curve.is_none() => bail!(NothingToDo("This clip has no ramp.".into())),
-        None => (project.clone(), TimeMap::default()),
+        None => (flat, TimeMap::default()),
     };
+    fades.same_end(&next, item);
     let shot = Shot::of(&next, job.dir, item)?;
     let Some(curve) = curve else {
+        fades.put_back(&mut next);
         return Ok(Made {
             said: "Took the ramp off".into(),
             items: vec![item.into()],
@@ -212,11 +218,8 @@ pub fn ramp(
         .get(shot.index + 1)
         .map_or(shot.item.end(), |next| next.start.min(shot.item.end()));
     let same_length = track == 0
-        && next.tracks.iter().any(|t| {
-            t.items.iter().any(|i| {
-                i.start < to - EPS && i.end() > start + EPS && around::is_voice(&next, t, i)
-            })
-        });
+        && (voices::all(&next).iter())
+            .any(|voice| voice.track > 0 && voice.start < to - EPS && voice.end > start + EPS);
     let ramp = Ramp::new(curve, strength, shot.item.duration, same_length, fps);
     let sound = shot.asset.has_audio && !mute;
     // Whole frames of the timeline, so the ramp itself starts on a frame of the file.
@@ -253,8 +256,17 @@ pub fn ramp(
     let when = |t: f64| time.start(t);
     made::keep_known(job, &mut next, &wide, &asset, sound, when, |face| face)?;
 
+    let own = around::own_words(&next, job.dir, &shot);
     let pairs = ramp.pairs().collect();
     let moved = replace(&mut next, &shot, &asset, (spare.0, 1.0), pairs)?;
+    if same_length {
+        let inside = TimeMap(ramp.pairs().map(|(a, b)| (start + a, start + b)).collect());
+        captions::rework(&mut next, |from, to| {
+            own(from, to).then(|| Some((inside.start(from), inside.end(to))))
+        });
+    }
+    fades.same_end(&next, item);
+    fades.put_back(&mut next);
     let (label, before, after) = (curve.label(), seconds(ramp.before), seconds(ramp.after));
     let said = if same_length {
         format!("{label}. The clip still lasts {after}, so the voice stays in time")

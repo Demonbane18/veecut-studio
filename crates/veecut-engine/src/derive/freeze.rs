@@ -8,10 +8,13 @@ use super::around::{self, TimeMap, piece};
 use super::frames::Video;
 use super::made::{self, Tool};
 use super::{EPS, Job, Made, Shot, seconds};
+use crate::ops::{self, Crossfades};
 use crate::project::{
-    AssetKind, AssetRole, Clip, Fit, Item, KenBurns, Mask, Motion, Point, Project, Rect, TrackKind,
+    Anim, AssetKind, AssetRole, Clip, Fit, Item, KenBurns, Mask, Motion, Point, Project, Rect,
+    TrackKind,
 };
 use crate::render::{canvas_rect, math, source_crop, source_window};
+use crate::voices;
 
 /// Holds the frame of clip `item` at timeline second `at` for `length` seconds. The video goes on
 /// from there: on the main track everything after it moves along, footage and voices over the
@@ -21,6 +24,10 @@ pub fn freeze(job: &mut Job, project: &Project, item: &str, at: f64, length: f64
         (0.1..=600.0).contains(&length),
         "A freeze lasts from 0.1 to 600 seconds, not {length}."
     );
+    let before = project;
+    let mut project = before.clone();
+    let mut fades = Crossfades::lift(&mut project);
+    let project = &project;
     let shot = Shot::of(project, job.dir, item)?;
     if shot.asset.kind == AssetKind::Image {
         bail!("This is a still picture already. Drag its end to hold it longer.");
@@ -28,9 +35,11 @@ pub fn freeze(job: &mut Job, project: &Project, item: &str, at: f64, length: f64
     ensure!(shot.shows(), "A sound has no picture to freeze.");
     let (start, end) = (shot.item.start, shot.item.end());
     ensure!(
-        at >= start - EPS && at <= end + EPS,
+        at >= start - EPS && at <= before.item(item).map_or(end, Item::end) + EPS,
         "The playhead is not on this clip."
     );
+    // Where it only fades out under the next clip, that one goes on from the still.
+    let at = at.min(end);
     let fps = project.canvas.fps;
     let length = (length * fps).round().max(1.0) / fps;
     // The frame on screen, and the cut right after it, so the video stops on it and goes on with
@@ -44,7 +53,8 @@ pub fn freeze(job: &mut Job, project: &Project, item: &str, at: f64, length: f64
     } else if shown == last {
         end
     } else {
-        (shown + 1.0) / fps
+        // A word that begins during this frame is said after the pause, all of it.
+        ops::before_word(project, shown / fps, (shown + 1.0) / fps)
     };
     let moment = shown / fps;
 
@@ -59,12 +69,19 @@ pub fn freeze(job: &mut Job, project: &Project, item: &str, at: f64, length: f64
         if let (Some(still), Some(clip)) = (still.clip_mut(), clip.clip_mut()) {
             still.transition = clip.transition.take();
             still.fade_in = std::mem::take(&mut clip.fade_in);
+            if let (Some(still), Some(clip)) = (&mut still.anim, &mut clip.anim) {
+                still.enter = std::mem::replace(&mut clip.enter, Anim::None);
+            }
         }
+        fades.hand_on(&whole.id, &still.id);
         vec![still, clip]
     } else if cut == end {
         let mut clip = whole.clone();
         if let (Some(still), Some(clip)) = (still.clip_mut(), clip.clip_mut()) {
             still.fade_out = std::mem::take(&mut clip.fade_out);
+            if let (Some(still), Some(clip)) = (&mut still.anim, &mut clip.anim) {
+                still.exit = std::mem::replace(&mut clip.exit, Anim::None);
+            }
         }
         vec![clip, still]
     } else {
@@ -91,11 +108,12 @@ pub fn freeze(job: &mut Job, project: &Project, item: &str, at: f64, length: f64
         next.normalize();
         TimeMap::default()
     };
+    fades.put_back(&mut next);
     Ok(Made {
         said: format!("Froze the picture for {}", seconds(length)),
         items,
         moved,
-        project: made::checked(project, &next)?,
+        project: made::checked(before, &next)?,
     })
 }
 
@@ -112,8 +130,11 @@ fn insert_main(
     next.main_mut().items.splice(index..=index, parts);
     next.normalize();
 
-    // Footage over the clip freezes with it and voices wait, so nothing falls out of step.
-    let (mut stills, mut taken) = (Vec::new(), Vec::new());
+    // Footage over the clip freezes with it and voices wait, so nothing falls out of step. They
+    // finish their word first.
+    let waits = ops::after_word(next, cut);
+    let mut finishes = false;
+    let (mut stays, mut taken) = (Vec::new(), Vec::new());
     for ti in 1..next.tracks.len() {
         let crossing: Vec<Item> = next.tracks[ti]
             .items
@@ -127,7 +148,8 @@ fn insert_main(
                     .clip()
                     .and_then(|c| next.asset(&c.asset))
                     .is_some_and(|a| a.kind == AssetKind::Video);
-            if !footage && !around::is_voice(next, &next.tracks[ti], &item) {
+            let voice = |clip: &Clip| voices::heard_on(next, &next.tracks[ti], clip);
+            if !footage && !item.clip().is_some_and(voice) {
                 continue;
             }
             if footage {
@@ -135,27 +157,35 @@ fn insert_main(
                 let mut still = hold(job, next, &over, moment, cut, length)?;
                 still.id = new_id(next, &taken);
                 taken.push(still.id.clone());
-                stills.push((ti, still));
+                stays.push((ti, still));
             }
-            let left = piece(next, ti, &item, item.start, cut)?;
-            let mut right = piece(next, ti, &item, cut, item.end())?;
-            right.id = new_id(next, &taken);
+            finishes |= !footage;
+            let stop = if footage { cut } else { waits }.min(item.end());
+            stays.push((ti, piece(next, ti, &item, item.start, stop)?));
+            let right = if stop < item.end() - EPS {
+                let mut right = piece(next, ti, &item, stop, item.end())?;
+                right.id = new_id(next, &taken);
+                Some(right)
+            } else {
+                None
+            };
             let items = &mut next.tracks[ti].items;
             let at = items
                 .iter()
                 .position(|i| i.id == item.id)
                 .context("the item was just there")?;
-            items.splice(at..=at, [left, right]);
+            items.splice(at..=at, right);
         }
     }
+    ops::settle_word(next, cut, finishes);
     let after = next.main().items.get(index + added + 1).map(|i| i.start);
     let map = around::main_map(
         vec![(cut, cut), (cut, cut + length)],
         old_next.filter(|old| *old > cut + EPS).zip(after),
     );
     around::carry(next, &map);
-    for (ti, still) in stills {
-        next.tracks[ti].items.push(still);
+    for (ti, item) in stays {
+        next.tracks[ti].items.push(item);
     }
     next.normalize();
     Ok(map)

@@ -12,8 +12,9 @@ use super::{EPS, Made, TimeMap, Tool, made, made_from};
 use crate::actions::NothingToDo;
 use crate::analyze::{self, Beats};
 use crate::project::{AssetKind, Item, ItemBody, Marker, Project, TrackKind};
+use crate::transcript::Transcript;
 use crate::workspace::Workspace;
-use crate::{fsutil, media};
+use crate::{fsutil, media, recipes, voices};
 
 /// The beats of a song or of a video's sound, in seconds of the file. They are worked out once
 /// and kept in the workspace.
@@ -106,6 +107,7 @@ pub fn snap(
         let made = item.clip().and_then(|c| made_from(project, dir, &c.asset));
         made.is_some_and(|made| matches!(made.tool, Tool::Freeze { .. }))
     };
+    let said = recipes::heard(dir, project).unwrap_or_default();
     let mut next = project.clone();
     let mut count = Snapped::default();
     let mut items = Vec::new();
@@ -129,7 +131,7 @@ pub fn snap(
         }
         // The nearest beat, or the one on the other side when there is no footage that way.
         let held = both.iter().any(frozen);
-        let free = |by: &f64| !held && can_roll(&next, right, cut, *by);
+        let free = |by: &f64| !held && can_roll(&next, &said, right, *by);
         let Some(by) = near.into_iter().take(2).find(free) else {
             count.left += 1;
             continue;
@@ -167,8 +169,9 @@ pub fn snap(
     ))
 }
 
-/// Whether the cut before main-track clip `right` can move by `by` seconds.
-fn can_roll(p: &Project, right: usize, cut: f64, by: f64) -> bool {
+/// Whether the cut before main-track clip `right` can move by `by` seconds. `said` are the words of
+/// the recordings.
+fn can_roll(p: &Project, said: &[Transcript], right: usize, by: f64) -> bool {
     let items = &p.main().items;
     let (left, right) = (&items[right - 1], &items[right]);
     let crossfade = (left.end() - right.start).max(0.0);
@@ -188,27 +191,35 @@ fn can_roll(p: &Project, right: usize, cut: f64, by: f64) -> bool {
     if (by > 0.0 && spare(left, false) < by) || (by < 0.0 && spare(right, true) < -by) {
         return false;
     }
-    // Moving a cut through somebody's words would swallow them and leave their captions.
+    // Moving a cut through somebody's words would swallow them, or bring back a piece of what was
+    // cut out.
+    let cut = right.start;
     let (from, to) = (cut.min(cut + by), cut.max(cut + by));
-    let words = p
-        .tracks
-        .iter()
-        .filter(|t| t.kind == TrackKind::Captions)
-        .flat_map(|t| &t.items)
-        .filter_map(|item| match &item.body {
-            ItemBody::Caption(caption) => Some((item.start, &caption.words)),
-            _ => None,
-        });
-    let heard = |item: &Item| {
-        item.clip().is_some_and(|c| {
-            !c.muted && c.volume > 0.0 && p.asset(&c.asset).is_some_and(|a| a.has_audio)
-        })
-    };
-    let spoken = (heard(left) || heard(right))
-        && words
+    let crosses = |a: f64, b: f64, (from, to): (f64, f64)| a < to - EPS && b > from + EPS;
+    let shown = || {
+        let tracks = p.tracks.iter().filter(|t| t.kind == TrackKind::Captions);
+        let pages = tracks.flat_map(|t| &t.items);
+        pages
+            .filter_map(|item| match &item.body {
+                ItemBody::Caption(caption) => Some((item.start, &caption.words)),
+                _ => None,
+            })
             .flat_map(|(at, words)| words.iter().map(move |w| (at + w.start, at + w.end)))
-            .any(|(a, b)| a < to - EPS && b > from + EPS);
-    !spoken
+            .any(|(a, b)| crosses(a, b, (from, to)))
+    };
+    let spoken = |item: &Item| {
+        let Some(clip) = (item.clip()).filter(|clip| voices::heard_on(p, p.main(), clip)) else {
+            return false;
+        };
+        let Some(words) = said.iter().find(|words| words.asset == clip.asset) else {
+            // The captions are all there is to go by.
+            return shown();
+        };
+        let source = |t: f64| clip.src_in + (t - item.start) * clip.speed;
+        let part = (source(from), source(to));
+        (words.words.iter()).any(|w| crosses(w.start, w.end, part))
+    };
+    !spoken(left) && !spoken(right)
 }
 
 /// Moves the cut before main-track clip `right` by `by` seconds.

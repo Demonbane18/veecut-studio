@@ -244,8 +244,13 @@ fn collect(project: &Project, dir: &Path, start: f64, end: f64) -> Result<Vec<Au
             {
                 continue;
             }
+            let (overlap_in, overlap_out, echo) = if main {
+                overlaps(&track.items, i)
+            } else {
+                (0.0, 0.0, 0.0)
+            };
             let hear_start = item.start.max(start);
-            let hear_end = item.end().min(end);
+            let hear_end = (item.end() - echo).min(end);
             if hear_end - hear_start < 1e-4 {
                 continue;
             }
@@ -257,13 +262,14 @@ fn collect(project: &Project, dir: &Path, start: f64, end: f64) -> Result<Vec<Au
             let voice = main
                 || asset.role == AssetRole::Voice
                 || (track.kind == TrackKind::Overlay && asset.role == AssetRole::Source);
-            let (overlap_in, overlap_out) = if main {
-                overlaps(&track.items, i)
-            } else {
-                (0.0, 0.0)
-            };
-            let (fade_in, fade_out_st, fade_out) =
-                window_fades(item, clip, local, hear_dur, overlap_in, overlap_out);
+            let (fade_in, fade_out_st, fade_out) = window_fades(
+                item.duration - echo,
+                clip,
+                local,
+                hear_dur,
+                overlap_in,
+                overlap_out,
+            );
             let path = project.asset_path(dir, asset);
             let Some(file) = path.metadata().ok().filter(|m| m.is_file()) else {
                 bail!(
@@ -306,22 +312,31 @@ fn collect(project: &Project, dir: &Path, start: f64, end: f64) -> Result<Vec<Au
     Ok(out)
 }
 
-fn overlaps(items: &[Item], i: usize) -> (f64, f64) {
-    let item = &items[i];
-    let inn = if i > 0 {
-        (items[i - 1].end() - item.start).max(0.0)
-    } else {
-        0.0
+/// How long the sound of a main-track clip blends with the clip before it and the one after it,
+/// and how many of its last seconds are not heard. Where the next clip begins with what this one
+/// still plays, the sound blends only until there: its first word would be heard twice.
+pub(crate) fn overlaps(items: &[Item], i: usize) -> (f64, f64, f64) {
+    let shared = |before: &Item, after: &Item| {
+        let picture = (before.end() - after.start).max(0.0);
+        let sound = (before.clip().zip(after.clip()))
+            .filter(|(a, b)| a.asset == b.asset)
+            .map(|(a, b)| (b.src_in - a.src_out(after.start - before.start)) / a.speed)
+            // Nothing was left out where a clip was only split.
+            .filter(|left_out| *left_out > 0.001 && *left_out < picture)
+            .map_or(picture, |left_out| left_out.max(0.01));
+        (picture, sound)
     };
-    let out = items
+    let before = i
+        .checked_sub(1)
+        .map_or(0.0, |b| shared(&items[b], &items[i]).1);
+    let (picture, sound) = items
         .get(i + 1)
-        .map(|n| (item.end() - n.start).max(0.0))
-        .unwrap_or(0.0);
-    (inn, out)
+        .map_or((0.0, 0.0), |n| shared(&items[i], n));
+    (before, sound, picture - sound)
 }
 
 fn window_fades(
-    item: &Item,
+    duration: f64,
     clip: &Clip,
     local: f64,
     hear_dur: f64,
@@ -334,7 +349,7 @@ fn window_fades(
     if fade_out_len <= 1e-6 {
         return (in_d, 0.0, 0.0);
     }
-    let out_start = item.duration - fade_out_len - local;
+    let out_start = duration - fade_out_len - local;
     if out_start >= hear_dur {
         (in_d, 0.0, 0.0)
     } else if out_start <= 0.0 {

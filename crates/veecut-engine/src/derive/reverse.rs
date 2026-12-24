@@ -7,14 +7,18 @@ use anyhow::{Context, Result};
 use super::frames::Video;
 use super::made::{self, MadeFrom, Tool};
 use super::sound::{Pcm, RATE};
-use super::{Job, Made, Shot, TimeMap, unwound};
+use super::{Job, Made, Shot, TimeMap, around, unwound};
 use crate::project::{Clip, Project};
+use crate::{captions, recipes};
 
-/// Plays a clip backwards, with its sound backwards too or without sound. A clip that is
-/// backwards already plays forwards again. Nothing around it moves.
+/// Plays a clip backwards, with its sound backwards too or without sound. Nobody can read along
+/// with that, so the captions of its words go. A clip that is backwards already plays forwards
+/// again, with its captions. Nothing around it moves.
 pub fn reverse(job: &mut Job, project: &Project, item: &str, sound: bool) -> Result<Made> {
     let is_reverse = |tool: &Tool| matches!(tool, Tool::Reverse { .. });
-    if let Some((next, _)) = unwound(job, project, item, is_reverse)? {
+    if let Some((mut next, _)) = unwound(job, project, item, is_reverse)? {
+        let words = recipes::heard(job.dir, &next).unwrap_or_default();
+        captions::add_for(&mut next, item, &words);
         return Ok(Made {
             said: "The clip plays forwards again".into(),
             items: vec![item.into()],
@@ -35,9 +39,14 @@ pub fn reverse(job: &mut Job, project: &Project, item: &str, sound: bool) -> Res
         render(job, &wide, sound, project.canvas.fps, out)?;
         Ok(tool)
     })?;
-    // What is said backwards is nobody's caption, so the words stay with the source.
+    let own = around::own_words(project, job.dir, &shot);
+    captions::rework(&mut next, |from, to| own(from, to).then_some(None));
+    // What is said backwards are no words, so the words stay with the source.
     let time = |t| wide.to - t;
     made::keep_known(job, &mut next, &wide, &asset, false, time, |face| face)?;
+    if sound && let Some(made) = next.asset(&asset) {
+        recipes::no_words(job.dir, made)?;
+    }
     let clip = shot.clip_in(&mut next)?;
     clip.asset = asset;
     clip.src_in = time(shot.to) + NUDGE;

@@ -38,8 +38,8 @@ pub use decode::canvas_rect;
 pub(crate) use decode::{source_crop, source_window};
 pub use gallery::{Gallery, Sample};
 
-pub(crate) use audio::ducked_by;
 pub use audio::{PreviewMix, mix_audio, preview_mix};
+pub(crate) use audio::{ducked_by, overlaps};
 
 /// Encode speed. Draft is a fast preview file; Final is the delivered file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

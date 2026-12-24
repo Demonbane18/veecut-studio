@@ -6,6 +6,7 @@ use serde_json::json;
 use super::place::{Side, around, beside};
 use super::said::Said;
 use super::{Edit, Report, nothing, quote};
+use crate::derive;
 use crate::look;
 use crate::ops::{self, Op};
 use crate::project::{
@@ -591,6 +592,18 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
             }),
         },
     )?;
+    let (whole, let_go) = derive::let_go(edit.scene.ws, edit.scene.dir(), &edit.p)?;
+    if !let_go.is_empty() {
+        let changes = derive::changes(&edit.p, &whole);
+        ops::apply_all(&mut edit.p, &changes)?;
+        edit.warnings.push(format!(
+            "{} the whole picture again. Say “keep me in the middle” to follow in the new shape.",
+            match let_go.len() {
+                1 => "One clip that followed you shows".to_string(),
+                n => format!("{n} clips that followed you show"),
+            }
+        ));
+    }
     let bars = edit.values.choice("fill") == "bars";
     let whole = bars || edit.values.choice("fill") == "whole";
     let ratio = |w: u32, h: u32| w as f32 / h.max(1) as f32;

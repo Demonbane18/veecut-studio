@@ -59,7 +59,7 @@ pub(super) fn words_form(
             changed = true;
         }
     }
-    changed |= kit::row(ui, "Letters", |ui| {
+    let letters = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         let mut changed = false;
         let caps = used.uppercase;
@@ -88,7 +88,16 @@ pub(super) fn words_form(
             }
         }
         changed
-    });
+    };
+    let room = ui.available_width();
+    changed |= if room < 220.0 {
+        // Large text in a small window: the icons say it without their name.
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        ui.allocate_ui_with_layout(egui::vec2(room, 28.0), layout, letters)
+            .inner
+    } else {
+        kit::row(ui, "Letters", letters)
+    };
     let mut spacing = text.style.tracking.unwrap_or(0.0);
     if slider(ui, "Spacing", &mut spacing, -0.1..=0.5, Unit::PERCENT, 0.0) {
         text.style.tracking = (spacing != 0.0).then_some(spacing);

@@ -176,12 +176,12 @@ Any item can have a `group`: items with the same name move, duplicate and delete
 | `scanlines` | `amount` sets contrast; `size` sets line pitch (up to `0.05`). |
 | `sketch` | `amount` mixes in edges and hatching; `size` sets line weight (up to `0.02`); `speed` sets the rate of the line animation. |
 | `posterize` | `amount` sets how far to reduce tonal levels; higher values leave fewer levels. |
-| `vhs` | Old video tape; `speed` sets refresh rate; `seed` sets the pattern. |
+| `vhs` | Old video tape; `speed` sets how often the noisy band rolls by each second (up to `2`, default `0.25`); `seed` sets the pattern. |
 | `fisheye` | Bulges the middle like a very wide lens. |
 | `mirror` | Reflects the left half onto the right half. |
 | `zoom_blur` | Streaks outward from the center; `size` sets their length (up to `0.3`, default `0.08`). |
 | `light_leak` | Colored light drifts across; `speed` sets passes per second (up to `2`, default `0.2`); `color` is warm orange without one; `seed` sets the pattern. |
-| `dust` | Specks of an old film print; `size` sets the largest (up to `0.02`, default `0.004`); `speed` sets refresh rate (default `12`); `seed` sets the pattern. |
+| `dust` | Specks of an old film print; `size` sets the largest (up to `0.02`, default `0.004`); `speed` sets changes per second (default `12`); `seed` sets the pattern. |
 | `duotone` | Navy shadows and highlights in `color` (cream without one). |
 | `halftone` | Printed dots; `size` sets their spacing (up to `0.05`, default `0.012`). |
 | `bars` | Bars at the top and bottom; `size` sets the height of each (up to `0.4`, default `0.12`); `color` is black without one. |

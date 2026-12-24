@@ -2185,6 +2185,9 @@ Graphics V3 (see CREDITS.md); the code is new.
 - Zooms, the spin and the shake are one `Camera` seen at two times; the difference is the motion
   blur (`Work::smear`: a picture averaged with itself a half, a quarter, an eighth of the way back).
   Pictures seen from afar go on mirrored past their edges.
+- `render/effects.rs` draws the effects since format 5; `fx.rs` has the older ones and the tools
+  both share. Moving effects go by the frame's time and repeat every `1 / speed` seconds (`dust`:
+  48 changes). Settings left at 0 take the default in `Fx::params`.
 - Press Start 2P (OFL, from upstream Google Fonts) is embedded and preferred over an installed copy.
 - Kit sounds `chiptune` (a seamless 27.4 s loop, 16 bars at 140 BPM), `coin` (0.25 s, 988 to
   1319 Hz) and `blip` (a 45 ms pip). Kit v3 adds `tonal_pop` and `shimmer` for Graphite,

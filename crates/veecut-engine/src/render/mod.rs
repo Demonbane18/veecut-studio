@@ -4,6 +4,7 @@
 mod audio;
 mod compose;
 mod decode;
+mod effects;
 mod fx;
 mod grade;
 pub(crate) mod hdr;

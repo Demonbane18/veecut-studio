@@ -13,6 +13,8 @@ use image::RgbaImage;
 
 use crate::project::{Color, Effect, Fx};
 
+use super::effects;
+
 /// Frame times drift by a few ulps; the compositor looks this far past them so a frame meant
 /// to land on a cut is on it.
 pub(crate) const EPS: f64 = 1e-6;
@@ -184,7 +186,6 @@ pub(crate) fn apply_effect_at_height(
                 ((level * 255 + steps / 2) / steps) as u8
             });
         }
-        // Not drawn yet: the pixels stay as they are.
         Fx::Vhs
         | Fx::Fisheye
         | Fx::Mirror
@@ -198,7 +199,9 @@ pub(crate) fn apply_effect_at_height(
         | Fx::Neon
         | Fx::Mosaic
         | Fx::Vignette
-        | Fx::Sharpen => {}
+        | Fx::Sharpen => ITEM_WORK.with_borrow_mut(|work| {
+            effects::draw(img, canvas_h, effect, t, fps, seed(item_id), work);
+        }),
     }
 }
 
@@ -642,6 +645,7 @@ pub(crate) struct Work {
     grid: Vec<f32>,
     grid_t: Vec<f32>,
     pub(super) edge: Vec<u8>,
+    pub(super) glow: Vec<u8>,
     pub(super) light: Vec<[f32; 3]>,
 }
 
@@ -653,6 +657,7 @@ impl Work {
             grid: Vec::new(),
             grid_t: Vec::new(),
             edge: Vec::new(),
+            glow: Vec::new(),
             light: Vec::new(),
         }
     }
@@ -1369,7 +1374,7 @@ mod tests {
             let k = if (x / 9 + y / 7) % 2 == 0 { 176 } else { 0 };
             image::Rgba([k + (x % 70) as u8, k + (y % 56) as u8, k + 38, 255])
         });
-        for &kind in Fx::ALL.iter().take_while(|&&fx| fx != Fx::Vhs) {
+        for &kind in Fx::ALL {
             let mut effect = Effect {
                 fx: kind,
                 amount: 0.82,

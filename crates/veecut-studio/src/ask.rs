@@ -820,7 +820,7 @@ impl Studio {
                 What::Item(id) => doc
                     .project
                     .find(id)
-                    .and_then(|(track, _)| self.timeline.row_span(&doc.project, track)),
+                    .and_then(|(track, _)| self.timeline.row_span(track)),
                 _ => None,
             };
             let y = row.map_or(tracks.top() - 9.0, |row| row.min + 6.0);

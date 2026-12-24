@@ -6,6 +6,10 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Added
 
+- A timeline that works like the one on your phone. Drag clips into another order and their captions, titles and sounds go along, lift a clip up to lay it over the video, draw a box around things, group them, copy them with their distances, or paste only a look.
+- Freeze, reverse, speed with five curves, mirror, steady, markers and a quarter turn for footage filmed on its side in one row of tools, and the same words in every right-click menu.
+- Fades and volume are dragged on the clip itself, a cut takes a transition with one click, and music shows its beats to cut on.
+- Lock a track to leave it alone. Tracks come and go by themselves with what is on them.
 - Fourteen transitions: fade to white, blur, slide in four directions, wipe, circle, split, zoom in and out, spin, shake and light leak. The cut lands in the middle of the move, with the sound.
 - Fourteen effects: VHS, fisheye, mirror, zoom blur, light leak, dust, duotone, halftone, bars, pulse, neon, mosaic, vignette and sharpen.
 - `veecut list transitions`, or `effects`, `filters`, `animations`, `shapes` or `fonts`, prints the names an edit can use with a line about each. Agents get the same over MCP.

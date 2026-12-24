@@ -105,10 +105,13 @@ pub(crate) struct Capture {
 }
 
 /// What the pointer does before the picture: it presses the controls named in
-/// `VEECUT_STUDIO_CLICK`, then rests on the one in `VEECUT_STUDIO_HOVER`.
+/// `VEECUT_STUDIO_CLICK`, or the places given there as `x,y`, then rests on the one in `VEECUT_STUDIO_HOVER`. What has no name it
+/// takes by its place: `VEECUT_STUDIO_RIGHT=x,y` right-clicks, and `VEECUT_STUDIO_DRAG=x,y>x,y`
+/// presses at the first point and is held at the last.
 struct Hand {
     /// A name, and whether to press it.
     steps: VecDeque<(String, bool)>,
+    places: Vec<egui::Event>,
     /// What is left of the step under way, one event a frame.
     events: VecDeque<egui::Event>,
     since: Instant,
@@ -129,8 +132,31 @@ impl Hand {
         };
         let presses = names("VEECUT_STUDIO_CLICK").map(|name| (name, true));
         let rests = names("VEECUT_STUDIO_HOVER").map(|name| (name, false));
+        let points = |switch_name| -> Vec<egui::Pos2> {
+            let points = switch(switch_name).unwrap_or_default();
+            points.split('>').filter_map(point).collect()
+        };
+        let button = |pos, button, pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut places = Vec::new();
+        for pos in points("VEECUT_STUDIO_RIGHT") {
+            let right = egui::PointerButton::Secondary;
+            places.push(egui::Event::PointerMoved(pos));
+            places.extend([true, false].map(|pressed| button(pos, right, pressed)));
+        }
+        for (index, pos) in points("VEECUT_STUDIO_DRAG").into_iter().enumerate() {
+            places.push(egui::Event::PointerMoved(pos));
+            if index == 0 {
+                places.push(button(pos, egui::PointerButton::Primary, true));
+            }
+        }
         Self {
             steps: presses.chain(rests).collect(),
+            places,
             events: VecDeque::new(),
             since: Instant::now(),
         }
@@ -140,10 +166,13 @@ impl Hand {
         if self.events.is_empty()
             && self.since.elapsed() >= Self::PAUSE
             && let Some((name, press)) = self.steps.front()
-            && let Some(part) = find(&ctx.plugin::<Drawn>().lock().0, name)
-            && part.enabled
+            && let Some(pos) = point(name).or_else(|| {
+                let drawn = ctx.plugin::<Drawn>();
+                let drawn = drawn.lock();
+                let part = find(&drawn.0, name).filter(|part| part.enabled)?;
+                Some(part.rect.center())
+            })
         {
-            let pos = part.rect.center();
             self.events.push_back(egui::Event::PointerMoved(pos));
             for pressed in [true, false].into_iter().filter(|_| *press) {
                 self.events.push_back(egui::Event::PointerButton {
@@ -154,6 +183,8 @@ impl Hand {
                 });
             }
             self.steps.pop_front();
+        } else if self.events.is_empty() && self.steps.is_empty() {
+            self.events.extend(self.places.drain(..));
         }
         if let Some(event) = self.events.pop_front() {
             raw.events.push(event);
@@ -167,8 +198,15 @@ impl Hand {
         if let Some((name, _)) = self.steps.front() {
             ensure!(waited < ASSET_WAIT, "nothing to press is called {name:?}");
         }
-        Ok(self.steps.is_empty() && self.events.is_empty() && waited >= Self::PAUSE)
+        let left = self.steps.is_empty() && self.events.is_empty() && self.places.is_empty();
+        Ok(left && waited >= Self::PAUSE)
     }
+}
+
+/// A place in the window, written `x,y`.
+fn point(text: &str) -> Option<egui::Pos2> {
+    let (x, y) = text.split_once(',')?;
+    Some(egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?))
 }
 
 /// Something on screen: what it is called, what it is, and where.
@@ -253,9 +291,12 @@ impl Capture {
             return Ok(None);
         };
         let welcome = std::env::var_os("VEECUT_STUDIO_NEW_KIND").is_some();
+        // With a tab there is one picture and nothing is played.
+        let still = std::env::var_os("VEECUT_STUDIO_TAB").is_some();
+        let long = duration.is_some_and(|duration| still || duration >= 3.0);
         ensure!(
-            welcome || duration.is_some_and(|duration| duration >= 3.0),
-            "VEECUT_STUDIO_SHOTS needs a project at least 3 seconds long, or VEECUT_STUDIO_NEW_KIND for the new-edit form"
+            welcome || long,
+            "VEECUT_STUDIO_SHOTS needs a project at least 3 seconds long, VEECUT_STUDIO_TAB, or VEECUT_STUDIO_NEW_KIND for the new-edit form"
         );
         ensure!(
             !dir.is_empty(),
@@ -399,7 +440,7 @@ impl Capture {
                     // `feed` hovers the files from the next frame on.
                     self.stage = Stage::Hover;
                     ctx.request_repaint();
-                } else if !self.hand.steps.is_empty() {
+                } else if !self.hand.steps.is_empty() || !self.hand.places.is_empty() {
                     ctx.enable_accesskit();
                     ctx.add_plugin(Drawn::default());
                     self.hand.since = Instant::now();

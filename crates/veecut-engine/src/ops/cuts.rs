@@ -26,6 +26,36 @@ pub struct EveryCut {
 /// untouched. One that would have to be cut to less than half its length is left out. A crossfade
 /// blends with what the file holds after the cut, so no clip, caption or sound moves.
 pub fn every_cut(project: &Project, transition: Option<&Transition>) -> EveryCut {
+    cuts(project, transition, None)
+}
+
+/// [`every_cut`] for the one cut that main clip `item` starts with. The others stay as they are.
+pub fn one_cut(project: &Project, item: &str, transition: Option<&Transition>) -> EveryCut {
+    cuts(project, transition, Some(item))
+}
+
+/// The most seconds a transition of this kind can last on the cut main clip `item` starts with.
+/// 0 where it does not fit at all.
+pub fn longest(project: &Project, item: &str, kind: TransitionKind) -> f64 {
+    let items = &project.main().items;
+    let at = items.iter().position(|other| other.id == item).unwrap_or(0);
+    if at == 0 {
+        return 0.0;
+    }
+    let (before, cut) = (&items[at - 1], items[at].start);
+    let end = items.get(at + 1).map_or(items[at].end(), |next| next.start);
+    let shorter = (cut - before.start).min(end - cut);
+    room(
+        project,
+        before,
+        (before.end() - cut).max(0.0),
+        kind,
+        shorter,
+    )
+    .unwrap_or(0.0)
+}
+
+fn cuts(project: &Project, transition: Option<&Transition>, only: Option<&str>) -> EveryCut {
     let mut done = EveryCut::default();
     let items = &project.main().items;
     // What each clip becomes: its length and its transition.
@@ -38,6 +68,9 @@ pub fn every_cut(project: &Project, transition: Option<&Transition>) -> EveryCut
         .collect();
     let mut flashed = f64::NEG_INFINITY;
     for i in 0..items.len() {
+        if only.is_some_and(|id| items[i].id != id) {
+            continue;
+        }
         let Some(before) = i.checked_sub(1).map(|i| &items[i]) else {
             // The first clip has no cut before it, but it can come in with a move.
             if transition.is_none() {
@@ -55,7 +88,15 @@ pub fn every_cut(project: &Project, transition: Option<&Transition>) -> EveryCut
                 let shorter = (cut - before.start).min(end - cut);
                 let fits = fitted(project, before, overlap, wanted, shorter);
                 let flashes = wanted.kind.flashes();
-                if fits.is_none() || (flashes && cut - flashed < FLASH_GAP) {
+                let near = cut - flashed < FLASH_GAP
+                    || only.is_some()
+                        && items.iter().enumerate().any(|(other, item)| {
+                            let own = item.clip().and_then(|clip| clip.transition.as_ref());
+                            other != i
+                                && (item.start - cut).abs() < FLASH_GAP
+                                && own.is_some_and(|own| own.kind.flashes())
+                        });
+                if fits.is_none() || (flashes && near) {
                     done.skipped += 1;
                     continue;
                 }
@@ -100,9 +141,25 @@ fn fitted(
     wanted: &Transition,
     shorter: f64,
 ) -> Option<Transition> {
+    let room = room(project, before, overlap, wanted.kind, shorter)?;
+    let duration = wanted.duration.min(room);
+    (duration > 0.0 && duration * 2.0 >= wanted.duration - EPS).then_some(Transition {
+        kind: wanted.kind,
+        duration,
+    })
+}
+
+/// How long a transition of `kind` can be, in whole frames.
+fn room(
+    project: &Project,
+    before: &Item,
+    overlap: f64,
+    kind: TransitionKind,
+    shorter: f64,
+) -> Option<f64> {
     let fps = project.canvas.fps.max(1.0);
     let mut room = shorter * 0.5;
-    if wanted.kind == TransitionKind::Crossfade {
+    if kind == TransitionKind::Crossfade {
         let clip = before.clip()?;
         let asset = project.asset(&clip.asset)?;
         if asset.kind != AssetKind::Image && asset.duration > 0.0 {
@@ -110,15 +167,7 @@ fn fitted(
             room = room.min(rest + overlap);
         }
     }
-    let duration = if wanted.duration <= room + EPS {
-        wanted.duration
-    } else {
-        (room * fps + EPS).floor() / fps
-    };
-    (duration > 0.0 && duration * 2.0 >= wanted.duration - EPS).then_some(Transition {
-        kind: wanted.kind,
-        duration,
-    })
+    Some((room * fps + EPS).floor() / fps)
 }
 
 #[cfg(test)]
@@ -213,6 +262,50 @@ mod tests {
         let lengths =
             |p: &Project| -> Vec<f64> { p.main().items.iter().map(|i| i.duration).collect() };
         assert!(near(&lengths(&p), &lengths(&before)), "{:?}", lengths(&p));
+    }
+
+    #[test]
+    fn one_cut_leaves_the_others_and_knows_how_long_it_can_be() {
+        let before = edit(&[2.0, 1.5, 0.6, 2.0]);
+        let mut p = before.clone();
+        put(&mut p, Some(tr(TransitionKind::Dip, 0.3)));
+        let kinds = |p: &Project| -> Vec<Option<TransitionKind>> {
+            let clips = p.main().items.iter().filter_map(Item::clip);
+            clips
+                .map(|c| c.transition.as_ref().map(|t| t.kind))
+                .collect()
+        };
+        let one = |p: &mut Project, id: &str, wanted: Option<Transition>| {
+            let change = one_cut(p, id, wanted.as_ref());
+            apply_all(p, &change.ops).unwrap();
+            (change.cuts, change.skipped)
+        };
+        let (dip, fade) = (Some(TransitionKind::Dip), TransitionKind::Crossfade);
+        assert_eq!(one(&mut p, "c1", Some(tr(fade, 0.5))), (1, 0));
+        assert_eq!(kinds(&p), [None, Some(fade), dip, dip]);
+        assert_eq!(p.item("c1").unwrap().start, 2.0, "nothing moved");
+        one(&mut p, "c1", None);
+        assert_eq!(kinds(&p), [None, None, dip, dip]);
+        assert_eq!(p.item("c0").unwrap().duration, 2.0);
+        // Half of the shorter clip beside the cut; the first clip has no cut.
+        for (id, most) in [("c0", 0.0), ("c1", 0.75 - 0.5 / 30.0), ("c2", 0.3)] {
+            let got = longest(&p, id, TransitionKind::Dip);
+            assert!((got - most).abs() < 1e-9, "{id}: {got}");
+            assert_eq!(
+                one(&mut p.clone(), id, Some(tr(fade, got))).0,
+                usize::from(got > 0.0)
+            );
+        }
+        // A flash next to a flash would be one too many.
+        let mut p = edit(&[2.0, 0.3, 2.0]);
+        assert_eq!(
+            one(&mut p, "c2", Some(tr(TransitionKind::Flash, 0.1))),
+            (1, 0)
+        );
+        assert_eq!(
+            one(&mut p, "c1", Some(tr(TransitionKind::Flash, 0.1))),
+            (0, 1)
+        );
     }
 
     #[test]

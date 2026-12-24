@@ -294,6 +294,7 @@ Each is optional. `null` takes it off, and fields left out of an object keep the
 
 | Field | What it does |
 | --- | --- |
+| `turn` | Quarter turns to the right, 0 to 3, for footage filmed on its side. `motion` turns by any angle, but after the crop. |
 | `flip_x`, `flip_y` | `true` mirrors left and right, or turns the picture upside down. |
 | `crop` | The part of the source picture to use, in source fractions: `{"x":0.1,"y":0,"w":0.8,"h":1}`. At least 0.05 wide and high. |
 | `tune` | This clip's own color: `brightness`, `contrast`, `saturation`, `temperature`, `tint`, `highlights` and `shadows` from -1 to 1, `sharpen` and `fade` from 0 to 1. All `0`. |

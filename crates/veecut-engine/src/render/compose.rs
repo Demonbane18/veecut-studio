@@ -57,6 +57,8 @@ struct Tools {
     spare: Vec<u8>,
     shapes: layer::Shapes,
     backdrops: Backdrops,
+    /// A clip on its side before it is stood up.
+    lying: Vec<u8>,
 }
 
 pub(crate) struct Scratch {
@@ -84,6 +86,7 @@ impl Scratch {
                 spare: Vec::new(),
                 shapes: layer::Shapes::default(),
                 backdrops: Backdrops::default(),
+                lying: Vec::new(),
             },
             rgba: RgbaImage::default(),
             wipe: None,
@@ -931,40 +934,50 @@ fn layer(
     dest: &mut Vec<u8>,
     tools: &mut Tools,
 ) -> Result<(bool, Option<Rect>)> {
-    let (w, h) = out;
+    let mut lying = std::mem::take(&mut tools.lying);
+    let on_side = clip.turn % 2 == 1;
+    let drawn = if on_side { &mut lying } else { &mut *dest };
+    let (size, (w, h)) = (math::lying(clip, size), math::lying(clip, out));
     // Canvas pixels to layer pixels, for the dot pitch and the outline width.
     let canvas_h = f.h as f32 * w as f32 / size.0.max(1) as f32;
     let (req, scale, focus) = clip_req(f, item, clip, t, size.0, size.1, pool)?;
     let scale = scale * zoom;
-    let (mut alpha, content) = pool.fill_framed(&req, scale, focus, w, h, dest)?;
+    let (mut alpha, content) = pool.fill_framed(&req, scale, focus, w, h, drawn)?;
     // Before any colour work: the key colour was picked from the picture as shot.
     if let (Some(key), Some(content)) = (&clip.key, content) {
-        grade_key::apply(dest, w as usize, pixel_area(content, w, h), key);
+        grade_key::apply(drawn, w as usize, pixel_area(content, w, h), key);
         alpha = true;
     }
-    paint(f, clip, dest, w, h, canvas_h, content, tools)?;
+    paint(f, clip, drawn, w, h, canvas_h, content, tools)?;
     if let Some(m) = &clip.mask {
         if mask_frame(f, m, &req, scale, focus, w, h, pool, &mut tools.mask)? {
-            fx::apply_mask(dest, &tools.mask, w as usize);
+            fx::apply_mask(drawn, &tools.mask, w as usize);
             if m.outline > 0.0 {
-                tools.work.outline(dest, w, h, m.outline * canvas_h);
+                tools.work.outline(drawn, w, h, m.outline * canvas_h);
             }
         } else {
-            dest.iter_mut().skip(3).step_by(4).for_each(|a| *a = 0);
+            drawn.iter_mut().skip(3).step_by(4).for_each(|a| *a = 0);
         }
         alpha = true;
     }
-    layer::flip(dest, w as usize, clip.flip_x, clip.flip_y);
+    if on_side {
+        layer::stand(&lying, (w as usize, h as usize), clip.turn == 1, dest);
+    }
+    tools.lying = lying;
+    let (w, h) = out;
+    let around = clip.turn == 2;
+    layer::flip(
+        dest,
+        w as usize,
+        clip.flip_x != around,
+        clip.flip_y != around,
+    );
     // The shape belongs to the clip's box, so mirroring the picture does not mirror it.
     if let Some(shape) = &clip.shape {
         tools.shapes.cut(dest, w, h, shape);
         alpha = true;
     }
-    let content = content.map(|c| Rect {
-        x: if clip.flip_x { 1.0 - c.x - c.w } else { c.x },
-        y: if clip.flip_y { 1.0 - c.y - c.h } else { c.y },
-        ..c
-    });
+    let content = content.map(|c| math::mirrored(math::turned(c, clip.turn), clip));
     if let Some(bounds) = &f.clip_bounds {
         bounds.set(content);
     }
@@ -1912,6 +1925,34 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_filmed_on_its_side_is_turned_upright_and_fills_the_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        // Twice as wide as high, in a picture twice as high as wide.
+        let mut p = still(dir.path(), (64, 128), &quarters(128, 64));
+        let corners = |p: &Project| {
+            let f = frame(p, dir.path(), 0.5);
+            [
+                rgb(&f, 2, 2),
+                rgb(&f, 61, 2),
+                rgb(&f, 2, 125),
+                rgb(&f, 61, 125),
+            ]
+        };
+        edit(&mut p, |c| c.turn = 1);
+        assert_eq!(corners(&p), [BLUE, RED, WHITE, GREEN]);
+        // Mirrored as it stands, not as it was filmed.
+        edit(&mut p, |c| c.flip_x = true);
+        assert_eq!(corners(&p), [RED, BLUE, GREEN, WHITE]);
+        edit(&mut p, |c| (c.turn, c.flip_x) = (3, false));
+        assert_eq!(corners(&p), [GREEN, WHITE, RED, BLUE]);
+        // On its head it is cropped as before: the middle half of its width.
+        edit(&mut p, |c| c.turn = 2);
+        assert_eq!(corners(&p), [WHITE, BLUE, GREEN, RED]);
+        edit(&mut p, |c| c.turn = 4);
+        assert!(p.validate().is_err());
+    }
+
+    #[test]
     fn crop_cuts_before_the_fit_and_focus_stays_on_its_spot() {
         let dir = tempfile::tempdir().unwrap();
         let mut p = still(dir.path(), (64, 64), &quarters(128, 128));
@@ -2447,6 +2488,7 @@ mod tests {
         let cases: Vec<(&str, Set)> = vec![
             ("plain", Box::new(|_| {})),
             ("flip", clip(|c| c.flip_x = true)),
+            ("turn", clip(|c| c.turn = 1)),
             (
                 "crop",
                 clip(|c| {

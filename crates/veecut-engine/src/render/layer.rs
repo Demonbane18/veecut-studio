@@ -35,6 +35,25 @@ pub(super) fn flip(px: &mut [u8], w: usize, x: bool, y: bool) {
     }
 }
 
+/// Turns the `w` x `h` RGBA layer `lying` a quarter to the right, or to the left, into `dest`.
+pub(super) fn stand(lying: &[u8], (w, h): (usize, usize), right: bool, dest: &mut Vec<u8>) {
+    dest.resize(w * h * 4, 0);
+    let from = &lying.as_chunks::<4>().0[..w * h];
+    fx::par_rows(dest, h * 4, |first, band| {
+        let band = band.as_chunks_mut::<4>().0;
+        // In tiles, since every step along a row here is a whole row there.
+        for left in (0..h).step_by(32) {
+            for (y, row) in band.chunks_exact_mut(h).enumerate() {
+                let column = if right { first + y } else { w - 1 - first - y };
+                for (x, px) in row.iter_mut().enumerate().skip(left).take(32) {
+                    let line = if right { h - 1 - x } else { x };
+                    *px = from[line * w + column];
+                }
+            }
+        }
+    });
+}
+
 /// Maps item-local pixels into the canvas, then applies the keyed pose around its pivot.
 pub(crate) fn affine(
     (x, y, w, h): (f32, f32, f32, f32),

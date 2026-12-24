@@ -1887,6 +1887,10 @@ pub struct Clip {
     /// Cut the clip out along a mask video (the speaker in front of a changing world).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask: Option<Mask>,
+    /// Quarter turns to the right, 0 to 3, for footage filmed on its side. The picture is turned
+    /// before it is fitted and mirrored; `focus`, `crop` and zooms still count in it as filmed.
+    #[serde(default, skip_serializing_if = "upright")]
+    pub turn: u8,
     /// Mirror left and right.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub flip_x: bool,
@@ -1923,6 +1927,10 @@ pub struct Clip {
     pub anim: Option<Animate>,
 }
 
+fn upright(turn: &u8) -> bool {
+    *turn == 0
+}
+
 impl Clip {
     pub fn new(asset: impl Into<String>, src_in: f64) -> Self {
         Clip {
@@ -1944,6 +1952,7 @@ impl Clip {
             duck: false,
             grade: None,
             mask: None,
+            turn: 0,
             flip_x: false,
             flip_y: false,
             crop: None,
@@ -1960,7 +1969,8 @@ impl Clip {
 
     /// See [`Item::needs_v5`].
     fn needs_v5(&self) -> bool {
-        self.flip_x
+        self.turn != 0
+            || self.flip_x
             || self.flip_y
             || self.crop.is_some()
             || self.tune.is_some()
@@ -3216,6 +3226,7 @@ impl Project {
     fn validate_clip_v5(&self, track: TrackKind, c: &Clip, id: &str, at: &str) -> Result<()> {
         let clip = format!("clip {id}");
         let check = |field: &str, value: f32, range| in_range(at, &clip, field, value, range);
+        check("turn", f32::from(c.turn), 0.0..=3.0)?;
         if let Some(r) = c.crop {
             // The slack is for sums such as 0.35 + 0.65, which f32 can round past 1.
             let inside =

@@ -416,6 +416,7 @@ impl<'a> Writer<'a> {
         self.leave("transition", usize::from(clip.transition.is_some()));
         self.leave("cut-out speaker", usize::from(clip.mask.is_some()));
         self.leave("crop", usize::from(clip.crop.is_some()));
+        self.leave("turned clip", usize::from(clip.turn != 0));
         self.leave("mirrored clip", usize::from(clip.flip_x || clip.flip_y));
         self.leave("shape cut-out", usize::from(clip.shape.is_some()));
         self.leave("green screen", usize::from(clip.key.is_some()));

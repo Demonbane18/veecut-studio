@@ -32,7 +32,7 @@ Talking-head Auto-edit keeps face boxes over time and places captions clear of t
 - **Left card.** What you can add, in five tabs: Media, Audio, Text, Captions and Looks. The plus on a card, or a double-click, puts it at the playhead. You can also drag it to the picture or a track.
 - **Middle card.** The picture, then the clock, play, the shape of the video and full screen (F). Click the clock and type a time like `0:04.25`, or a frame time like `00:00:04:08`, to go there. The box under it is where you ask an agent for a change.
 - **Right card.** Settings for what is selected, or for the project when nothing is. Double-click a slider or its name to reset it. **Kind** only names the edit; it does not cut the video again.
-- **Bottom card.** The tools and the timeline. A tool is dimmed when it does not fit what is selected. Empty tracks stay hidden and appear when you drop something on them.
+- **Bottom card.** The tools and the timeline. A tool is dimmed when it does not fit what is selected, and the three dots have the rest. An empty track takes no room; drop something above or below the others and it gets a track of its own.
 
 Drag the space between the cards to resize them. **Settings** has the text size (Small, Medium or Large), Reduce motion, Connections and Skills. Point at an icon to see its name and key.
 
@@ -42,14 +42,20 @@ Turn on **Safe area** (G, or in the menu of shapes) to see where to keep text cl
 
 ## Cut and arrange
 
-The timeline has the magnetic main track, overlay, text, caption and audio tracks. You can mute or hide a track, but you can't add or lock one by hand yet.
+The main video plays back to back. Above it are layers, titles and captions, below it the sounds. The icons at the start of a row hide it, mute it or lock it. A locked row stays as it is whatever you do.
 
 - Main clips show pictures from the footage, the sound and the words under them. On a recording longer than about a minute at 1080p, a picture can be a few seconds early.
 - Pinch, or hold Cmd/Ctrl and scroll, to zoom around the pointer. The picture follows while you scrub and trim.
-- S splits at the playhead. Q and W cut off the clip before or after it. None of them cuts the titles, captions or music over the clip.
-- Right-click a clip to split, duplicate or delete it. D selects the clip under the playhead.
-- Shift-click adds to the selection, and the right card then offers Duplicate, Delete and Ask for all of it. Drag one item to move all of them by the same time. Main clips stay where they are, because they sit back to back.
-- The magnet (N) turns snapping on or off. Hold Shift to turn it off while you drag.
+- **Cut.** S splits at the playhead. Q and W cut off the clip before or after it. None of them cuts the titles, captions or music over the clip. Drag an end of an item to trim it.
+- **Move.** Drag a main clip along the video to change the order; its captions, titles and sounds go with it. Drag it up and it becomes a layer over the video; drag a layer down to the main video and it goes in between two clips. Titles, layers and sounds move in time and between tracks of their kind. Nothing lands on top of something else: without room it gets another track.
+- **Select.** Click, Shift-click, or draw a box around things. Drag one of them to move all. Cmd+G keeps them together from then on, and Shift+Cmd+G lets them go. D selects the clip under the playhead.
+- **Copy.** Cmd+C and Cmd+V copy whatever is selected to the playhead, with the distances between them. Shift+Cmd+V pastes only the look: color, crop, volume, fades and animations, or the style of a title.
+- **Clip tools.** Freeze holds the picture at the playhead. Reverse, Steady and the curves under Speed make a new file next to yours, which stays as it is. Speed goes from a quarter to four times, and what lies over the clip keeps its place on it. Rotate turns the picture to the right, for a video filmed on its side.
+- **Fades and volume.** Drag the dots at the top of a clip to fade its sound in or out. On a selected sound, drag the line up or down for its volume.
+- **Transitions.** Point at a cut and press the plus, or drop a transition on it. Drag the mark to make it longer; click it to change it, put it on every cut or remove it.
+- **Beats.** Music shows its beats as dots, the first of each bar larger. Clips snap to them once you zoom in far enough to tell them apart.
+- **Markers.** Shift+M sets one at the playhead and takes it away again. Clips snap to markers.
+- Right-click anything for what can be done with it. The magnet (N) turns snapping on or off, and holding Shift turns it off while you drag. Escape forgets a drag you have not let go of.
 
 In **Media > Files**, search filenames or Higgsfield prompts. Drag a file onto a track or press its plus. You can also drop files from your computer onto the window. A sound shorter than a second reads "under 1 s".
 
@@ -172,7 +178,11 @@ Cmd on macOS, Ctrl elsewhere. Press ? for this list in the editor, and type to s
 | Q / W | Cut off the clip before / after the playhead |
 | Delete or Backspace | Delete the selection |
 | D | Select the clip under the playhead |
-| Cmd+C / Cmd+V | Copy / paste at the playhead |
+| Cmd+C / Cmd+X / Cmd+V | Copy / cut / paste at the playhead |
+| Shift+Cmd+V | Paste only the look |
+| Cmd+G / Shift+Cmd+G | Group / ungroup |
+| Cmd+R | Speed |
+| Shift+M | Marker at the playhead, or take it away |
 | Cmd+D | Duplicate |
 | Cmd+A | Select all |
 | Cmd+Z | Undo |
@@ -216,8 +226,10 @@ They take effect only with `VEECUT_STUDIO_SHOTS` set. With a tab, a window or an
 | `VEECUT_STUDIO_QUERY=<words>` | Searches `media`, `speech`, `styles` or `mixes`, runs the `footage` search (default `moon`), or fills the prompt of `generate` or `ask`, or the box of the first screen. Captures wait for thumbnails. |
 | `VEECUT_STUDIO_SELECT=<item id>` | Selects that item, so the right card shows it |
 | `VEECUT_STUDIO_AT=<seconds>` | Moves the playhead there. With `speech` it selects the line at that time. |
-| `VEECUT_STUDIO_CLICK=<name>\|<name>` | Presses these controls one after another, by the names a screen reader says, such as `Help\|Shortcuts` |
+| `VEECUT_STUDIO_CLICK=<name>\|<name>` | Presses these controls one after another, by the names a screen reader says, such as `Help\|Shortcuts`. Where two have the same name, give the place in the window instead, such as `306,595`. |
 | `VEECUT_STUDIO_HOVER=<name>` | Then rests the pointer on this one |
+| `VEECUT_STUDIO_RIGHT=<x>,<y>` | Then right-clicks at this point of the window |
+| `VEECUT_STUDIO_DRAG=<x>,<y>><x>,<y>` | Then presses at the first point and is held at the last. More points in between are passed on the way. |
 | `VEECUT_STUDIO_SIZE=960x640` | Sets the window size in points (minimum 960x640) |
 | `VEECUT_STUDIO_SAFE_AREA=1` | Shows the safe area in the viewer and export preview |
 | `VEECUT_STUDIO_PICTURE=drag\|point` | Holds the selected item halfway through a drag on the picture, or turns Point on |

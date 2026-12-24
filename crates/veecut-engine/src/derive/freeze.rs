@@ -201,7 +201,14 @@ fn hold(
         w: crop[2] as f32 / source_size.0 as f32,
         h: crop[3] as f32 / source_size.1 as f32,
     };
-    let seen = canvas_rect(&shot.clip, source_size, room, local, item.duration, cut_out);
+    // The still is turned and mirrored after it is framed, as the clip is.
+    let plain = Clip {
+        turn: 0,
+        flip_x: false,
+        flip_y: false,
+        ..shot.clip.clone()
+    };
+    let seen = canvas_rect(&plain, source_size, room, local, item.duration, cut_out);
     let focus = of_part((0.5 - seen.x) / seen.w, (0.5 - seen.y) / seen.h);
     // The renderer works at the size of the closest zoom; the same size keeps the same pixels.
     let closest = math::max_decode_scale(&shot.clip);

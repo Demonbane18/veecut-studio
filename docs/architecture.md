@@ -1772,7 +1772,7 @@ during playback. "This clip" means the selected clip, or else the main clip unde
 `impl Studio` is a child module declared with `#[path]`, and the state of a part is a struct in that
 part's own file. The window is four cards: `browse/` (left: `media`, `audio`, `text`, `captions`,
 `looks`, one file a tab), `preview.rs` with `picture.rs` and the prompt box `ask.rs` with `ask/` (middle),
-`side_panel.rs` with `inspector/` (right) and `tools.rs` with `timeline.rs` (bottom). `bars.rs` is
+`side_panel.rs` with `inspector/` (right) and `tools.rs` with `timeline.rs` and `timeline/` (bottom). `bars.rs` is
 the top bar with its menus and `toasts.rs` the messages over the picture. The rest are
 `welcome/` (the start screen: `mod.rs` with its state, `give.rs` the box, `files.rs` and `words.rs`
 what is given and typed, `kinds.rs` the ten kinds, `pictures.rs` the price of Higgsfield pictures,
@@ -1899,7 +1899,7 @@ the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flo
   the file name is in the tooltip, and `*emphasis*` marks are stripped from labels. The clock
   takes hundredths; leaving it without typing does not move the playhead. A narrow player hides the
   shape menu, then Point; both are elsewhere too. The topmost layer is the topmost row, and a track
-  with nothing on it shows only while something is dragged. Fit follows the window and text size until a manual zoom.
+  with nothing on it takes no room. Fit follows the window and text size until a manual zoom.
   Pinch and Cmd/Ctrl+wheel (egui's `zoom_delta`, so lines and pixels count alike) zoom around the
   pointer; the zoom keys, buttons and Fit ease around the playhead, or the middle of the view
   when it is out of sight. A seek that lands out of view pans there, playback turns the page
@@ -1951,29 +1951,46 @@ the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flo
   fitted picture, outside the renderer and note hit testing. `VEECUT_STUDIO_SAFE_AREA=1`
   turns it on for captures.
   Circling a spot returns to the editor with the prompt box open. `VEECUT_STUDIO_TAB=preview`
-  captures the expanded view. The timeline toolbar
-  does not repeat it. Clicking a caption block (without dragging) moves the playhead into it. A
+  captures the expanded view. Clicking a caption block (without dragging) moves the playhead into it. A
   caption is one text line, with word timings under a closed Word timing fold. Caption size is
   a basic control; loudness and peak numbers sit under Advanced. Video kind says it does not re-cut the video. The picture's proportions are
   Shape; width, height and frame rate are under Advanced. Clip Fit is at the top of the clip
   inspector. Review rows offer Play this part for a time inside the edit and Play from start
   otherwise. Source times are never treated as timeline positions. Dismiss is undoable.
-  Zoom buttons are named, and shortcut names follow the platform. Right-click a clip for
-  Split, Duplicate and Delete. Split is off unless the playhead is inside a clip. S, Q, W and the
+  Shortcut names follow the platform. S, Q, W and the
   Split button share `timeline::cut_ops`: they cut the selected items under the playhead, or with
   none of those, the main clip there, and never the titles, captions and music over it. Q and W
   are one `trim` each; on the main track the engine moves every other track, and Q seeks to the
   cut. Delete takes other tracks before the main track, whose ripple can remove them. D selects the
-  clip under the playhead. Track mute and hide buttons are at least 28 by 24 points. With an
+  clip under the playhead. With an
   item selected, its controls come first and the auto-edit receipt follows folded; with nothing
   selected the receipt is open above the project settings. With several items selected it shows
   only their number and Duplicate, Delete and Ask. Pressing one of them keeps the group;
-  letting go leaves that one selected. Dragging one moves all of them by the same time in one undo
-  step, except main clips, which sit back to back, and the earliest stops at the start of the edit.
+  letting go leaves that one selected.
+- **Tools and menus.** `tools.rs` has one list of every tool with its `Command`, icon and name, and
+  the toolbar, More and the right-click menus are lists of commands, so they use the same words.
+  `Studio::fits` says what a tool can work on and `run_tool` does it, whether a key, a button or a menu
+  asked. What the window has no room for moves into More. Freeze, Reverse, Steady, the curves, Separate
+  sound and Follow the subject go through `use_tool` (`clip_tools.rs`), off the UI thread.
+- **Gestures.** `timeline/hand.rs` holds one `Gesture` (a move, an edge, a fade or a volume), and there
+  can be a `Boxing` or a `Stretch` of a transition instead. Until the pointer is let go they only draw;
+  then they become ops, one undo step, and `cancel_drag` forgets them. `timeline/edit.rs` has what each
+  tool and gesture does to a project, as functions from a project and a selection to ops, so they are
+  tested without a window. The harder ones work on a copy and return `derive::changes`. Main clips
+  move with what `ops::along` says belongs to them. An item never lands on another one of its track:
+  `free_track` finds room or adds a track. Captions share theirs. `taken` and every selection skip
+  locked tracks, and a press on one lights its lock and says so.
+- **Speed of the timeline.** Rows, the items in view and the caption blocks are worked out every frame.
+  Captions under 44 points wide are drawn as one block for several, so a zoomed-out edit has some
+  dozen labels instead of thousands. `frame_time` in `timeline/tests.rs` (ignored) measures a two-hour
+  edit with 600 clips and 2,000 captions, tessellation included: about 2 ms for the whole edit, also with
+  everything selected, and under half a millisecond zoomed in, dragging or not.
+- **Beats.** `timeline/beats.rs` asks `derive::beats` for each music file once, on a worker, and the
+  result is kept in the workspace. Edges snap to beats, or to bars, only while those are 24 points apart.
 - **Pictures on the timeline.** `strips.rs` reads each video and still once with
   `veecut_engine::strip` on a worker of its own: at most 240 pictures, 72 px tall, at least half a
   second apart, in one texture. A video over 4 gigapixels (about a minute of 1080p) is read at its
-  keyframes only, so a picture can be a few seconds early. Clips under 24 px wide and files not
+  keyframes only, so a picture can be a few seconds early. Clips under 6 px wide and files not
   read yet keep a plain fill. The name and the sound sit on dark bands over the pictures, and only
   the pictures in view are drawn.
 - **Spoken language.** A choice under More on the start screen and beside Add captions. It is
@@ -2400,9 +2417,11 @@ rounded to half a second. Try plays the style on a scratch copy. Apply commits t
 ops as one undo step; Cancel leaves `project.json` unchanged. A card's preview is a drag source
 (`StyleDrop`); the picture outlines on hover. Dropping a whole card runs the same path as
 Apply. Dropping a single part previews it. Whole and section previews use the same Apply, Cancel and export
-decision. Text presets are drag sources too: dropped on the timeline they add the
-preset's placeholder text (`timeline::preset_text`, also what a click adds) at the pointer's
-time, on the hovered text track or the default one.
+decision. Cards for the timeline are drag sources too (`timeline/cards.rs`). The payload is a
+`TextPreset`, a `TransitionKind`, the ID of a file in the project, or for anything else a
+`timeline::Dragged` that says its name, the kind of track it goes on, how long it is and its ops. The
+timeline shows where it will land, finds it a track with room and selects what was added. A
+transition goes on the cut nearest to the pointer.
 
 ### Importing skills (`skills/add.rs`)
 

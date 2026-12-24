@@ -213,14 +213,15 @@ impl Shot {
         self.asset.kind != AssetKind::Audio && self.kind != TrackKind::Audio
     }
 
-    /// The pixels it is drawn into: the canvas, or its own frame on a layer above.
+    /// The pixels it is drawn into, before it is turned: the canvas, or its own frame on a layer
+    /// above.
     fn room(&self, p: &Project) -> (u32, u32) {
         let (w, h) = (p.canvas.width, p.canvas.height);
         if self.track == 0 {
-            return (w, h);
+            return render::math::lying(&self.clip, (w, h));
         }
         let (_, _, w, h) = render::frame_px(self.clip.frame, w, h);
-        (w, h)
+        render::math::lying(&self.clip, (w, h))
     }
 
     fn plays(&self) -> Result<()> {

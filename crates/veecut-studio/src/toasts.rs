@@ -489,7 +489,7 @@ mod on_screen {
                 let player = rig.studio.drops.picture.unwrap();
                 assert!(!player.intersects(at.rect), "{at:?} on {player:?}");
                 assert!(window.contains_rect(at.rect), "{at:?} at {size:?}");
-                for tool in ["Undo", "Split", "Record", "Send"] {
+                for tool in ["Undo", "Split", "Record your voice", "Send"] {
                     let tool = find(&rig.parts, tool).unwrap();
                     assert!(!tool.rect.intersects(at.rect), "{at:?} on {tool:?}");
                 }

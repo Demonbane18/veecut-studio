@@ -45,7 +45,7 @@ pub use inputs::{check, parse_seconds};
 pub use loudness::measure;
 pub use spoken::{Spoken, cut, regroup_captions, restyle_captions, spoken};
 pub use suggest::suggest;
-pub use understand::{nearest, understand};
+pub use understand::{nearest, understand, understand_with};
 
 use inputs::Values;
 

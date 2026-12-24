@@ -85,6 +85,7 @@ const TRANSITIONS: Names = &[
     ("LEAK", "light_leak"),
     ("MOSAIC", "pixelate"),
     ("ZOOM", "zoom_in"),
+    ("ZOOMOUT", "zoom_out"),
     ("HIDE", "blur"),
 ];
 const VOICES: Names = &[
@@ -351,7 +352,7 @@ pub(super) fn inputs(
         "steady" => {
             let shaky = ask.take("STEADY") | (ask.has("REMOVE") && ask.take("SHAKE"));
             ask.skip(&[
-                "MAKE", "ADD", "REMOVE", "LESS", "FIX", "BROLL", "kuha", "camera",
+                "MAKE", "ADD", "REMOVE", "LESS", "FIX", "BROLL", "PICTURE", "kuha", "camera",
             ]);
             ask.strength();
             ask.clips(this, selected);
@@ -365,17 +366,19 @@ pub(super) fn inputs(
         }
         "cut_to_beat" => {
             let on = ask.take("ONBEAT");
-            let song = ask.take("BEAT") | ask.take("MUSIC") | playing(ask, project) | on;
-            let song = song | ask.take("WHEREBEAT");
+            let beat = ask.take("BEAT") | ask.take("WHEREBEAT") | on;
+            let song = ask.take("MUSIC") | playing(ask, project) | beat;
             let sync = ask.take("SYNC") | on;
+            // "Trim the video to match the song" is about how long it is.
             let cuts = ask.take("REMOVE")
+                | (beat && ask.take("TRIM"))
                 | ask.take("shots")
                 | ask.take("clip")
                 | ask.take("clips")
                 | ask.take("EACHCUT")
                 | ask.take("TRANSITION");
             let whole = ask.take("CUTTOBEAT");
-            ask.skip(&["MAKE", "ALL"]);
+            ask.skip(&["MAKE", "ALL", "TO"]);
             whole || (song && sync && cuts)
         }
         "beat_marks" => {
@@ -462,8 +465,15 @@ fn clean_voice(ask: &mut Ask, this: bool, selected: bool) -> bool {
     let clearer = ask.take("CLEARER");
     ask.skip(&["MAKE", "ADD", "LESS", "SMALL", "REMOVE", "FIX", "ALL"]);
     if noise {
-        // "Remove the background noise when I talk"
-        ask.skip(&["TALKING", "MUTE", "behind", "background"]);
+        // "Remove the noise in the background when I talk", "there's too much noise"
+        ask.skip(&[
+            "TALKING",
+            "MUTE",
+            "behind",
+            "BACKGROUND",
+            "TOOMANY",
+            "QUIETER",
+        ]);
     }
     ask.strength();
     ask.clips(this, selected);

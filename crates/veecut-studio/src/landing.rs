@@ -327,6 +327,10 @@ fn only_cut(was: &Item, item: &Item) -> bool {
                     && (a.volume, a.muted, a.opacity) == (b.volume, b.muted, b.opacity)
                     && (a.fit, a.focus, a.frame) == (b.fit, b.focus, b.frame)
                     && a.grade == b.grade
+                    // It can take a transition off or make it shorter, but brings none.
+                    && b.transition.as_ref().is_none_or(|new| {
+                        a.transition.as_ref().is_some_and(|old| old.kind == new.kind)
+                    })
             }
             (ItemBody::Caption(a), ItemBody::Caption(b)) => a
                 .words
@@ -510,12 +514,13 @@ mod tests {
             anim_out: None,
             track: None,
         };
-        let mut old = edit();
-        ops::apply_all(
-            &mut old,
-            &[crossfade("clip-1", 0.5), crossfade("clip-2", 0.5)],
-        )
-        .unwrap();
+        // The clip in the middle also gets longer, to go on under the next one.
+        let both = [crossfade("clip-1", 0.5), crossfade("clip-2", 0.5)];
+        let (old, diff) = after(&edit(), &both);
+        assert_eq!(
+            diff.changed,
+            HashSet::from(["clip-1".into(), "clip-2".into()])
+        );
         let ends = |project: &Project, n: usize| project.main().items[n].end();
         assert!(
             ends(&old, 0) > old.main().items[1].start + 0.4,

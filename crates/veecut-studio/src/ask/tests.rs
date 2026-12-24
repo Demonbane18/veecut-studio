@@ -376,6 +376,21 @@ fn an_answer_to_half_of_a_request_stands_with_the_result() {
 }
 
 #[test]
+fn the_timeline_marks_what_the_last_request_changed() {
+    let name = "the_timeline_marks_what_the_last_request_changed";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    let first = |rig: &Rig| rig.studio.timeline.first_change(rig.project());
+    ask(&mut rig, "bigger captions");
+    assert_eq!(first(&rig), Some(0.0));
+    rig.studio.seek(12.0);
+    ask(&mut rig, "add a title that says Hello");
+    assert_eq!(first(&rig), Some(12.0), "{}", title(&rig));
+}
+
+#[test]
 fn what_a_request_left_to_check_is_in_export_too_until_it_is_settled() {
     let name = "what_a_request_left_to_check_is_in_export_too_until_it_is_settled";
     if !isolated(module_path!(), name) {

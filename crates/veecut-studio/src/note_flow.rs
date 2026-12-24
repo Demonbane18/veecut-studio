@@ -728,6 +728,8 @@ impl Studio {
         before.save(&path_before)?;
         doc.replace(&done.project)?;
         doc.project.save(&path_after)?;
+        // The marks are about this request, not the ones before it.
+        self.timeline.clear_marks();
         self.show_landing(&before);
         self.save()?;
         let doc = self.document.as_ref().context("no project is open")?;

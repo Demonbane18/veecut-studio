@@ -794,6 +794,13 @@ fn mistakes(w: &[&TranscriptWord], tokens: &[String]) -> Vec<Mistake> {
             let repeated = repeated_sentences(w, si, sj);
             if !repeated.is_empty() {
                 for (range, again) in repeated {
+                    // A line that comes back a third time, with other things in between, is meant.
+                    let retake = prefix_restart && score >= 0.45 && gap <= RETAKE_GAP;
+                    let line = &tokens[range.clone()];
+                    let times = tokens.windows(line.len()).filter(|said| *said == line);
+                    if !retake && times.count() > 2 {
+                        continue;
+                    }
                     push_retake(
                         &mut out,
                         w,

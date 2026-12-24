@@ -293,6 +293,12 @@ impl Line {
         reacts(&self.tokens)
     }
 
+    /// Somebody else takes over with a "yeah".
+    pub fn turns(&self) -> bool {
+        let first = self.tokens.first().map_or("", String::as_str);
+        TURNS.contains(&first)
+    }
+
     /// "Thank you for watching." "That's the end of the video."
     pub fn says_goodbye(&self) -> bool {
         let said = self.tokens.join(" ");
@@ -403,10 +409,11 @@ impl Talk {
         let first = line.tokens.first().map_or("", String::as_str);
         let skipped = mild(&line.tokens);
         let word = line.tokens.get(skipped).map_or("", String::as_str);
-        if line.asks() {
+        // "Did it?" goes on with what was said.
+        if line.asks() && stands_alone(&line.sentence.text) > 0.0 {
             new += 0.4;
         }
-        new += if line.reacts() || TURNS.contains(&first) {
+        new += if line.reacts() || line.turns() {
             0.35
         } else if GOES_ON.contains(&first) || LEANS.contains(&word) {
             -0.35

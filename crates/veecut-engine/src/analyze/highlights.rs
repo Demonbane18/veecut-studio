@@ -122,6 +122,9 @@ pub fn highlights(
                 if inside.iter().any(|line| line.says_goodbye()) {
                     score -= 0.3;
                 }
+                if last.turns() {
+                    score -= 0.08;
+                }
                 let mut reason = hook.1.clone();
                 if density >= 0.5 {
                     reason.push("about the topic");

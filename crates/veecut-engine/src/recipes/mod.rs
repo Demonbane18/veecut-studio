@@ -1312,14 +1312,19 @@ pub(crate) fn hook_from(transcript: &Transcript) -> Option<(String, f64)> {
     let picked = if fits(&first) {
         first
     } else {
+        // Further in only a strong line says more than none.
+        const EARLY: usize = 3;
+        const STRONG: f64 = 0.2;
         let strengths = analyze::strengths(transcript, &sentences);
-        let short = sentences.iter().zip(strengths).filter(|(s, _)| fits(s));
-        let strong = short.filter(|(_, strength)| strength.score > 0.0);
-        // The first one of the strongest.
-        let best = strong
-            .rev()
-            .max_by(|a, b| a.1.score.total_cmp(&b.1.score))?;
-        best.0
+        let lines = sentences.iter().zip(strengths).enumerate();
+        let mut best: Option<(f64, &crate::transcript::Sentence)> = None;
+        for (at, (line, strength)) in lines.filter(|(_, (line, _))| fits(line)) {
+            let good = at < EARLY || strength.score >= STRONG;
+            if good && best.is_none_or(|(score, _)| strength.score > score) {
+                best = Some((strength.score, line));
+            }
+        }
+        best?.1
     };
     let words = &transcript.words[picked.first..picked.end_word];
     let emphasis = analyze::emphasis(words);

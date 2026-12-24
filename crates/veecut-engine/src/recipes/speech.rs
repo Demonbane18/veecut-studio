@@ -1735,7 +1735,7 @@ mod tests {
              We walked home. Why do you always quit?",
         );
         let (text, end) = hook_from(&t).unwrap();
-        assert_eq!(text.replace('*', ""), "Why do you always quit");
+        assert_eq!(text.replace('*', ""), "Why do you always quit?");
         assert_eq!(end, t.words.last().unwrap().end);
 
         let first = transcript("We walked home. Why do you always quit?");

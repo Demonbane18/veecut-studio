@@ -145,7 +145,8 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "for fun", "for a skit", "for my skit", "for my podcast", "for my store", "for my shop",
         "for my class", "like a reaction", "like a reaction video", "parang reaction",
         "parang reaction video", "gusto ko makita", "gusto ko lang makita", "para makita ko",
-        "way too", "on both sides ng video",
+        "way too", "on both sides ng video", "pang podcast", "pang podcast ko", "pang ringtone",
+        "pang ringtone ko", "pang benta", "with captions please",
     ]),
     ("PLATFORM", &[
         "for facebook", "for fb", "for fb post", "for a fb post", "for instagram", "for ig",
@@ -228,7 +229,11 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "show all of it", "keep everything visible", "don't cut anything off",
         "dont cut anything off", "without cutting anything off", "walang putol", "buo pa rin",
     ]),
-    ("BARS", &["with black bars", "with bars", "black bar", "bar", "itim na gilid"]),
+    ("BARS", &[
+        "with black bars", "with bars", "black bar", "bar", "itim na gilid",
+        "black bars sa taas at baba", "black bars at the top and bottom",
+        "black bars on the top and bottom", "black bars on top and bottom", "itim sa taas at baba",
+    ]),
     ("SIDE", &[
         "side", "border", "gilid", "mga gilid", "sa gilid", "space on the side", "empty side",
         "bakante sa gilid", "bakante", "empty space on the side", "both sides", "both side",
@@ -267,7 +272,7 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ("ALL", &[
         "all", "every", "everywhere", "every time", "all of", "lahat", "lahat ng", "each",
         "whole video", "entire video", "full video", "whole thing", "entire thing", "buong video",
-        "buong vid", "whole vid", "whole edit",
+        "buong vid", "whole vid", "whole edit", "everything", "kada", "bawat",
     ]),
     ("EACHCUT", &[
         "every cut", "each cut", "all cuts", "all the cuts", "on every cut", "on cuts",
@@ -311,13 +316,14 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ]),
     ("VOICEOVER", &[
         "voice over", "voiceover", "voice overs", "narration", "narrator", "ai voice",
-        "text to speech", "tts",
+        "text to speech", "tts", "ai voiceover", "ai voice over",
     ]),
     ("READ", &[
         "read", "read out", "read out loud", "read this out loud", "read it out loud", "read aloud",
         "out loud", "aloud", "narrate", "basahin", "pabasa", "ipabasa", "pakibasa", "paki basa",
         "pakibasa po", "basahin nang malakas", "basahin ng malakas", "pakibasa nang malakas",
-        "pakibasa ng malakas", "nang malakas",
+        "pakibasa ng malakas", "nang malakas", "magsabi", "magbasa", "someone read",
+        "have someone read", "someone to read", "someone say",
     ]),
     ("AUDIO", &["audio", "original sound", "original audio", "sound of the video", "tunog ng video"]),
     ("DETACH", &[
@@ -327,7 +333,9 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ("FIX", &["fix", "ayusin", "paayos", "repair"]),
     ("OWNTRACK", &[
         "own track", "its own track", "separate track", "sariling track", "sarili nyang track",
-        "sarili niyang track", "ibang track", "hiwalay na track", "another track",
+        "sarili niyang track", "ibang track", "hiwalay na track", "another track", "own layer",
+        "its own layer", "sarili nyang layer", "sariling layer", "separate layer",
+        "onto its own track", "onto its own layer",
     ]),
     ("SAVE", &["save", "export", "download", "i save", "i export", "i download", "pa download"]),
     ("NOISE", &[
@@ -342,7 +350,11 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "background hiss", "background hum", "hum in the background", "noise in the background",
         "street noise", "crowd noise", "ugong", "maingay sa likod",
     ]),
-    ("DENOISE", &["denoise", "noise removal", "noise reduction", "noise cancelling", "noise cancel"]),
+    ("DENOISE", &[
+        "denoise", "noise removal", "noise reduction", "noise cancelling", "noise cancel",
+        "keep only my voice", "only keep my voice", "only my voice", "just my voice",
+        "boses ko lang ang marinig", "boses ko lang sana marinig", "boses ko lang marinig",
+    ]),
     ("CLEANVOICE", &[
         "clean up my voice", "clean my voice", "clean up the voice", "clean the voice",
         "clean voice", "clean up the audio", "clean the audio", "clean audio", "clean up my audio",
@@ -367,7 +379,12 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "malakas masyado", "too much", "hinahina",
     ]),
     ("MUSICUP", &["music up", "song up", "bgm up", "background music up"]),
-    ("VOICEUP", &["voice up", "my voice up", "boses up"]),
+    ("VOICEUP", &[
+        "voice up", "my voice up", "boses up", "cant hear myself over the song",
+        "can't hear myself over the song", "cant hear myself over the music",
+        "can't hear myself over the music", "cant hear me over the music",
+        "can't hear me over the music",
+    ]),
     ("SOUNDSUP", &["sound effects up", "sfx up"]),
     ("VOLUME", &["volume", "sound level", "audio level"]),
     ("MUTE", &[
@@ -447,11 +464,16 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ("VELOCITY", &["velocity", "velocity edit"]),
     ("FASTIN", &[
         "fast in", "fast at the start", "start fast", "fast then normal", "fast then slow",
-        "start fast then slow down", "mabilis tapos mabagal",
+        "start fast then slow down", "mabilis tapos mabagal", "bibilis tapos babagal",
+        "bibilis tapos dahan dahan babagal", "bibilis tapos dahan dahang babagal",
+        "mabilis tapos dahan dahan babagal", "fast first then ease into slow",
+        "fast first then slow",
     ]),
     ("FASTOUT", &[
         "fast out", "fast at the end", "end fast", "normal then fast", "slow then fast",
-        "start slow then speed up", "mabagal tapos mabilis",
+        "start slow then speed up", "mabagal tapos mabilis", "babagal tapos bibilis",
+        "mabagal tapos dahan dahan bibilis", "unti unti bumibilis", "unti unting bumibilis",
+        "slow first then fast",
     ]),
     ("SLOWMIDDLE", &[
         "slow middle", "slow in the middle", "fast slow fast", "bagal sa gitna",
@@ -474,6 +496,8 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "hand was shaking", "hands shaking", "nanginginig kamay ko", "stop the wobble",
         "stop the shaking", "take the wobble out", "parang nakatripod", "parang naka tripod",
         "like on a tripod", "like im on a tripod", "like it was on a tripod",
+        "hands shake too much", "hand shakes too much", "hands were so shaky", "hands were shaky",
+        "hand was so shaky", "stabalize", "stabelize",
     ]),
     ("FOLLOW", &[
         "follow my face", "follow the face", "follow the action", "follow the person",
@@ -491,15 +515,17 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "keep the camera on me", "keep the camera on my face", "kong igitna", "akong igitna",
         "kong sundan", "akong sundan", "lagi akong nasa gitna ng frame", "laging nasa gitna ako",
         "panatilihin mo akong nasa gitna", "panatilihin akong nasa gitna", "keep up with me",
-        "kahit gumagalaw", "kahit palakad lakad ako", "kahit naglalakad ako",
+        "kahit gumagalaw", "kahit palakad lakad ako", "kahit naglalakad ako", "even if i move",
+        "even if i move around", "even when i move", "even when i move around", "camera stay on me",
+        "stay on me", "stay on my face", "nasa center ako", "nasa gitna pa rin ako",
+        "nasa center pa rin ako", "sundan ako ng camera",
     ]),
     ("BEAT", &[
         "beat", "beat of the music", "beat of the song", "drum", "rhythm", "drum hit",
-        "beat ng music", "beat ng kanta", "beat ng tugtog", "where the music hits",
-        "where the beat hits", "where the beat drops", "pumapalo yung kanta", "palo ng drum",
-        "bagsak ng kanta", "bagsak ng beat", "bagsak ng tugtog", "where the drums hit",
+        "beat ng music", "beat ng kanta", "beat ng tugtog", "palo ng drum",
+        "bagsak ng kanta", "bagsak ng beat", "bagsak ng tugtog",
         "right when the drums hit", "when the drums hit", "when the beat drops",
-        "when the beat hits", "on the drums",
+        "when the beat hits", "on the drums", "tempo", "kada beat", "bawat beat",
     ]),
     ("CUTTOBEAT", &[
         "cut to the beat", "cut to beat", "cut it to the beat", "cut on the beat", "cut on beat",
@@ -518,13 +544,22 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "lands on", "i sabay",
     ]),
     ("MARK", &["mark", "marker", "i mark", "markahan", "guhit", "tanda", "put a mark"]),
+    ("ONBEAT", &[
+        "on the beat", "to the beat", "on beat", "with the beat", "to the rhythm", "sa beat",
+        "sa tempo", "sa beat ng music", "sa beat ng kanta", "sa beat ng tugtog",
+    ]),
     ("WHEREBEAT", &[
+        "where the music hits", "where the beat hits", "where the beat drops", "where the drums hit",
+        "pumapalo yung kanta", "kung saan pumapalo yung kanta", "kung saan pumapalo ang kanta",
+        "kung saan pumapalo ang tugtog", "kung saan pumapalo yung tugtog",
         "where the beats are", "where the beat is", "where the beats hit", "where the beats land",
         "kung saan ang beat", "saan ang beat", "kung nasaan ang beat", "nasaan ang beat",
     ]),
     ("HERECUT", &[
         "between this clip and the next", "between this clip and the next one",
         "between this and the next clip", "between these two clips", "between the two clips",
+        "pagitan ng dalawang clip", "pagitan ng dalawang clips", "pagitan ng dalawang eksena",
+        "sa pagitan ng dalawang clip", "sa pagitan ng dalawang eksena",
     ]),
     ("TIMELINE", &["timeline", "on the timeline", "in the timeline", "sa timeline"]),
 
@@ -541,7 +576,8 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "like an old film", "look like an old movie", "look like an old film", "lumang pelikula",
         "parang lumang pelikula", "lumang movie", "parang lumang movie", "old photo", "look old",
         "makaluma", "antique", "old timey", "vintage film look", "old film look", "vintage look",
-        "vintage film", "vintage movie look",
+        "vintage film", "vintage movie look", "lumang litrato", "parang lumang litrato",
+        "lumang picture", "warm vintage",
     ]),
     ("SUNSET", &["sunset", "like sunset"]),
     ("GOLDEN", &["golden hour", "golden", "like golden hour", "look like golden hour"]),
@@ -661,7 +697,11 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "only show", "show only", "keep only", "only keep", "just show", "just keep",
         "ipakita lang",
     ]),
-    ("ONLY", &["only", "alone", "by itself", "just the audio", "just the sound"]),
+    ("ONLY", &[
+        "only", "alone", "by itself", "just the audio", "just the sound", "no picture", "no video",
+        "without the video", "without the picture", "without video", "walang video",
+        "walang picture",
+    ]),
     ("EACHHALF", &[
         "me on one half", "me on one side", "ako sa kabila", "on the other", "on the other half",
         "on the other side", "same size kami", "same size", "next to", "beside", "both",
@@ -671,7 +711,10 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "corner", "in the corner", "in a corner", "sulok", "sa sulok", "nasa sulok", "sa may sulok",
         "kanto", "sa kanto",
     ]),
-    ("PIP", &["picture in picture", "pip", "corner picture", "small window", "facecam style"]),
+    ("PIP", &[
+        "picture in picture", "pip", "corner picture", "small window", "facecam style", "small box",
+        "maliit na box", "in a small box", "little box", "sa maliit na box",
+    ]),
     ("SIDEBYSIDE", &[
         "side by side", "split screen", "splitscreen", "next to each other", "beside each other",
         "magkatabi", "pagtabihin", "itabi", "duet", "duet style", "tabi kami", "magkatabi kami",
@@ -716,7 +759,7 @@ pub(super) const FILLING: &[&str] = &[
     "ganyan", "ganun", "nyang", "niyang", "aking",
     // Typed the way people talk.
     "lol", "haha", "hahaha", "hahahaha", "hehe", "thx", "ty", "tnx", "u", "r", "ur", "im", "i'm",
-    "ill", "nmn", "ppl", "lng", "huhu", "sorry", "yata", "dapat", "should", "way", "hala", "theres", "there's", "thats", "that's", "maybe", "always", "bro", "dude", "guys",
+    "ill", "nmn", "ppl", "lng", "huhu", "sorry", "yata", "teh", "da", "ma", "mag", "nag", "feel", "dapat", "should", "way", "hala", "theres", "there's", "thats", "that's", "maybe", "always", "bro", "dude", "guys",
 ];
 
 /// Small words that may stand inside a longer form: "ibalik mo na lang sa umpisa".
@@ -894,7 +937,8 @@ pub(super) const SPOKEN: &[&str] = &[
     "the word", "the words", "the phrase", "the sentence", "the line", "yung sinabi kong",
     "yung part na sinabi ko", "yung part na sinasabi ko", "pag sinabi ko", "kapag sinabi ko",
     "pag sinabi kong", "kapag sinabi kong", "habang sinasabi ko", "habang sinasabi kong",
-    "yung salitang", "ang salitang", "sinabi kong", "nung sinabi ko", "nung sinabi kong",
+    "pag sinabi ko na ung", "pag sinabi ko na yung", "pag sinabi ko na ang", "pag sinabi ko yung",
+    "pag sinabi ko ang", "pag sinabi ko ung", "yung salitang", "ang salitang", "sinabi kong", "nung sinabi ko", "nung sinabi kong",
 ];
 
 /// Words that lead into text for the screen.

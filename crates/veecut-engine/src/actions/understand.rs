@@ -277,6 +277,12 @@ fn push_word(out: &mut Vec<Lexeme>, raw: &str) {
     let outside = |c: char| ",;.!?()[]…".contains(c);
     let body = raw.trim_matches(outside);
     let body = body.strip_suffix(':').unwrap_or(body);
+    // An emoji alone says nothing.
+    let body = if body.is_ascii() || body.contains(char::is_alphanumeric) {
+        body
+    } else {
+        ""
+    };
     if !body.is_empty() {
         let lower = unstretched(&body.to_lowercase());
         // "30-second", "slow-mo" and "i-cut" are two words; "0:05-0:10" is a range.
@@ -649,10 +655,6 @@ impl Reader<'_> {
         if asks && found.iter().any(|m| m.action != "check_video") {
             return Vec::new();
         }
-        // "Take the filter off, back to how it was" does not throw the whole edit away.
-        if found.iter().skip(1).any(|m| m.action == "start_over") {
-            return Vec::new();
-        }
         // "Too long, 20 seconds max" asks once: the one that says more stays.
         let says_less = |a: &Match, b: &Match| {
             a.action == b.action
@@ -667,6 +669,10 @@ impl Reader<'_> {
             if repeated {
                 found.remove(i);
             }
+        }
+        // "Take the filter off, back to how it was" does not throw the whole edit away.
+        if found.iter().skip(1).any(|m| m.action == "start_over") {
+            return Vec::new();
         }
         found
     }
@@ -849,13 +855,13 @@ impl Reader<'_> {
         ))
     }
 
-    fn has_shape(&self, slot: &Slot) -> bool {
+    pub fn has_shape(&self, slot: &Slot) -> bool {
         let canvas = &self.scene.project.canvas;
         matches!(slot, Slot::Shape(shape) if Canvas::from_aspect(shape)
             .is_some_and(|c| (c.width, c.height) == (canvas.width, canvas.height)))
     }
 
-    fn said(&self) -> Option<&Said> {
+    pub fn said(&self) -> Option<&Said> {
         self.said.get_or_init(|| self.scene.said()).as_ref()
     }
 

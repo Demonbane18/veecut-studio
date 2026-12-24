@@ -3,7 +3,7 @@
 
 use super::Inputs;
 use super::understand::{Ask, Lexeme, Reader, Slot};
-use crate::project::{AssetKind, ItemBody, Project};
+use crate::project::{AssetKind, Color, ItemBody, Project};
 use crate::speak;
 
 type Names = &'static [(&'static str, &'static str)];
@@ -238,6 +238,15 @@ pub(super) fn inputs(
     let scene = reader.scene;
     let project = scene.project;
     let selected = !scene.selection.is_empty();
+    // "Play the part where I say salamat backwards"
+    if ["reverse", "mute"].contains(&id)
+        && let Some(Slot::Spoken(text)) = ask.pull(|s| matches!(s, Slot::Spoken(_)))
+    {
+        let Some((a, b)) = reader.said()?.once(&text, scene.at).ok() else {
+            return Some(None);
+        };
+        ask.slots.push(Slot::Range(a, b));
+    }
     let fits = match id {
         "voice_over" => voice_over(reader, ask, this),
         "clean_voice" => clean_voice(ask, this, selected),
@@ -245,9 +254,9 @@ pub(super) fn inputs(
         "volume" => volume(ask, project),
         "mute" => mute(ask, project, scene.at),
         "clip_sound" => {
-            let apart = ask.take("DETACH");
+            let apart = ask.take("DETACH") | ask.has("OWNTRACK");
             let sound = ask.take("AUDIO") | ask.take("SOUND") | ask.take("VOICE");
-            ask.skip(&["OWNTRACK", "TIMELINE", "clip", "ADD"]);
+            ask.skip(&["OWNTRACK", "TIMELINE", "clip", "ADD", "pull"]);
             ask.clips(this, selected);
             apart && sound
         }
@@ -255,11 +264,12 @@ pub(super) fn inputs(
             let format = ask.named(&[("mp3", "mp3"), ("m4a", "m4a"), ("wav", "wav")]);
             let save = ask.take("SAVE") | (format.is_some() && ask.take("DETACH"));
             let sound = ask.take("AUDIO") | ask.take("SOUND");
-            ask.skip(&["ONLY", "file", "SAVE", "ALL", "DETACH"]);
+            let only = ask.take("ONLY");
+            ask.skip(&["file", "SAVE", "ALL", "DETACH"]);
             if let Some(format) = format {
                 ask.set("format", format.into());
             }
-            (save && sound) || format.is_some() && (save || sound)
+            (save && sound) || format.is_some() && (save || sound || only)
         }
         "filter" => filter(ask, this, selected),
         "colors" => colors(ask, this, selected),
@@ -327,6 +337,8 @@ pub(super) fn inputs(
                 ("FASTMIDDLE", "fast_middle"),
                 ("PULSE", "pulse"),
             ]);
+            // "Make it slow then fast" is a ramp by itself.
+            let ramp = ramp || shape.is_some_and(|shape| shape != "pulse");
             if ask.take("REMOVE") {
                 ask.set("shape", "none".into());
             } else if let Some(shape) = shape.or(velocity.then_some("pulse")) {
@@ -338,7 +350,9 @@ pub(super) fn inputs(
         }
         "steady" => {
             let shaky = ask.take("STEADY") | (ask.has("REMOVE") && ask.take("SHAKE"));
-            ask.skip(&["MAKE", "ADD", "REMOVE", "LESS", "FIX", "BROLL", "kuha"]);
+            ask.skip(&[
+                "MAKE", "ADD", "REMOVE", "LESS", "FIX", "BROLL", "kuha", "camera",
+            ]);
             ask.strength();
             ask.clips(this, selected);
             shaky
@@ -350,9 +364,12 @@ pub(super) fn inputs(
             follow
         }
         "cut_to_beat" => {
-            let song = ask.take("BEAT") | ask.take("MUSIC") | playing(ask, project);
-            let sync = ask.take("SYNC");
+            let on = ask.take("ONBEAT");
+            let song = ask.take("BEAT") | ask.take("MUSIC") | playing(ask, project) | on;
+            let song = song | ask.take("WHEREBEAT");
+            let sync = ask.take("SYNC") | on;
             let cuts = ask.take("REMOVE")
+                | ask.take("shots")
                 | ask.take("clip")
                 | ask.take("clips")
                 | ask.take("EACHCUT")
@@ -370,7 +387,7 @@ pub(super) fn inputs(
             ask.skip(&["MUSIC", "ALL", "ONLYSHOW"]);
             shown || beat && (mark || (timeline && show))
         }
-        "fill_sides" => sides(ask),
+        "fill_sides" => sides(ask, reader),
         _ => return None,
     };
     Some(if fits { ask.done() } else { None })
@@ -630,6 +647,9 @@ fn effect(ask: &mut Ask, here: f64) -> bool {
     }
     let Some(named) = named else { return false };
     ask.set("effect", named.into());
+    if named == "shake" {
+        ask.skip(&["PICTURE"]);
+    }
     if named == "glow" {
         ask.skip(&["paligid", "around"]);
     }
@@ -736,7 +756,7 @@ fn corner(ask: &mut Ask) -> bool {
     (inset || somewhere) && ask.file(|kind| kind != AssetKind::Audio)
 }
 
-fn sides(ask: &mut Ask) -> bool {
+fn sides(ask: &mut Ask, reader: &Reader) -> bool {
     // "Behind the video" is also said of music.
     let behind = ask.has("DUCK") && ask.file(|kind| kind == AssetKind::Image);
     if behind {
@@ -750,6 +770,22 @@ fn sides(ask: &mut Ask) -> bool {
     // "The black bars at the top and bottom"
     let edge = |s: &Slot| matches!(s, Slot::Area("top" | "bottom" | "left" | "right"));
     while ask.pull(edge).is_some() {}
+    // "For vertical", where it is vertical already.
+    let shape = ask.pull(|s| matches!(s, Slot::Shape(_)));
+    if shape.is_some_and(|shape| ask.has("MAKE") || !reader.has_shape(&shape)) {
+        return false;
+    }
+    // "The black on the sides, make it white"
+    let colors = |ask: &Ask| {
+        ask.slots
+            .iter()
+            .filter(|s| matches!(s, Slot::Color(_)))
+            .count()
+    };
+    if colors(ask) > 1 || colors(ask) == 1 && ask.has("HIDE") {
+        let black = |c: Color| super::understand::color_name(c) == "black";
+        ask.pull(|s| matches!(s, Slot::Color(c) if black(*c)));
+    }
     ask.skip(&[
         "MAKE",
         "ADD",

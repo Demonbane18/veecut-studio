@@ -548,6 +548,14 @@ add a smooth fade between this clip and the next | transition kind=crossfade cut
 pause at 0:24 | freeze at=24
 cut the pause at 0:24 | -
 show me where the beats are | beat_marks
+make me sound like a chipmunk 😂 | voice_effect effect=high
+cut the video on the beat | cut_to_beat
+remove the beat | -
+make it slow then fast | speed_ramp shape=fast_out
+the black on the sides, make it white | fill_sides fill=color color=#FFFFFF
+i just need the mp3, no picture | save_sound format=mp3
+play the part where I say "sample recording" backwards | reverse from=1.84 to=2.6
+can you go back to the original, undo everything | start_over
 alisin mo yung ingay ng electric fan | clean_voice
 split screen, me on one half and drone.mp4 on the other | side_by_side file=asset-3
 add a voice over | -

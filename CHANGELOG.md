@@ -66,6 +66,9 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 - An agent uses only free voices until you set `agents_may_pay = true` under `[voices]` in `config.toml`, and one that VeeCut starts cannot download a voice for you. Studio says "may cost" beside a Gemini or ElevenLabs voice, and where your script goes.
 - `veecut record` works only in a terminal, so no agent can open your microphone.
+- Skills is a window of pictures: paste a link or drop a folder or `.zip`, see each look on your own edit, apply it, and search what others made. It warns about a missing licence and asks before it adds something that is not marked safe.
+- **Save this look** keeps the captions, colors and other parts this edit changed, under any name you type.
+- Media > Generate asks for the price first and then says it on the button that spends it. Choose the shape, start from a picture by dropping it on the form, and see what you made before as pictures.
 - A project that uses anything new since 0.3.1 is saved in project format 5. Older versions say it needs a newer VeeCut instead of dropping parts of it. Other projects are saved exactly as before.
 
 - What VeeCut asks you to check is written in plain words with the time it is about, for example "The caption at 0:14 is hidden". Commands stand beside it on the command line only, and in `review_help` with `--json`.

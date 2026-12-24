@@ -299,6 +299,8 @@ pub(crate) fn segments<T: Copy + PartialEq>(
             // As tall as its words also under one another, where the layout would take all the
             // height that is left.
             ui.set_max_height(ui.text_style_height(&TextStyle::Button) + 6.0);
+            // And no wider, also at the right end of a row.
+            ui.set_max_width(words + 2.0 * pad * all.len() as f32);
             // Left to right also at the right end of a row.
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -789,8 +791,22 @@ pub(crate) fn tiles(ui: &mut Ui, count: usize, card: impl FnMut(&mut Ui, usize))
     cells(ui, count, columns, height, Vec2::splat(GAP), None, card);
 }
 
+/// Scrolls to what Tab went to, if it is in here and out of sight: egui does not. Call it last
+/// inside a scroll area; [`cells`] does it for its own.
+pub(crate) fn follow_focus(ui: &Ui) {
+    let focused = ui.memory(|memory| memory.focused());
+    let Some(at) = focused.and_then(|id| ui.ctx().read_response(id)) else {
+        return;
+    };
+    let here = at.layer_id == ui.layer_id() && ui.min_rect().contains(at.rect.center());
+    if at.gained_focus() && here && !ui.clip_rect().contains_rect(at.rect) {
+        ui.scroll_to_rect(at.rect, None);
+    }
+}
+
 /// Rows of `columns` cells, for cards of a size of their own. `cell` is called only for the ones
-/// in sight.
+/// in sight, and for the row before and after them while the keyboard is in use, so that Tab goes
+/// on to it.
 pub(crate) fn cells(
     ui: &mut Ui,
     count: usize,
@@ -812,14 +828,37 @@ pub(crate) fn cells(
         Rect::from_min_size(all.min + at * step, size)
     };
     let seen = ui.clip_rect();
-    let first = ((seen.top() - all.top()) / step.y).floor().max(0.0) as usize;
-    let end = ((seen.bottom() - all.top()) / step.y).ceil().max(0.0) as usize;
-    for index in first * columns..(end * columns).min(count) {
+    let mut first = ((seen.top() - all.top()) / step.y).floor().max(0.0) as usize;
+    let mut end = ((seen.bottom() - all.top()) / step.y).ceil().max(0.0) as usize;
+    // Nothing is focused while Tab hands the keyboard on.
+    let tab = ui.input(|input| input.key_pressed(egui::Key::Tab));
+    if tab || ui.memory(|memory| memory.focused().is_some()) {
+        first = first.min(rows).saturating_sub(1);
+        end += 1;
+    }
+    // The ids of a cell count the ones before it: scrolling must not change them, or what has the
+    // keyboard loses it.
+    let first = (first * columns).min(count);
+    let end = (end * columns).clamp(first, count);
+    ui.skip_ahead_auto_ids(first);
+    for index in first..end {
         let mut ui = ui.new_child(UiBuilder::new().id_salt(index).max_rect(place(index)));
         cell(&mut ui, index);
     }
+    ui.skip_ahead_auto_ids(count - end);
     if let Some(index) = reveal.filter(|index| *index < count) {
         ui.scroll_to_rect(place(index), Some(Align::Center));
+    }
+    follow_focus(ui);
+}
+
+/// The fill of a card: lighter than a panel, darker than a window over the editor.
+fn at_rest(ui: &Ui) -> Color32 {
+    let mut around = ui.stack().iter();
+    if around.any(|ui| ui.kind() == Some(egui::UiKind::Modal)) {
+        theme::BG_PANEL
+    } else {
+        theme::BG_RAISED
     }
 }
 
@@ -915,11 +954,7 @@ impl<'a> Card<'a> {
         let plus = card.id.with("plus");
         let near = card.contains_pointer() || card.has_focus();
         let near = near || ui.memory(|memory| memory.has_focus(plus));
-        let fill = if near {
-            theme::BG_HOVER
-        } else {
-            theme::BG_RAISED
-        };
+        let fill = if near { theme::BG_HOVER } else { at_rest(ui) };
         ui.painter().rect_filled(rect, CARD_RADIUS, fill);
         if card.dragged() {
             ui.multiply_opacity(0.5);
@@ -987,6 +1022,124 @@ impl<'a> Card<'a> {
         };
         Picked { card, add }
     }
+}
+
+/// The height of an [`Entry`].
+pub(crate) const ENTRY: f32 = 50.0;
+
+/// Something without a picture in a list: an icon, its name and a quieter line about it.
+#[must_use = "show it with `show`"]
+pub(crate) struct Entry<'a> {
+    icon: Option<Icon>,
+    name: &'a str,
+    under: &'a str,
+    chosen: Option<bool>,
+}
+
+impl<'a> Entry<'a> {
+    pub fn new(name: &'a str, under: &'a str) -> Self {
+        Self {
+            icon: None,
+            name,
+            under,
+            chosen: None,
+        }
+    }
+
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// One that can be pressed, and whether it is the chosen one.
+    pub fn chosen(mut self, chosen: bool) -> Self {
+        self.chosen = Some(chosen);
+        self
+    }
+
+    /// Fills the width it is given. `side` is what can be done with it, added from the right.
+    pub fn show<R>(self, ui: &mut Ui, side: impl FnOnce(&mut Ui) -> R) -> (Response, R) {
+        let sense = match self.chosen {
+            Some(_) => Sense::click(),
+            None => Sense::hover(),
+        };
+        let size = vec2(ui.available_width(), ENTRY);
+        let (rect, row) = ui.allocate_exact_size(size, sense);
+        row.widget_info(|| match self.chosen {
+            Some(on) => WidgetInfo::selected(Role::Button, ui.is_enabled(), on, self.name),
+            None => WidgetInfo::labeled(Role::Label, true, self.name),
+        });
+        let near = self.chosen.is_some() && (row.hovered() || row.has_focus());
+        let fill = if near { theme::BG_HOVER } else { at_rest(ui) };
+        ui.painter().rect_filled(rect, CARD_RADIUS, fill);
+        if self.chosen == Some(true) {
+            let edge = Stroke::new(2.0, theme::ACCENT);
+            ui.painter()
+                .rect_stroke(rect, CARD_RADIUS, edge, StrokeKind::Inside);
+        }
+        ring(ui, &row, rect, CARD_RADIUS);
+        let mut room = rect.shrink2(vec2(12.0, 7.0));
+        if let Some(icon) = self.icon {
+            let center = pos2(room.left() + 10.0, rect.center().y);
+            icon.size(icons::TOOLBAR)
+                .paint(ui.painter(), center, theme::TEXT);
+            room.min.x += 32.0;
+        }
+        let mut right = ui.new_child(
+            UiBuilder::new()
+                .max_rect(room)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        right.spacing_mut().item_spacing.x = 4.0;
+        let given = side(&mut right);
+        let used = right.min_rect();
+        if used.width() > 0.0 {
+            room.max.x = (used.left() - 8.0).max(room.left());
+        }
+        let (name, under) = room.split_top_bottom_at_fraction(0.54);
+        let words = RichText::new(self.name).text_style(TextStyle::Button);
+        line(ui, name, words, theme::TEXT, Align::Min);
+        let words = RichText::new(self.under).small();
+        line(ui, under, words, theme::TEXT_MUTED, Align::Min);
+        (row, given)
+    }
+}
+
+/// One of several things to tick: an icon and a word, lit with a check while it is on. Fills the
+/// width it is given.
+pub(crate) fn tick(ui: &mut Ui, icon: Icon, word: &str, on: &mut bool) -> Response {
+    let size = vec2(ui.available_width(), 40.0);
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *on, word));
+    let fill = if response.hovered() {
+        theme::BG_HOVER
+    } else {
+        at_rest(ui)
+    };
+    ui.painter().rect_filled(rect, CARD_RADIUS, fill);
+    let ink = if *on { theme::TEXT } else { theme::TEXT_MUTED };
+    let at = |x| pos2(x, rect.center().y);
+    let sign = if *on { theme::ACCENT } else { ink };
+    icon.filled(*on)
+        .size(icons::TOOLBAR)
+        .paint(ui.painter(), at(rect.left() + 20.0), sign);
+    let mut words = rect.shrink2(vec2(36.0, 0.0));
+    words.max.x = rect.right() - 28.0;
+    let word = RichText::new(word).text_style(TextStyle::Button);
+    line(ui, words, word, ink, Align::Min);
+    if *on {
+        let edge = Stroke::new(1.5, theme::ACCENT);
+        ui.painter()
+            .rect_stroke(rect, CARD_RADIUS, edge, StrokeKind::Inside);
+        let check = Icon::CHECK_CIRCLE.filled(true);
+        check.paint(ui.painter(), at(rect.right() - 17.0), theme::ACCENT);
+    }
+    ring(ui, &response, rect.expand(2.0), CARD_RADIUS + 2);
+    response
 }
 
 /// Paints a picture over `rect`, cut to its shape, with the corners of a card.
@@ -1593,7 +1746,7 @@ pub(crate) fn progress(ui: &mut Ui, part: Option<f32>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{Stage, key};
+    use crate::testing::{Stage, focused, key};
     use egui::{Event, Key, Modifiers};
 
     #[test]
@@ -1705,6 +1858,29 @@ mod tests {
             assert!((6..40).contains(&built.len()), "{built:?}");
         }
         assert!(built.contains(&500), "{built:?}");
+    }
+
+    #[test]
+    fn tab_goes_on_through_a_long_gallery_and_keeps_what_it_reaches_in_sight() {
+        let mut stage = Stage::new([320.0, 300.0]);
+        let mut draw = |ui: &mut Ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                card_grid(ui, 60, 1.0, None, |ui, index| {
+                    let _ = ui.button(format!("Card {index}"));
+                });
+            });
+        };
+        let on = (0..45).map(|card| (card, Modifiers::NONE));
+        let back = (14..44).rev().map(|card| (card, Modifiers::SHIFT));
+        let seen = Rect::from_min_size(pos2(0.0, 0.0), vec2(320.0, 300.0));
+        for (card, modifiers) in on.chain(back) {
+            stage.frame(vec![key(Key::Tab, modifiers)], &mut draw);
+            stage.settle(&mut draw);
+            stage.settle(&mut draw);
+            let name = focused(&stage.ctx, &stage.parts);
+            assert_eq!(name, Some(format!("Card {card}")), "{modifiers:?}");
+            assert!(seen.contains_rect(stage.part(&name.unwrap()).rect));
+        }
     }
 
     #[test]

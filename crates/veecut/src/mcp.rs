@@ -339,7 +339,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "skills_search",
-                description: "Search the skills catalog synced from awesome-claude-video-skills (refreshes itself when stale). Installing one is the user's step: Manage skills in Studio, or `veecut skills install REPO` in their terminal.",
+                description: "Search the skills catalog synced from awesome-claude-video-skills (refreshes itself when stale). Installing one is the user's step: Settings > Skills in Studio, or `veecut skills install REPO` in their terminal.",
                 schema: input_schema::<SkillsSearchArgs>(),
             },
             Tool {

@@ -6,7 +6,7 @@ A skill is a folder containing `SKILL.md` with frontmatter `name` and `descripti
 
 ## Turn any skill into a native look
 
-1. Ask the user to import it through Studio's Manage skills window or `veecut skills add SOURCE`. Sources include a folder, ZIP, tar.gz, GitHub repo, Google Drive file or public folder link (the folder must hold exactly one ZIP or tar.gz) and HTTPS archive. The first-party add-ons are `veecut:archive-cutout` and `veecut:eyeshine`. Installing outside content is a human action; MCP has no add tool.
+1. Ask the user to import it through Studio's Skills window or `veecut skills add SOURCE`. Sources include a folder, ZIP, tar.gz, GitHub repo, Google Drive file or public folder link (the folder must hold exactly one ZIP or tar.gz) and HTTPS archive. The first-party add-ons are `veecut:archive-cutout` and `veecut:eyeshine`. Installing outside content is a human action; MCP has no add tool.
 2. Read the installed `SKILL.md` and relevant reference files. Identify its colours, typography, timing, motion, sound and layout. Check the licence notes before reusing files. Importing a skill grants no rights to its art, code, fonts, music or sound files. When no licence is present, keep it for personal inspection and do not redistribute it.
 3. Map the style to the fields below. Write fresh instructions and look values. Use bundled fonts and synthesized kit sounds where possible. If a skill needs an effect VeeCut does not have, explain that limit; do not invent a field or run the skill's scripts. Import an authorised finished clip through the normal asset flow when needed.
 4. Put `veecut.toml` beside `SKILL.md`. Relative font and audio files must stay inside that folder. Use upstream fonts with their licence files, never fonts taken from an unlicensed pack. VeeCut does not execute shell commands or download media from TOML.
@@ -19,7 +19,7 @@ List local skills with `veecut skills list --installed`. For example, `veecut sk
 
 ## Save this project's look
 
-A reusable mix has `parts_only: true` and lists its `sections`. For a pack marked `needs_check`, run `skills_check` before using it. In Studio, **Saved mixes** filters to mixes and **Parts** compares one part across packs. Studio refreshes after an agent run. Use **Manage skills > Refresh installed** for changes made elsewhere.
+A reusable mix has `parts_only: true` and lists its `sections`. For a pack marked `needs_check`, run `skills_check` before using it. In Studio, **Looks > Mine** shows only mixes and **Parts** compares one part across packs. Studio refreshes after an agent run. For changes made elsewhere, open **Skills** and press **Look again**.
 
 To reuse specific parts without changing the next edit’s other styles, run `veecut skills new my-mix --from-project --only captions,music -p PROJECT` or call `skills_new` with `{"name":"my-mix","project":"PROJECT","from_project":true,"only":["captions","music"]}`. Pick only parts the edit has. `canvas` saves the background, not the frame size. `overlays` includes the words of fixed style overlays, so check them first. Music and sound effects use the original kit rules from the verified source packs, not hand-placed files or later volume edits. If a pack changed or went missing, restore it or leave that sound part out. No footage, sound files, transcript or font files are bundled. `skills_apply` on a saved mix changes just those parts in one undo step. Older editors that lack `parts_only` refuse the mix.
 

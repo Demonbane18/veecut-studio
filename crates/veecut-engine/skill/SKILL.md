@@ -135,7 +135,7 @@ To reuse selected parts, use `veecut skills new NAME --from-project --only capti
 
 - `veecut skills recommend --kind K` lists the best matches for a kind: SAFE ones, tested first, then by stars.
 - `veecut skills search Q` and `veecut skills show REPO` tell you more about one.
-- Installing, adding, updating and removing skills is the user's step, because a skill's text steers every later run. Point them to Manage skills in Studio, or give them the command for their own terminal: `veecut skills install REPO` (pinned to a commit; anything not graded SAFE needs `--force`), `veecut skills update` or `veecut skills remove REPO`. These refuse inside an agent run.
+- Installing, adding, updating and removing skills is the user's step, because a skill's text steers every later run. Point them to Settings > Skills in Studio, or give them the command for their own terminal: `veecut skills install REPO` (pinned to a commit; anything not graded SAFE needs `--force`), `veecut skills update` or `veecut skills remove REPO`. These refuse inside an agent run.
 - Catalog skills often need Node, Chrome, Remotion or HyperFrames, and some call paid APIs. Never run their scripts or install those tools (see the rule at the top). Read the skill's `SKILL.md` for its look, and ask before anything that costs money.
 
 ## MCP tools

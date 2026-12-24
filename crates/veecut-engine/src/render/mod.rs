@@ -36,6 +36,7 @@ use compose::{Grade, Scratch};
 use decode::DecoderPool;
 pub use decode::canvas_rect;
 pub(crate) use decode::{source_crop, source_window};
+pub(crate) use gallery::person;
 pub use gallery::{Gallery, Sample};
 
 pub(crate) use audio::ducked_by;

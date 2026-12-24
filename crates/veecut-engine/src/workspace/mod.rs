@@ -1216,7 +1216,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 }
 
 /// Lowercase ASCII words joined by dashes, at most 40 characters; `video` when nothing is left.
-pub(crate) fn slugify(name: &str) -> String {
+pub fn slugify(name: &str) -> String {
     let mut slug = String::new();
     for c in name.chars() {
         if c.is_ascii_alphanumeric() {

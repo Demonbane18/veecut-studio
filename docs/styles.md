@@ -6,27 +6,31 @@ A skill is a folder with a `SKILL.md` that tells agents how to edit. A skill tha
 
 ## Try and apply a style
 
-Open **Styles** in Studio. **For this video** shows styles suited to your edit and reusable mixes. Choose **Saved mixes** to see just mixes.
+Open **Looks > Styles** in Studio. **For this video** shows styles suited to your edit and the looks you saved. **Looks > Mine** shows only your own.
 
 - **Try** previews a style. **Apply**, or dragging its thumbnail onto the picture, commits it.
 - **Info** lists the parts a card changes and lets you copy its name for an agent.
 - Press Cmd+F (Ctrl+F on Windows) to search by name or part. Use Up and Down to pick a result, Enter to preview it and Esc to clear the search. Previewing leaves the edit alone.
 
-Studio refreshes local styles after an agent run, even if it stopped or failed. For edits made in another app, choose **Manage skills > Refresh installed**. If a style changes during a preview or while you fill in its inputs, review the updated style before applying it. Refreshing never applies a style.
+Studio reads your styles again after an agent run, even if it stopped or failed, and each time you open **Skills**. For a change made in another app while that window is open, press **Look again**. If a style changes during a preview or while you fill in its inputs, review the updated style before applying it. Reading them again never applies a style.
 
 ## Use one part of a style
 
-Open **Use only** on a card. Each row is one part the style offers, such as Captions, Music or Transitions. Click the name to apply it immediately. To preview it first, click **Try** on its row or drag the name onto the picture. Play the video to hear music or sound effects. Choose **Apply** to keep the change in one undo step or **Cancel** to keep the original. Music, sound effects and overlays replace only that part's generated items. Other parts and the base style stay as they were.
+Open **Use only** on a card. Each row is one part the style offers, such as Captions, Music or Transitions. Click the name to apply it immediately. To preview it first, click **Try** on its row or drag the name onto the picture. Play the video to hear music or sounds. Choose **Apply** to keep the change in one undo step or **Cancel** to keep the original. Music, sounds and layers replace only that part's generated items. Other parts and the base style stay as they were.
 
-To compare the same part across styles, choose **Styles > Parts** and pick a part. For example, **Captions only** shows every installed style or mix with caption settings. Use **Try**, Enter in search, or drag a thumbnail onto the picture to preview just the captions. **Apply** changes only that part. For Music or Sound effects, choose **Try** then **Play** to listen. Click the **×** beside the part name to return to your previous category.
+To compare the same part across styles, choose **Styles > Parts** and pick a part. For example, **Captions only** shows every style and saved look with caption settings. Use **Try**, Enter in search, or drag a thumbnail onto the picture to preview just the captions. **Apply** changes only that part. For Music or Sounds, choose **Try** then **Play** to listen. Click the **×** beside the part name to return to your previous category.
+
+Studio's names for the parts and their ids in files and on the command line: Background `canvas`, Color `look`, Captions `captions`, Text `text`, Clips `clips`, Transitions `transitions`, Layers `overlays`, Music `music`, Sounds `sfx`.
 
 The **Parts** menu shows the last pack used for each part. **Check again** compares the installed files to the saved versions. If a pack changed or went missing, the check leaves the edit alone, and you can still adjust the timeline by hand. `veecut status --json` and MCP `status` report the same information under `style_parts`.
 
-## Save your own mix
+## Save your own look
 
-**Styles > Save mix** saves just the parts you choose in this workspace. Try the new card on another edit or drag it onto the picture. Applying it leaves the other parts and base style alone.
+Press **Save this look**: the card with the plus in **Skills**, or in the menu of **Looks > Styles**. Give it a name, with spaces if you like. The parts this edit changed are ticked; tick what to keep and press **Save**. **More** has a line for when agents should use it. The look is saved in this workspace, in a folder made from its name: `evening-news` for "Evening news".
 
-Music and effects use verified built-in kit rules, not personal files or manual volume changes. Overlays include their fixed words and start unchecked. No recordings, transcripts or font files are bundled. Older editors without `parts_only` cannot apply these mixes.
+Find it in **Looks > Mine**. Try the card on another edit or drag it onto the picture. Applying it leaves the other parts and base style alone.
+
+Music and sounds use verified built-in kit rules, not personal files or manual volume changes. Layers keep their fixed words and are never ticked for you. A part that cannot be saved is dimmed, and its hint says why. No recordings, transcripts or font files are bundled. Older editors without `parts_only` cannot apply these looks.
 
 ## Share a project with an older editor
 
@@ -66,6 +70,13 @@ Replace the example asset IDs with image IDs from `veecut status --json`. Remove
 
 You can add a video skill from a folder, a `.zip` or `.tar.gz`, GitHub, a Google Drive file or public folder link, or an https link.
 
+In Studio, open **Settings > Skills**. Paste a link and press Enter, choose a file with the folder icon, or drop a folder or archive on the window. The new skill is chosen when it is there.
+
+- **Yours** shows looks as pictures of your own edit, and the skills only agents use under them. Choose one to see what it is for, and press **Apply** to use a look. Its menu opens the folder, checks it, brings the newest version and removes it. **Details** has the licence, where it is from and its scripts. A warning sign means it has no licence, cannot be read or needs a newer VeeCut.
+- **Find more** starts with what is good for this video, then the whole [catalog](#skills-catalog). A skill that is not marked safe, or that no list knows, is added only after you press **Add anyway**.
+
+On the command line:
+
 ```sh
 veecut skills add ~/Downloads/a-skill.zip        # or a folder, .tar.gz, GitHub owner/repo, Google Drive file or folder, or https link
 veecut skills list --installed                   # mixes and their parts, full styles, agent skills and licence notes
@@ -104,7 +115,7 @@ VeeCut's built-in looks contain none of these packs' code, art, sounds or fonts.
 
 ## Skills catalog
 
-VeeCut keeps a list of community video skills by kind of video, from [awesome-claude-video-skills](https://github.com/zhuyansen/awesome-claude-video-skills). The list refreshes itself every 24 hours. `veecut skills sync` refreshes it by hand.
+VeeCut keeps a list of community video skills by kind of video, from [awesome-claude-video-skills](https://github.com/zhuyansen/awesome-claude-video-skills). The list refreshes itself every 24 hours. **Update the list** in **Skills > Find more** or `veecut skills sync` refreshes it by hand.
 
 `veecut skills recommend --kind K` shows the best catalog skills for a kind of video: SAFE ones, tested first, then by stars. `veecut skills search Q`, `show REPO`, `install REPO`, `update [REPO]` and `remove REPO` do the rest.
 

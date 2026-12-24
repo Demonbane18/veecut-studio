@@ -90,6 +90,7 @@ use document::{Document, mtime};
 use export::Export;
 use side_panel::PanelSize;
 use toasts::{Notices, StatusKind};
+pub(crate) use welcome::ago;
 use welcome::{Job, ProjectCard, Readiness, Start, Thumbnail, project_cards};
 
 // Unpinned auto-edit records stay off the timeline and survive ripple cuts: review notes for a
@@ -1049,11 +1050,9 @@ impl eframe::App for Studio {
         }
         self.toasts(&ctx);
         self.apply(inspector::finish_frame(&ctx));
-        if let Some((name, path)) = self.services.manage_skills_window(
-            &ctx,
-            &self.workspace,
-            self.document.as_ref().map(|doc| &doc.project),
-        ) {
+        let shot = self.document.as_ref();
+        let shot = shot.map(|doc| doc.style_shot(self.epoch, self.playhead));
+        if let Some((name, path)) = self.services.skills_window(&ctx, &self.workspace, shot) {
             self.configure_style(name, path);
         }
         if self.services.connections_window(&ctx, &self.workspace) {
@@ -1354,6 +1353,31 @@ mod tests {
             output.drop_without_applying_deltas();
             thread::sleep(Duration::from_millis(14));
             shapes
+        }
+
+        /// Holds files over the window for a moment, then drops them.
+        pub(super) fn hold(&mut self, paths: Vec<PathBuf>) {
+            for dropped in [false, true] {
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
+                    time: Some(self.began.elapsed().as_secs_f64()),
+                    ..Default::default()
+                };
+                for path in &paths {
+                    if dropped {
+                        raw.dropped_files.push(capture::dropped(path.clone()));
+                    } else {
+                        raw.hovered_files.push(egui::HoveredFile {
+                            path: Some(path.clone()),
+                            ..Default::default()
+                        });
+                    }
+                }
+                let output = self.ctx.run_ui(raw, |ui| {
+                    eframe::App::ui(&mut self.studio, ui, &mut self.native)
+                });
+                output.drop_without_applying_deltas();
+            }
         }
 
         /// Runs until the picture on screen is the edit at the playhead.

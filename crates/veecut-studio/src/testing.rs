@@ -29,6 +29,18 @@ pub(crate) fn click_at(pos: Pos2) -> Vec<Event> {
     vec![Event::PointerMoved(pos), button(true), button(false)]
 }
 
+/// What has the keyboard, by its name.
+pub(crate) fn focused(ctx: &egui::Context, parts: &[Part]) -> Option<String> {
+    let id = ctx.memory(|memory| memory.focused())?;
+    let at = ctx.read_response(id)?.rect;
+    let mut parts = parts.iter();
+    let part = parts.find(|part| {
+        let near = part.rect.center().distance(at.center()) < 1.0;
+        part.focusable && near && (part.rect.size() - at.size()).length() < 2.0
+    })?;
+    Some(part.name.clone())
+}
+
 pub(crate) fn key(key: Key, modifiers: Modifiers) -> Event {
     Event::Key {
         key,

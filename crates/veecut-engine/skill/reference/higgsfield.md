@@ -34,6 +34,6 @@ For command-line use, `veecut generate picture --prompt "..." --cost` checks a p
 
 ## Limits and labels
 
-The default limits are 40 credits per job and 200 credits over a rolling 24 hours, across workspaces. The human can change them in Studio's Generate settings or `[higgsfield]` in `~/.veecut/config.toml` (`max_credits_per_job`, `max_credits_per_day`), and lets agents spend within them with "Agents may spend credits" in Studio's Connections window or `agents_may_spend = true` there. Never edit that file yourself, split a job or switch workspaces to evade a limit.
+The default limits are 40 credits per job and 200 credits over a rolling 24 hours, across workspaces. The human can change them behind the gear of Media > Generate in Studio, or in `[higgsfield]` in `~/.veecut/config.toml` (`max_credits_per_job`, `max_credits_per_day`), and lets agents spend within them with "Agents may spend credits" in Studio's Connections window or `agents_may_spend = true` there. Never edit that file yourself, split a job or switch workspaces to evade a limit.
 
 Keep the generated file's `.source.json` sidecar. Import through VeeCut so Sources and credits retain the Higgsfield model, prompt, job and licence. Call the result AI-generated; never present it as documentary evidence or a real recording. Tell the human to use the platform's AI disclosure for realistic generated content when publishing. No automatic publishing.

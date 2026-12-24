@@ -694,9 +694,12 @@ impl Studio {
             }
             "mix" => {
                 self.browse.tab = Tab::Looks;
-                let doc = self.document.as_ref().context("Save mix needs a project")?;
+                let doc = self
+                    .document
+                    .as_ref()
+                    .context("Save this look needs a project")?;
                 let shot = doc.style_shot(self.epoch, self.playhead);
-                self.services.open_mix(&self.workspace, &shot);
+                self.services.open_save_look(&self.workspace, &shot);
             }
             "review" => {
                 self.open_export();
@@ -724,6 +727,11 @@ impl Studio {
 /// A file the drop capture drops, handed over as egui-winit hands over a real one.
 #[derive(Debug)]
 struct Dropped(PathBuf);
+
+#[cfg(test)]
+pub(super) fn dropped(path: PathBuf) -> egui::DroppedFileHandle {
+    Arc::new(Dropped(path))
+}
 
 impl egui::DroppedFile for Dropped {
     fn path(&self) -> &Path {

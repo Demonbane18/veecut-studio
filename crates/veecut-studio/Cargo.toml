@@ -46,3 +46,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Wind
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
+[dev-dependencies]
+# Packs a skill to add. The engine already brings it in to unpack one.
+zip = { version = "2", default-features = false, features = ["deflate"] }

@@ -425,7 +425,7 @@ fn ink(color: u32) -> Ink {
 }
 
 /// Someone in a yellow shirt in front of soft lights: skin, hair and strong colors.
-fn person(size: (u32, u32)) -> Pixmap {
+pub(crate) fn person(size: (u32, u32)) -> Pixmap {
     let mut s = Sketch::new(size);
     let (w, h) = (size.0 as f32, size.1 as f32);
     s.sky(0.0, h, &[(0.0, 0x2F8F9DFF), (1.0, 0x12395BFF)]);

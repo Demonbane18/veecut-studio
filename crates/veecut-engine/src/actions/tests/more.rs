@@ -428,11 +428,13 @@ fn say(desk: &Desk, at: f64, inputs: &str, text: &str) -> Result<Done> {
     edit.p.validate()?;
     Ok(Done {
         project: edit.p,
+        parts: vec![title.clone()],
         title,
         detail: detail.unwrap_or_default(),
         changed: edit.changed,
         look_at: edit.look_at,
         warnings: edit.warnings,
+        skipped: Vec::new(),
         transcripts: edit.transcripts,
     })
 }

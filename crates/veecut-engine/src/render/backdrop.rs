@@ -14,9 +14,6 @@ use super::decode::{DecoderPool, FrameReq};
 use super::fx::{self, par_rows};
 use super::layer;
 
-/// The blurred backdrop is worked on a copy this much smaller than the canvas.
-const SHRINK: u32 = 8;
-
 /// The part of a frame something opaque will cover, so nothing needs drawing there.
 pub(super) type Hole = (Range<usize>, Range<usize>);
 
@@ -49,7 +46,10 @@ impl Backdrops {
         work: &mut fx::Work,
     ) -> Result<()> {
         let (w, h) = (target.width(), target.height());
-        let (sw, sh) = ((w / SHRINK).max(2), (h / SHRINK).max(2));
+        let amount = amount.clamp(0.0, 1.0);
+        // Blurred on a smaller copy: half size is already barely soft, an eighth of it fast.
+        let shrink = (2.0 + 6.0 * (2.0 * amount).min(1.0)).round() as u32;
+        let (sw, sh) = ((w / shrink).max(2), (h / shrink).max(2));
         let (lw, lh) = (source.size.0 as f64, source.size.1 as f64);
         // The middle of the picture in the canvas's shape, and a little closer than that.
         let (cw, ch) = (
@@ -81,7 +81,7 @@ impl Backdrops {
         if source.alpha {
             over(&mut self.small, background);
         }
-        let radius = (0.006 + 0.05 * amount.clamp(0.0, 1.0)) * sh as f32;
+        let radius = (0.02 * amount + 0.12 * amount * amount) * sh as f32;
         work.blur(&mut self.small, sw, sh, radius, false);
         enlarge(&self.small, sw as usize, sh as usize, target, hole);
         Ok(())

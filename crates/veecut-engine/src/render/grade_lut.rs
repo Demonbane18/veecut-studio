@@ -379,22 +379,22 @@ fn spec(look: &FilterLook) -> Spec {
             white: 0.92,
             sat: 0.62,
             contrast: 0.08,
-            highlights: [0.06, 0.045, -0.085],
+            highlights: [0.065, 0.028, -0.085],
             shadows: [0.035, 0.0, -0.015],
             ..PLAIN
         },
         FilterLook::Nineties => Spec {
             contrast: 0.28,
             black: 0.035,
-            tint: 0.28,
+            tint: 0.18,
             sat: 1.22,
             shadows: [0.02, -0.015, 0.055],
             highlights: [0.025, 0.0, -0.02],
             ..PLAIN
         },
         FilterLook::Noir => Spec {
-            gamma: 1.1,
-            contrast: 0.7,
+            gamma: 1.12,
+            contrast: 0.65,
             mono: true,
             ..PLAIN
         },
@@ -467,8 +467,12 @@ impl Spec {
             }
             c = rgb_of(h + turn, sat.clamp(0.0, 1.0), v);
         }
-        let y = luma(c);
-        let sat = if self.mono { 0.0 } else { self.sat };
+        // Black and white as through an orange glass, which keeps faces and red clothes light.
+        let (y, sat) = if self.mono {
+            (0.36 * c[0] + 0.54 * c[1] + 0.1 * c[2], 0.0)
+        } else {
+            (luma(c), self.sat)
+        };
         c = c.map(|v| (y + (v - y) * sat).clamp(0.0, 1.0));
         c = c.map(|v| v + self.contrast * (smoothstep(v) - v));
         let y = luma(c);

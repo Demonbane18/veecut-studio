@@ -742,6 +742,22 @@ fn video_framing(req: &FrameReq, info: Picture) -> (FocusMap, String) {
     (map, framing_filter(req, crop, info))
 }
 
+/// Left, top, width and height of the source pixels that fill a `size` picture of `clip` before any
+/// zoom: inside its crop, around its focus.
+pub(crate) fn source_window(clip: &Clip, src: (u32, u32), size: (u32, u32)) -> [u32; 4] {
+    let (_, window) = video_map(
+        clip.fit,
+        src.0,
+        src.1,
+        size.0,
+        size.1,
+        clip.focus.unwrap_or(Point::CENTER),
+        clip.crop.map(|r| source_crop(r, src.0, src.1)),
+    );
+    let (x, y, w, h) = window.unwrap_or((0, 0, src.0, src.1));
+    [x, y, w, h]
+}
+
 /// Where `r`, a rectangle of the source picture (fractions of the source), lands on the canvas
 /// (fractions of the canvas) when `clip` is `local` seconds into its item: the same crop, focus
 /// and zoom window `DecoderPool::fill` draws with, turned and mirrored like it. The result may reach

@@ -11,7 +11,7 @@ use super::{EPS, Job, Made, Shot, seconds};
 use crate::project::{
     AssetKind, AssetRole, Clip, Fit, Item, KenBurns, Mask, Motion, Point, Project, Rect, TrackKind,
 };
-use crate::render::{canvas_rect, math};
+use crate::render::{canvas_rect, math, source_crop, source_window};
 
 /// Holds the frame of clip `item` at timeline second `at` for `length` seconds. The video goes on
 /// from there: on the main track everything after it moves along, footage and voices over the
@@ -192,7 +192,7 @@ fn hold(
     let source_size = (shot.asset.width, shot.asset.height);
     let room = shot.room(p);
     let (crop, size) = drawn(&shot.clip, source_size, room);
-    let (asset, part) = picture(job, p, shot, source, crop, size)?;
+    let (asset, part, kept) = picture(job, p, shot, source, crop, size)?;
     // Points of the part on screen, in fractions of the still.
     let of_part = |x: f32, y: f32| Point::new(part.x + part.w * x, part.y + part.h * y);
     let cut_out = Rect {
@@ -231,6 +231,7 @@ fn hold(
     clip.speed = 1.0;
     clip.muted = true;
     clip.focus = Some(of_part(0.5, 0.5));
+    clip.crop = kept;
     clip.fade_in = 0.0;
     clip.fade_out = 0.0;
     clip.zooms.clear();
@@ -249,27 +250,24 @@ fn hold(
 
 /// Left, top, width and height of the source pixels the renderer draws for a clip, before any zoom,
 /// and the size it draws them at in a `room` of so many pixels.
-fn drawn(clip: &Clip, (w, h): (u32, u32), room: (u32, u32)) -> ([u32; 4], (u32, u32)) {
-    let (sw, sh) = (f64::from(w), f64::from(h));
+fn drawn(clip: &Clip, source: (u32, u32), room: (u32, u32)) -> ([u32; 4], (u32, u32)) {
     let size = math::decode_size(clip, room.0, room.1);
-    let (dw, dh) = (f64::from(size.0), f64::from(size.1));
-    if clip.fit == Fit::Contain {
-        let scale = (dw / sw).min(dh / sh);
-        let fitted = |side: f64| ((side * scale).round() as u32).max(2);
-        return ([0, 0, w, h], (fitted(sw), fitted(sh)));
+    let window = source_window(clip, source, size);
+    if clip.fit == Fit::Cover {
+        return (window, size);
     }
-    let focus = clip.focus.unwrap_or(Point::CENTER);
-    let crop = math::cover_crop(sw, sh, dw, dh, f64::from(focus.x), f64::from(focus.y));
-    let (x, y, cw, ch) = math::crop_px(crop, w, h);
-    ([x, y, cw, ch], size)
+    let [_, _, w, h] = window.map(f64::from);
+    let scale = (f64::from(size.0) / w).min(f64::from(size.1) / h);
+    let fitted = |side: f64| ((side * scale).round() as u32).max(2);
+    (window, (fitted(w), fitted(h)))
 }
 
 /// The largest still, in pixels: an 8K picture.
 const MOST: f64 = 7680.0 * 4320.0;
 
-/// The frame at `source` seconds as a picture, and where the pixels `crop` of it are in that
-/// picture, drawn `size` large by ffmpeg as in a render. The rest of the frame is around them, for
-/// whoever reframes the still later.
+/// The frame at `source` seconds as a picture, where the pixels `crop` of it are in that picture,
+/// drawn `size` large by ffmpeg as in a render, and the clip's own crop in it. The rest of the
+/// frame is around them, for whoever reframes the still later.
 fn picture(
     job: &mut Job,
     p: &mut Project,
@@ -277,7 +275,7 @@ fn picture(
     source: f64,
     crop: [u32; 4],
     size: (u32, u32),
-) -> Result<(String, Rect)> {
+) -> Result<(String, Rect, Option<Rect>)> {
     let [left, top, w, h] = crop.map(f64::from);
     let (by_x, by_y) = (f64::from(size.0) / w, f64::from(size.1) / h);
     let (sw, sh) = (shot.asset.width, shot.asset.height);
@@ -294,12 +292,32 @@ fn picture(
         place(left * by_x, whole.0, size.0),
         place(top * by_y, whole.1, size.1),
     );
-    let part = Rect {
-        x: at.0 as f32 / whole.0 as f32,
-        y: at.1 as f32 / whole.1 as f32,
-        w: size.0 as f32 / whole.0 as f32,
-        h: size.1 as f32 / whole.1 as f32,
+    let within = |x: u32, y: u32, w: u32, h: u32| Rect {
+        x: x as f32 / whole.0 as f32,
+        y: y as f32 / whole.1 as f32,
+        w: w as f32 / whole.0 as f32,
+        h: h as f32 / whole.1 as f32,
     };
+    let part = within(at.0, at.1, size.0, size.1);
+    // Its edges lie on the drawn pixels where the two share a side, so those keep their size.
+    let kept = shot
+        .clip
+        .crop
+        .filter(|_| whole != size)
+        .map(|r| source_crop(r, sw, sh))
+        .map(|(x, y, cw, ch)| {
+            let side = |from: u32, len: u32, used: (u32, u32), by: f64, drawn: (u32, u32)| {
+                if len == used.1 {
+                    return drawn;
+                }
+                let start = ((f64::from(from) * by).round() as u32).min(drawn.0);
+                let end = (f64::from(from + len) * by).round() as u32;
+                (start, end.max(drawn.0 + drawn.1) - start)
+            };
+            let (x, cw) = side(x, cw, (crop[0], crop[2]), by_x, (at.0, size.0));
+            let (y, ch) = side(y, ch, (crop[1], crop[3]), by_y, (at.1, size.1));
+            within(x, y, cw.min(whole.0 - x), ch.min(whole.1 - y))
+        });
     let pace = (shot.clip.speed, p.canvas.fps);
     let tool = Tool::Freeze { crop, size, pace };
     let role = shot.asset.role;
@@ -317,7 +335,7 @@ fn picture(
         save(still, out)?;
         Ok(tool)
     })?;
-    Ok((asset, part))
+    Ok((asset, part, kept))
 }
 
 /// The cut-out's mask at the same moment, as a picture.

@@ -1,0 +1,43 @@
+//! What the command line and the MCP tools add to a sentence that has a way out: the command.
+
+use anyhow::Error;
+use veecut_engine::fix::{Fix, Stuck};
+use veecut_engine::recipes::quoted;
+
+/// An error as it is printed, with the command that helps.
+pub fn printed(error: &Error) -> String {
+    match error.downcast_ref::<Stuck>() {
+        Some(stuck) => format!("{error:#}\n{}", how(&stuck.fix)),
+        None => format!("{error:#}"),
+    }
+}
+
+pub fn how(fix: &Fix) -> String {
+    match fix {
+        Fix::Pictures => {
+            "Give them with --broll FILES, or add --find to search free footage.".into()
+        }
+        Fix::Music => "Give it with --music FILE, or put a song in my-sounds/music.".into(),
+        Fix::Lyrics => "Give them as an LRC file with --copy FILE.".into(),
+        Fix::SwapFound => "`veecut sources` lists each source and licence. `veecut find` and `veecut fetch` get another one.".into(),
+        Fix::SearchFailed { why } => why.join("\n"),
+        Fix::BigWord { at, seconds, word } => {
+            format!("Run `veecut cutout --at {at:.2} --dur {seconds:.2} --mega {}`.", quoted(word))
+        }
+        Fix::FetchPicture { job, project, at } => format!(
+            "Run `veecut generate wait {job} -p {} --add --at {at:.2}`. It costs nothing.",
+            quoted(project)
+        ),
+        Fix::ShowWhole => "`veecut do fill_sides` shows whole pictures.".into(),
+        Fix::OneByOne { files } => {
+            let each = |file| format!("veecut edit {} --kind clips", quoted(file));
+            let each: Vec<String> = files.iter().map(|file| each(file)).collect();
+            format!("Run it for each:\n{}", each.join("\n"))
+        }
+        Fix::Podcast => "Use --kind podcast for that.".into(),
+        Fix::PickVoice => "`veecut voices` lists them.".into(),
+        Fix::RecordMyVoice => "Add one with `veecut voices --my-voice FILE --consent`.".into(),
+        Fix::Key { name } => format!("Put {name}=... in the .env file of your workspace."),
+        Fix::Relink => "`veecut relink` finds a file that moved.".into(),
+    }
+}

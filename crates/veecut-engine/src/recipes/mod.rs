@@ -24,8 +24,9 @@ use anyhow::{Context, Result, bail};
 
 use crate::analyze::{self, CutSettings};
 use crate::config::Config;
+use crate::fix::{Fix, Stuck};
 use crate::generate::{self, PictureLine, PictureQuote};
-use crate::graphics::{self, FaceFit, Graphics, Slot};
+use crate::graphics::{self, FaceFit, Graphics};
 use crate::ops::{self, Op};
 use crate::project::{
     Anim, Asset, AssetKind, AssetRole, Canvas, CaptionMode, FaceSample, ItemBody, KenBurns, Point,
@@ -162,13 +163,30 @@ pub struct EditReport {
     pub summary: Vec<String>,
     /// Decisions left to a person or an agent, such as possible retakes the recipe kept.
     pub review: Vec<String>,
+    /// The way out of some of the lines in `review`, by the line.
+    #[serde(skip)]
+    pub fixes: Vec<(String, Fix)>,
     /// Folders `Job::start` created, finished or not; failed runs delete the unfinished ones.
     #[serde(skip)]
     started: Vec<PathBuf>,
 }
 
+impl EditReport {
+    /// Leaves a line to a person, with what they can do about it.
+    pub(crate) fn check(&mut self, says: impl Into<String>, fix: Fix) {
+        let says = says.into();
+        self.fixes.push((says.clone(), fix));
+        self.review.push(says);
+    }
+}
+
+/// The time of a line to check, never after what it is about: "0:14".
+pub(crate) fn clock(t: f64) -> String {
+    crate::actions::clock(t.floor())
+}
+
 /// What [`edit_until`] returns when it is cancelled.
-pub const CANCELLED: &str = "auto-edit cancelled";
+pub const CANCELLED: &str = "The first cut was stopped";
 
 /// Runs the recipe for `req.kind`. It cannot be cancelled; use [`edit_until`] for Cancel.
 pub fn edit(
@@ -298,9 +316,10 @@ fn narrate(
         && !req.find
         && req.picture_style.is_none()
     {
-        bail!(
-            "a documentary from a script needs pictures: pass them with --broll, or add --find to search free footage"
-        );
+        bail!(Stuck::new(
+            "A documentary from a script needs pictures. Add your own, or let VeeCut look for free ones.",
+            Fix::Pictures
+        ));
     }
     // A picture that cannot be used is found out before the voice takes its time.
     for picture in &req.broll {
@@ -414,6 +433,7 @@ impl Job<'_> {
             "{count} AI-generated pictures made with Higgsfield"
         ));
         self.report.review.extend(pictures.review);
+        self.report.fixes.extend(pictures.fixes);
         Ok(pictures
             .files
             .into_iter()
@@ -1357,15 +1377,14 @@ pub(crate) fn track_face(
     let track = match found {
         Ok(track) if !track.is_empty() => track,
         Ok(_) => {
-            job.report.review.push(
-                "No face was found in the footage, so captions were not checked against the face."
-                    .into(),
-            );
+            job.report
+                .review
+                .push("VeeCut found no face. Check that the captions do not cover one.".into());
             return None;
         }
         Err(e) => {
             job.report.review.push(format!(
-                "Face detection failed ({e:#}), so captions were not checked against the face."
+                "VeeCut could not look for your face ({e:#}). Check that the captions do not cover it."
             ));
             return None;
         }
@@ -1388,7 +1407,7 @@ pub(crate) fn track_face(
             }
         }
         Err(e) => job.report.review.push(format!(
-            "Could not keep the face boxes ({e:#}), so captions were not checked against the face."
+            "VeeCut could not note where your face is ({e:#}). Check that the captions do not cover it."
         )),
     }
     focus
@@ -1409,8 +1428,8 @@ fn finalize_caption_placement(job: &mut Job, dir: &Path, project: &mut Project) 
     if !reframes.is_empty() {
         ops::apply_all(project, &reframes)?;
         job.report.summary.push(format!(
-            "Reframed {} shots to clear the fixed caption slot",
-            reframes.len()
+            "Moved the picture in {}, to make room for the captions",
+            count(reframes.len(), "shot")
         ));
     }
     let report = graphics::caption_report(&mut graphics, project, 8);
@@ -1430,33 +1449,28 @@ fn finalize_caption_placement(job: &mut Job, dir: &Path, project: &mut Project) 
         let review: Vec<_> = graphics.caption_placements(project).into_iter()
             .filter(|page| page.face == FaceFit::Hidden)
             .map(|page| {
-                let crop = match page.slot {
-                    Slot::Lower => "lower the crop window",
-                    Slot::Upper => "raise the crop window",
-                    Slot::Requested => "pan the crop vertically",
-                };
                 Op::AddMarker {
                     at: -1.0,
                     note: format!(
-                        "Auto-edit review: Caption hidden at {:.2}-{:.2} s. Zoom out, {crop}, or move overlapping text to clear the fixed slot.",
-                        page.start, page.end,
+                        "{REVIEW_PREFIX}The caption at {} is hidden: it has no free place. Zoom out there, or move the text it meets.",
+                        clock(page.start),
                     ),
                 }
             })
             .collect();
         ops::apply_all(project, &review)?;
         job.report.summary.push(format!(
-            "{} caption pages still need reframing or text changes; see Needs review",
-            report.hidden
+            "Hid {} without a free place",
+            count(report.hidden, "caption")
         ));
     }
     if report.gaps > 0 {
         let at = first(FaceFit::Unchecked)
-            .map(|t| format!(", first at timeline {t:.1} s"))
+            .map(|t| format!(", first at {}", clock(t)))
             .unwrap_or_default();
         job.report.review.push(format!(
-            "The face was not found at some moment of {} caption pages ({} not checked at all{at}); the check covers only where it was found.",
-            report.gaps, report.unchecked
+            "VeeCut lost sight of the face during {}{at}. Check that they do not cover it.",
+            count(report.gaps, "caption")
         ));
     }
     Ok(())
@@ -1514,12 +1528,16 @@ pub(crate) fn place_broll(
         cut_away(project, id, "broll", a, (b - a).clamp(1.5, 3.0))?;
     }
     if placed < ids.len() {
-        job.report.review.push(format!("{} B-roll file(s) were not placed: there are more files than sentences after the hook.", ids.len() - placed));
+        job.report.review.push(format!(
+            "{} not used: you gave more than there are sentences.",
+            count(ids.len() - placed, "extra clip or picture")
+        ));
     }
     if placed > 0 {
-        job.report
-            .summary
-            .push(format!("{placed} B-roll cutaways at sentence starts"));
+        job.report.summary.push(format!(
+            "Showed {} over your words",
+            count(placed, "clip or picture")
+        ));
     }
     Ok(())
 }

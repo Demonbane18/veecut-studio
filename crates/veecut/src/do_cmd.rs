@@ -27,6 +27,9 @@ pub struct DoArgs {
     /// Say what would change, and save nothing.
     #[arg(long)]
     pub dry_run: bool,
+    /// Agree to the download a voice needs. Without it VeeCut says how big it is and stops.
+    #[arg(long)]
+    pub download: bool,
     /// The moment "here" means, for example 0:05.
     #[arg(long, value_name = "TIME")]
     pub at: Option<String>,
@@ -49,6 +52,8 @@ pub struct Place {
     pub at: f64,
     pub items: Vec<String>,
     pub dry_run: bool,
+    /// The person agreed to a download.
+    pub download: bool,
 }
 
 impl Ctx {
@@ -63,6 +68,7 @@ impl Ctx {
             at,
             items: args.items,
             dry_run: args.dry_run,
+            download: args.download,
         };
         let Some(first) = args.request.first() else {
             return self.next_steps(&args.project, &place);
@@ -170,7 +176,7 @@ impl Ctx {
             at: place.at,
             selection: &place.items,
         };
-        let steps = match ask {
+        let mut steps = match ask {
             Ask::Words(text) => {
                 let steps = actions::understand(text, &scene);
                 if steps.is_empty() {
@@ -189,6 +195,17 @@ impl Ctx {
                 }]
             }
         };
+        if place.dry_run && steps.iter().any(|step| step.action == "save_sound") {
+            bail!("Saving the sound writes a file, so there is nothing to try out first.");
+        }
+        if place.download {
+            for step in &mut steps {
+                let inputs = actions::find(step.action).map_or(&[][..], |action| action.inputs);
+                if inputs.iter().any(|input| input.id == "download") {
+                    step.inputs.insert("download".into(), "yes".into());
+                }
+            }
+        }
         let done = match actions::run_all(&steps, &scene, progress, &Stop::default()) {
             Ok(done) => done,
             Err(error) if error.is::<NothingToDo>() => {

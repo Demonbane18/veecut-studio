@@ -9,6 +9,7 @@ use super::voices::{self, Chosen, Engine};
 use super::{Sound, cloud, phonon, write_wav, zonos};
 use crate::analyze;
 use crate::config;
+use crate::fix::{Fix, Stuck};
 use crate::generate::Stop;
 use crate::transcribe;
 use crate::transcript::TranscriptWord;
@@ -339,9 +340,10 @@ impl<'a> Studio<'a> {
             Engine::Gemini | Engine::ElevenLabs => {
                 let name = chosen.voice.engine.key().context("it has a key")?;
                 Mouth::Cloud(config::given_key(name).with_context(|| {
-                    format!(
-                        "{} needs your own key: put {name}=… in the .env file of your workspace",
-                        chosen.voice.name
+                    let voice = &chosen.voice.name;
+                    Stuck::new(
+                        format!("{voice} needs a key of your own."),
+                        Fix::Key { name },
                     )
                 })?)
             }

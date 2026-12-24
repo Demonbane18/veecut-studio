@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use super::Scene;
 use crate::generate::Stop;
 use crate::media;
-use crate::project::{Asset, Project};
+use crate::project::{Asset, Project, VideoKind};
 use crate::recipes::speakers;
 
 /// Loudness values per second. `plan_cuts` measures 20 ms windows, so one value per window is all
@@ -19,15 +19,23 @@ const PCM_RATE: u32 = 16_000;
 /// Half-decibel steps from here up fit a byte.
 const FLOOR_DB: f32 = -120.0;
 
-/// Measures every recording heard in the edit that has no saved loudness yet: a second or two for
-/// each hour of sound, so not on a window's own thread. Afterwards [`super::suggest`] can say real
-/// numbers.
+/// Measures every recording heard in the edit that has no saved loudness yet, and finds the beats
+/// of the music in a video that is cut to it: a second or two for each hour of sound, so not on a
+/// window's own thread. Afterwards [`super::suggest`] can say real numbers.
 pub fn measure(scene: &Scene, stop: &Stop) -> Result<()> {
     for asset in speakers(scene.project) {
         if stop.is_stopped() {
             break;
         }
         of(scene.dir(), scene.project, asset)?;
+    }
+    if matches!(
+        scene.project.kind,
+        VideoKind::Vlog | VideoKind::Promo | VideoKind::MusicVideo
+    ) && !stop.is_stopped()
+        && let Some((_, song)) = super::sound::song(scene)
+    {
+        crate::derive::beats(scene.ws, &song)?;
     }
     Ok(())
 }

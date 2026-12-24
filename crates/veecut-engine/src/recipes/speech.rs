@@ -10,6 +10,7 @@ use super::{
     music_bed, pcm, place_audio, place_broll, text_sfx, track_face,
 };
 use crate::analyze::{self, CutReason};
+use crate::fix::Fix;
 use crate::media;
 use crate::ops::{self, Op};
 use crate::project::{
@@ -144,7 +145,7 @@ pub(super) fn source_video(job: &Job) -> Result<PathBuf> {
         .first()
         .cloned()
         .or_else(|| job.ws.newest_inbox_video())
-        .context("no video to edit: put a recording in inbox/ or pass its path")
+        .context("There is no recording to edit yet.")
 }
 
 /// Probes a recording the edit shows, before anything is transcribed or saved, so one that
@@ -168,7 +169,7 @@ fn recording(path: &Path, speech: bool) -> Result<media::MediaInfo> {
 fn note_tracks(job: &mut Job, source: &Path, info: &media::MediaInfo) {
     if info.audio_tracks > 1 {
         job.report.review.push(format!(
-            "{} has {} sound tracks, and VeeCut uses the first. If your voice is on another one, record or export it with one mixed track and make the first cut again.",
+            "{} has {} sound tracks, and VeeCut uses the first. If your voice is on another one, save the recording with one track and make the first cut again.",
             source.file_name().unwrap_or_default().to_string_lossy(),
             info.audio_tracks
         ));
@@ -185,8 +186,9 @@ pub(super) fn stem(path: &Path) -> String {
 pub(super) fn note_reviews(job: &mut Job, removed: &[analyze::Removal]) {
     for r in removed.iter().filter(|r| r.review) {
         job.report.review.push(format!(
-            "Possible {:?} kept at {:.2}-{:.2}s of the source: \"{}\". {} Listen to both takes before editing; remove only a confirmed repeated phrase, preserving unique speech.",
-            r.reason, r.start, r.end, r.text, r.note
+            "This may be a mistake, at {} of the recording: \"{}\". Listen to it and to what comes after, and cut only what is said twice.",
+            super::clock(r.start),
+            r.text
         ));
     }
 }
@@ -223,14 +225,14 @@ fn add_hook(
         hook(project, &text, 3.0, face)?;
         if job.req.hook.is_none() {
             job.report.review.push(format!(
-                "Automatic hook: \"{text}\". Check that it works as the opener."
+                "VeeCut chose \"{}\" as the opening title. Check that it works.",
+                text.replace('*', "")
             ));
         }
     } else {
-        job.report.review.push(
-            "No complete short sentence fit an automatic hook, so the hook was left out. Add your own hook."
-                .into(),
-        );
+        job.report
+            .review
+            .push("There is no opening title: no sentence was short enough. Add your own.".into());
     }
     Ok(())
 }
@@ -570,12 +572,8 @@ pub(super) fn podcast(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<(
         mute_main(&mut p)?;
         lay_voice(&mut p, &speech, &plan.keep)?;
         job.report.summary.push(format!(
-            "{} cameras synced by sound (offsets {:?} s); the edit cuts to whoever speaks",
-            cams.len(),
-            offsets
-                .iter()
-                .map(|o| (o * 100.0).round() / 100.0)
-                .collect::<Vec<_>>()
+            "Lined up {} cameras by their sound, and show whoever speaks",
+            cams.len()
         ));
     }
     // One camera: aim framing at its face. With several, each camera's face is tracked for the
@@ -732,11 +730,10 @@ pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()>
         punch_ins(&mut p, &t, Camera::for_kind(VideoKind::Clips));
         add_hook(job, &mut p, &t, face)?;
         job.report.summary.push(format!(
-            "Clip {}: {} ({:.0} s), score {:.2}: {}",
+            "Clip {}: {} ({:.0} s), {}",
             n + 1,
             m.title,
             p.duration(),
-            m.score,
             m.reason
         ));
         place_broll(job, &dir, &mut p, std::slice::from_ref(&t))?;
@@ -779,7 +776,7 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
     }
     if !voice_info.has_audio {
         bail!(
-            "narration source {} has no audio; pass --voice FILE or an audio source",
+            "{} has no sound, so there is no narration.",
             voice.display()
         );
     }
@@ -879,35 +876,32 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
             }
         }
         let used: Vec<_> = slots.into_iter().flatten().collect();
-        job.report
-            .review
-            .extend(explainer_visual_reviews(&p, &used, used.len()));
+        check_visuals(job, explainer_visual_reviews(&p, &used, used.len()));
         if lines.is_empty() {
             job.report
                 .review
-                .push("No narration sentences were found, so no pictures were generated.".into());
+                .push("VeeCut found no sentences in the narration, so it made no pictures.".into());
         }
     } else if visual_ids.is_empty() {
         // The words are the picture.
-        job.report.review.push("No pictures were given, so the captions carry the video. Add pictures or clips for more to look at.".into());
+        job.report.check(
+            "There are no pictures yet, so the captions carry the video. Add some for more to look at.",
+            Fix::Pictures,
+        );
     } else if synced_picture {
         lay_explainer_synced_video(&mut p, &visual_ids[0], &plan.keep, job.req.motion)?;
         job.report
             .summary
             .push("Narration video's picture follows the same source cuts as its voice".into());
-        job.report
-            .review
-            .extend(explainer_visual_reviews(&p, &visual_ids, 1));
+        check_visuals(job, explainer_visual_reviews(&p, &visual_ids, 1));
     } else {
         lay_explainer_visuals(&mut p, &visual_ids, &shots, job.req.motion, None)?;
         job.report.summary.push(format!(
-            "{} sentence shots from {} visuals (short footage repeats to fill each shot)",
-            shots.len(),
-            visual_ids.len()
+            "{} for {}",
+            super::count(visual_ids.len(), "picture"),
+            super::count(shots.len(), "sentence")
         ));
-        job.report
-            .review
-            .extend(explainer_visual_reviews(&p, &visual_ids, shots.len()));
+        check_visuals(job, explainer_visual_reviews(&p, &visual_ids, shots.len()));
     }
     if let Some(copy) = &job.req.copy {
         // Heading cards sit at the top; captions move below them when they would collide.
@@ -945,12 +939,24 @@ fn explainer_picture_style(p: &mut Project, has_visuals: bool) {
     }
 }
 
-fn explainer_visual_reviews(p: &Project, visuals: &[String], shots: usize) -> Vec<String> {
+fn check_visuals(job: &mut Job, reviews: Vec<(String, Fix)>) {
+    for (says, fix) in reviews {
+        job.report.check(says, fix);
+    }
+}
+
+fn explainer_visual_reviews(p: &Project, visuals: &[String], shots: usize) -> Vec<(String, Fix)> {
     let mut reviews = Vec::new();
     let reused = shots.saturating_sub(visuals.len());
     if reused > 0 {
-        reviews.push(format!(
-            "{reused} shots reuse earlier visuals in the supplied order, without matching their subject to the narration. Add {reused} more visuals in story order or replace those shots."
+        let shows = if reused == 1 {
+            "sentence shows"
+        } else {
+            "sentences show"
+        };
+        reviews.push((
+            format!("{reused} {shows} an earlier picture again, whatever is said there. Add {reused} more, in the order of the story."),
+            Fix::Pictures,
         ));
     }
     // One line for all heavy crops: a vertical edit of landscape pictures crops every one of them.
@@ -968,11 +974,13 @@ fn explainer_visual_reviews(p: &Project, visuals: &[String], shots: usize) -> Ve
         })
         .collect();
     if !cropped.is_empty() {
-        reviews.push(format!(
-            "{} of {} visuals lose over 30% of the picture to the cover crop: {}. Check that subjects and baked-in labels stay in frame; patch a clip with {{\"fit\":\"contain\",\"ken_burns\":null}} to show its whole picture with bars.",
-            cropped.len(),
-            visuals.len(),
-            cropped.join(", ")
+        let which = match cropped.len() {
+            ..=3 => cropped.join(", "),
+            many => format!("{many} of {} pictures", visuals.len()),
+        };
+        reviews.push((
+            format!("A lot is cut off {which}. Check that nothing important is missing."),
+            Fix::ShowWhole,
         ));
     }
     reviews
@@ -1032,7 +1040,7 @@ fn add_explainer_headings(
             after = start;
         } else {
             reviews.push(format!(
-                "Heading {line:?} did not match a spoken topic in order, so it was not placed. Add it at its intended beat with add_text."
+                "The heading \"{line}\" was left out: nothing said matches it. Add it as text where it belongs."
             ));
         }
     }
@@ -1579,20 +1587,16 @@ mod tests {
     fn explainer_reviews_count_reused_shots() {
         let p = explainer_project(1.0);
         let reviews = explainer_visual_reviews(&p, &["still".into()], 4);
-        assert!(reviews.iter().any(|note| note.contains("3 shots reuse")));
+        assert!(reviews.iter().any(|(_, fix)| *fix == Fix::Pictures));
         let reviews = explainer_visual_reviews(&p, &["still".into()], 1);
-        assert!(reviews.iter().all(|note| !note.contains("reuse")));
+        assert!(reviews.iter().all(|(_, fix)| *fix != Fix::Pictures));
     }
 
     #[test]
     fn explainer_reviews_warn_about_heavy_crop_and_offer_native_contain() {
         let mut p = explainer_project(1.0);
         let reviews = explainer_visual_reviews(&p, &["still".into()], 1);
-        assert!(
-            reviews
-                .iter()
-                .any(|note| note.contains("\"fit\":\"contain\""))
-        );
+        assert!(reviews.iter().any(|(_, fix)| *fix == Fix::ShowWhole));
         p.assets[1].width = p.canvas.width;
         p.assets[1].height = p.canvas.height;
         assert!(explainer_visual_reviews(&p, &["still".into()], 1).is_empty());
@@ -1956,9 +1960,8 @@ mod tests {
         );
         let review = &job.report.review[0];
         assert!(review.contains("Listen"));
-        assert!(review.contains("unique speech"));
-        assert!(review.contains("Opening repeats later with a different continuation"));
-        assert!(!review.contains("If it is a mistake, cut it"));
+        assert!(review.contains("at 1:15 of the recording"));
+        assert!(review.contains("So the surface was unexpected."));
     }
 
     #[test]

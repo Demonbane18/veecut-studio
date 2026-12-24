@@ -232,6 +232,8 @@ pub fn sound(job: &mut Job, project: &Project, item: &str) -> Result<Made> {
     let mut clip = Clip::new(asset, shot.from - wide.from);
     clip.speed = shot.clip.speed;
     clip.volume = shot.clip.volume;
+    clip.clean = shot.clip.clean;
+    clip.voice = shot.clip.voice;
     let (before, after) = overlaps(project, &shot);
     clip.fade_in = shot.clip.fade_in.max(before);
     clip.fade_out = shot.clip.fade_out.max(after);

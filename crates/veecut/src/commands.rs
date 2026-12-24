@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use veecut_engine::agent::{self, AgentKind};
 use veecut_engine::config::{self, Config};
+use veecut_engine::fix::Fix;
 use veecut_engine::graphics::{self, FaceFit, Graphics};
 use veecut_engine::ops::{self, Op};
 use veecut_engine::project::{
@@ -1201,6 +1202,10 @@ impl Ctx {
             let _ = writeln!(text, "Needs a look:");
             for r in &report.review {
                 let _ = writeln!(text, "- {r}");
+                if let Some((_, fix)) = report.fixes.iter().find(|(line, _)| line == r) {
+                    let how = crate::fix_cmd::how(fix).replace('\n', "\n  ");
+                    let _ = writeln!(text, "  {how}");
+                }
             }
         }
         text.push_str(match report.drafts.len() {
@@ -1210,6 +1215,10 @@ impl Ctx {
         });
         let mut data = serde_json::to_value(report)?;
         data["project_slugs"] = json!(slugs);
+        if !report.fixes.is_empty() {
+            let how = |(line, fix): &(String, Fix)| (line.clone(), json!(crate::fix_cmd::how(fix)));
+            data["review_help"] = report.fixes.iter().map(how).collect();
+        }
         Ok(Out::new(text, data))
     }
 

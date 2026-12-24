@@ -6,6 +6,7 @@ mod commands;
 mod connect_cmd;
 mod cutout_cmd;
 mod do_cmd;
+mod fix_cmd;
 mod footage_cmd;
 mod generate_cmd;
 mod list_cmd;
@@ -204,7 +205,9 @@ fn main() -> ExitCode {
         Command::CutPhrase(args) => open_project().and_then(|c| c.cut_phrase(args)),
         Command::Cutout(args) => open_project().and_then(|c| c.cutout(args, &mut progress)),
         Command::Do(args) if args.list => do_cmd::all(),
-        Command::Do(args) => open_project().and_then(|c| c.do_command(args, &mut progress)),
+        Command::Do(args) => open_project()
+            .and_then(|c| c.do_command(args, &mut progress))
+            .map_err(speak_cmd::ask_first),
         Command::Clip(args) => open_project().and_then(|c| c.clip(args)),
         Command::Beats(args) => open_project().and_then(|c| c.beats(args)),
         Command::Ops(args) => open_project().and_then(|c| c.ops(args)),
@@ -294,10 +297,10 @@ fn print_result(
                 writeln!(
                     stdout,
                     "{}",
-                    serde_json::json!({ "error": format!("{error:#}") })
+                    serde_json::json!({ "error": fix_cmd::printed(&error) })
                 )
             } else {
-                writeln!(stderr, "error: {error:#}")
+                writeln!(stderr, "error: {}", fix_cmd::printed(&error))
             },
             ExitCode::FAILURE,
         ),

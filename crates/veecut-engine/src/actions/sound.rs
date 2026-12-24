@@ -2,15 +2,19 @@
 
 use anyhow::{Result, bail};
 
-use super::{Edit, Report, nothing};
+use super::{Edit, Report, Scene, nothing};
+use crate::derive;
 use crate::ops::{self, Op};
 use crate::project::{AssetRole, Item, ItemBody, Project, TrackKind};
 use crate::recipes::{self, count};
-use crate::sfx::{self, Sound};
+use crate::sfx::{self, Bed, Sound};
 
 pub(super) fn add_music(edit: &mut Edit) -> Result<Report> {
     let dir = edit.scene.dir();
     let own = edit.file("file", AssetRole::Music)?;
+    if let (None, Some(bed)) = (&own, edit.values.given("bed").filter(|bed| *bed != "auto")) {
+        return play_bed(edit, bed.parse()?);
+    }
     let file = match own.as_deref().and_then(|id| edit.p.asset(id)) {
         Some(asset) => edit.p.asset_path(dir, asset),
         None => match recipes::first_audio(&edit.scene.ws.root.join("my-sounds/music")) {
@@ -86,6 +90,20 @@ pub(super) fn add_music(edit: &mut Edit) -> Result<Report> {
     ))
 }
 
+/// Music VeeCut plays itself, as long as the video.
+fn play_bed(edit: &mut Edit, bed: Bed) -> Result<Report> {
+    sfx::lay_bed(edit.scene.ws, &mut edit.p, edit.scene.dir(), bed)?;
+    if edit.p.tracks == edit.scene.project.tracks {
+        return nothing("That music plays already.");
+    }
+    edit.changed = beds(&edit.p).map(|item| item.id.clone()).collect();
+    edit.look_at = Some(0.0);
+    Ok((
+        format!("Added music: {}", bed.label().to_lowercase()),
+        Some("under the whole video".into()),
+    ))
+}
+
 /// Points clips of assets that are not in `before` at `own`, the same file under its first id.
 fn play_asset(p: &mut Project, before: &[String], own: &str) -> Result<()> {
     let mut ops = Vec::new();
@@ -124,6 +142,20 @@ pub(super) fn beds(p: &Project) -> impl Iterator<Item = &Item> {
                 .and_then(|clip| p.asset(&clip.asset))
                 .is_some_and(|asset| asset.role == AssetRole::Music)
         })
+}
+
+/// The song under the edit, and its file.
+pub(super) fn song(scene: &Scene) -> Option<(String, std::path::PathBuf)> {
+    let p = scene.project;
+    let asset = p.asset(&beds(p).next()?.clip()?.asset)?;
+    Some((asset.id.clone(), p.asset_path(scene.dir(), asset)))
+}
+
+/// Where the beats of the music are in this edit, once it was measured.
+pub(super) fn known_beats(scene: &Scene) -> Option<Vec<f64>> {
+    let (song, file) = song(scene)?;
+    let beats = derive::known_beats(scene.ws, &file)?;
+    Some(derive::on_timeline(scene.project, &song, &beats))
 }
 
 pub(super) fn remove_music(edit: &mut Edit) -> Result<Report> {

@@ -1,12 +1,19 @@
 //! The next steps a creator would want for this edit, from what is there and what is missing.
 
 use super::said::Said;
-use super::{Inputs, Scene, Suggestion, captions, cuts, picture, quote, seconds, sound, text};
+use super::{
+    Inputs, Scene, Suggestion, captions, cuts, frame, loudness, picture, quote, seconds, sound,
+    text,
+};
+use crate::ops;
 use crate::project::{
-    CaptionMode, CaptionStyle, Item, ItemBody, LookPreset, Project, TextPreset, TrackKind,
-    VideoKind,
+    CaptionMode, CaptionStyle, Clip, Item, ItemBody, LookPreset, Project, TextPreset, TrackKind,
+    Transition, TransitionKind, VideoKind,
 };
 use crate::recipes::{count, speakers};
+
+/// Decibels between the words of a recording and its quiet moments, below which there is noise.
+const NOISE_DB: f32 = 24.0;
 
 struct Ranked {
     /// Higher comes first.
@@ -255,6 +262,41 @@ pub fn suggest(scene: &Scene, limit: usize) -> Vec<Suggestion> {
         };
         list.add(rank, "cinematic", "Cinematic look", "", &[]);
     }
+    if p.look.filter.is_none() && p.style.is_none() {
+        let (rank, look, name) = match kind {
+            Vlog => (50, "golden", "Golden filter"),
+            MusicVideo => (58, "nineties", "Nineties filter"),
+            Promo => (42, "bright", "Bright filter"),
+            _ => (0, "", ""),
+        };
+        if rank > 0 {
+            list.add(rank, "filter", name, "", &[("look", look)]);
+        }
+    }
+    if frame::open_sides(p) {
+        list.add(76, "fill_sides", "Blur the empty sides", "", &[]);
+    }
+    if talks && noisy(scene) {
+        list.add(
+            64,
+            "clean_voice",
+            "Clean the voice",
+            "takes the noise out",
+            &[],
+        );
+    }
+    if matches!(kind, Vlog | Promo | MusicVideo) {
+        shots(&mut list, scene);
+    }
+    if kind == Podcast {
+        list.add(
+            22,
+            "save_sound",
+            "Save the sound",
+            "to post on its own",
+            &[],
+        );
+    }
     match kind {
         TalkingHeadLong | Podcast | Tutorial if !short => {
             list.add(
@@ -292,6 +334,75 @@ pub fn suggest(scene: &Scene, limit: usize) -> Vec<Suggestion> {
         }
     }
     out
+}
+
+fn blend(p: &Project, kind: TransitionKind) -> Transition {
+    let duration = kind.usual_length(p.canvas.fps);
+    Transition { kind, duration }
+}
+
+/// What the cuts between shots without talking can use.
+fn shots(list: &mut List, scene: &Scene) {
+    let p = scene.project;
+    let items = &p.main().items;
+    if items.len() < 3 {
+        return;
+    }
+    if let Some(beats) = sound::known_beats(scene)
+        && let Ok((_, cuts)) = crate::derive::snap(p, scene.dir(), &beats, (0.0, super::length(p)))
+        // A few cuts beside the beat are taste.
+        && cuts.moved * 3 > items.len()
+    {
+        let off = format!("{} beside it", count(cuts.moved, "cut"));
+        list.add(74, "cut_to_beat", "Cut to the beat", off, &[]);
+    }
+    let mut clips = items.iter().filter_map(Item::clip);
+    let plain = clips.all(|clip| clip.transition.is_none());
+    let (rank, kind, id, name) = match p.kind {
+        VideoKind::Vlog => (
+            62,
+            TransitionKind::Crossfade,
+            "crossfade",
+            "Blend the shots",
+        ),
+        _ => (
+            46,
+            TransitionKind::ZoomIn,
+            "zoom_in",
+            "Zoom between the shots",
+        ),
+    };
+    let cuts = ops::every_cut(p, Some(&blend(p, kind))).cuts;
+    if plain && cuts > 0 {
+        list.add(
+            rank,
+            "transition",
+            name,
+            count(cuts, "cut"),
+            &[("kind", id)],
+        );
+    }
+}
+
+/// Whether something hums or hisses behind the voice: even the quietest moments of a recording
+/// are not much quieter than its words.
+fn noisy(scene: &Scene) -> bool {
+    let p = scene.project;
+    speakers(p).iter().any(|asset| {
+        let cleaned = |clip: &Clip| clip.asset == asset.id && clip.clean.is_some();
+        let mut clips = p
+            .tracks
+            .iter()
+            .flat_map(|t| &t.items)
+            .filter_map(Item::clip);
+        !clips.any(cleaned)
+            && loudness::saved(scene.dir(), p, asset).is_some_and(|levels| {
+                let mut db: Vec<f32> = levels.iter().map(|v| 20.0 * v.max(1e-6).log10()).collect();
+                db.sort_by(f32::total_cmp);
+                let at = |share: usize| db[(db.len() - 1) * share / 100];
+                at(90) > -50.0 && at(90) - at(5) < NOISE_DB
+            })
+    })
 }
 
 /// Nobody picked a look for these captions.
@@ -386,6 +497,13 @@ fn selected(list: &mut List, scene: &Scene, said: Option<&Said>, captioned: bool
         }
         (ItemBody::Clip(_), TrackKind::Audio) if sound::beds(p).any(|bed| bed.id == item.id) => {
             list.add(130, "remove_music", "Remove the music", "", &[]);
+            list.add(
+                128,
+                "volume",
+                "Quieter music",
+                "",
+                &[("of", "music"), ("change", "quieter")],
+            );
         }
         (ItemBody::Clip(clip), TrackKind::Main) => {
             let (from, to) = (format!("{:.2}", item.start), format!("{:.2}", item.end()));
@@ -406,6 +524,22 @@ fn selected(list: &mut List, scene: &Scene, said: Option<&Said>, captioned: bool
                     list.add(130, "slow_motion", "Slow this down", detail, range);
                     list.add(124, "speed_up", "Speed this up", "", range);
                 }
+                list.add(116, "reverse", "Play it backwards", "", range);
+            }
+            if scene.at > item.start + 0.1 && scene.at < item.end() - 0.1 {
+                let at = format!("{:.2}", scene.at);
+                let when = format!("at {}", super::clock(scene.at));
+                list.add(122, "freeze", "Freeze the picture", when, &[("at", &at)]);
+            }
+            let soft = blend(p, TransitionKind::Crossfade);
+            if clip.transition.is_none() && ops::one_cut(p, &item.id, Some(&soft)).cuts > 0 {
+                list.add(
+                    118,
+                    "transition",
+                    "Blend into this clip",
+                    "",
+                    &[("kind", "crossfade"), ("at", &from)],
+                );
             }
         }
         (ItemBody::Text(_), _) if !sound::silent_moments(p).is_empty() => {

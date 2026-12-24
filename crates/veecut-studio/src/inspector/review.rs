@@ -95,6 +95,13 @@ pub(crate) fn time_in(note: &str) -> Option<f64> {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i].is_ascii_digit() {
+            if let Some((at, length)) = clock(&note[i..]) {
+                i += length;
+                if !note[i..].starts_with(" of the recording") {
+                    return Some(at);
+                }
+                continue;
+            }
             let end = end_of_number(&note, i);
             if looks_like_time(&note, i)
                 && !is_source_time(&note[i..])
@@ -109,6 +116,17 @@ pub(crate) fn time_in(note: &str) -> Option<f64> {
         i += 1;
     }
     None
+}
+
+/// "1:04" or "1:04.5" at the start of `text`, and how long it is.
+fn clock(text: &str) -> Option<(f64, usize)> {
+    let (minutes, rest) = text.split_once(':')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let seconds = rest.get(..2).filter(|s| digits(s))?;
+    let seconds = &rest[..seconds.len().max(end_of_number(rest, 0))];
+    let at = minutes.parse::<u32>().ok().filter(|_| digits(minutes))?;
+    let at = f64::from(at) * 60.0 + seconds.parse::<f64>().ok()?;
+    Some((at, minutes.len() + 1 + seconds.len()))
 }
 
 fn end_of_number(text: &str, start: usize) -> usize {
@@ -168,6 +186,18 @@ mod tests {
         );
         assert_eq!(
             time_in("Possible repeat kept at 1.20-2.30s of the source: \"hi\"."),
+            None
+        );
+        assert_eq!(
+            time_in("The caption at 1:04 is hidden: it has no free place."),
+            Some(64.0)
+        );
+        assert_eq!(
+            time_in("2 of 90 words may be missing from the edit: \"it\" at 0:07.4."),
+            Some(7.4)
+        );
+        assert_eq!(
+            time_in("This may be a mistake, at 0:12 of the recording: \"it\"."),
             None
         );
         assert_eq!(

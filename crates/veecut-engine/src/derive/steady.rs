@@ -7,6 +7,7 @@ use super::made::{self, Tool};
 use super::shake::{Move, shake, shots, small, smooth, watch};
 use super::warp::{View, redraw};
 use super::{Job, Made, Shot, Strength, TimeMap, unwound};
+use crate::actions::NothingToDo;
 use crate::project::{FaceSample, Project};
 
 /// Corrections a second that are kept with the file, to know where a face went.
@@ -39,7 +40,9 @@ pub fn steady(
     let old = unwound(job, project, item, is_steady)?;
     let mut next = match old {
         Some((next, _)) => next,
-        None if strength.is_none() => bail!("This clip is as it was filmed."),
+        None if strength.is_none() => {
+            bail!(NothingToDo("This clip is as it was filmed.".into()))
+        }
         None => project.clone(),
     };
     let done = |next: &Project, said: String| -> Result<Made> {
@@ -76,7 +79,9 @@ pub fn steady(
         };
         let moves = job.part((0.0, 0.1), |job| measure(job, &video, wide.from))?;
         let before = shake(&moves, video.fps, size);
-        ensure!(before > CALM, "This shot is steady already.");
+        if before <= CALM {
+            bail!(NothingToDo("This shot is steady already.".into()));
+        }
         let scale = video.width as f64 / size.0 as f64;
         let whole = (video.width, video.height);
         let mut fix: Vec<Move> = moves

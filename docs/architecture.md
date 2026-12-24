@@ -826,8 +826,37 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
   agent, so it does too little rather than the wrong thing. `actions/tests/*.txt` hold the requests
   it is measured on.
 - `suggest` must stay under 10 ms on a ten-minute edit. Call `measure` first, off the UI thread.
+- An action that can be about one clip has an input `clips`, `all` or `this`. Left out, it means the
+  selected clips, and the whole video when nothing is selected; `Edit::chosen` in `clips.rs` is the
+  one place that decides it. With `from` and `to` the clip is split there first (`Edit::isolate`).
+- Freeze, reverse, ramp, steady, follow, a clip's own sound and the beat are [`derive`](#derive); an
+  action only picks the clips. Over several clips the ones with nothing to do are skipped.
+- `volume of=everything` moves the loudness the mix is brought to, since a gain on every clip would
+  be undone by that.
+- `voice_over` returns `speak::NeedsDownload` unless its input `download` is `yes`. Ask the person,
+  then run it again with that. `veecut do --download` and `download: true` over MCP set it.
+- `save_sound` writes a file to `outbox/` and leaves the project alone.
+- In `understand`, `asks.rs` holds the rules of these actions, one arm each. A sentence that
+  is not understood is read again without its reason ("so I can post it", "para", "kasi"), then
+  without the parts that only tell about the video ("my room is noisy"): `Reader::asked`.
+- `actions/tests/requests.txt` must be read exactly. `others.txt` and `newer.txt` were written by
+  language models that did not see the words; only the share that is right counts there.
 
-A new action is one entry in `list.rs` and one arm in `run`.
+A new action is one entry in `list.rs`, one arm in `run`, its words in `words.rs` with a rule in
+`asks.rs`, and requests in `actions/tests/requests.txt`.
+
+### `fix`
+
+```rust
+pub enum Fix { Pictures, Music, Lyrics, SwapFound, SearchFailed { why }, BigWord { at, seconds, word }, .. }
+pub struct Stuck { pub says: String, pub fix: Fix }   // an error in words for a person, with the way out
+```
+
+What VeeCut writes for a person (notes to check, summaries, errors) names no command, flag or web
+address, because Studio shows the same sentence. The way out goes beside it: `Stuck` for an error,
+`EditReport::fixes` for a line in `review`. `veecut/src/fix_cmd.rs` turns it into the command, for
+the terminal and MCP. A time is written "at 0:14", which Studio turns into a button; "at 0:14 of the
+recording" is a time in the file and is left alone.
 
 ### `stickers`
 
@@ -922,7 +951,7 @@ pub fn import(ws: &Workspace, project: &mut Project, project_dir: &Path,
 pub struct PictureLine<'a> { pub text: &'a str, pub start: f64, pub end: f64 }
 pub struct PictureQuote { pub count: usize, pub credits: f64, pub balance: f64, pub remaining_today: f64 }
 pub struct Picture { pub path: PathBuf, pub asset: String }
-pub struct Pictures { pub files: Vec<Option<Picture>>, pub review: Vec<String> }
+pub struct Pictures { pub files: Vec<Option<Picture>>, pub review: Vec<String>, pub fixes: Vec<(String, Fix)> }
 pub fn pictures_for_lines(ws: &Workspace, hf: &Higgsfield, lines: &[PictureLine<'_>], style: &str,
                          project: &mut Project, project_dir: &Path, limits: &Limits,
                          approve: &mut dyn FnMut(&PictureQuote) -> Result<f64>,
@@ -1452,7 +1481,7 @@ pub fn edit_until(ws: &Workspace, req: &EditRequest, progress: &mut dyn FnMut(&s
 // edit_until: `cancel` (set from any thread) is read at every step and before saving, and a
 // picture batch (generate::pictures_for_lines_until) checks it before each price check, the
 // approval and every new paid job. Unfinished project folders the run created are deleted;
-// a project already saved stays. The error is recipes::CANCELLED ("auto-edit cancelled").
+// a project already saved stays. The error is recipes::CANCELLED ("The first cut was stopped").
 pub fn check(path: &Path) -> Result<QaReport>; // qa.rs: duration, size, fps, loudness, true peak, black frames, problems
 pub struct Loudness { pub integrated_lufs: Option<f32>, pub true_peak_db: Option<f32> }
 pub fn loudness(path: &Path) -> Result<Loudness>;                               // the audio alone, without decoding the picture
@@ -2753,7 +2782,7 @@ veecut transcript-search "PHRASE"     exact spoken-word matches with word timing
                                       or the nearest words when nobody says exactly that
 veecut cut-phrase "PHRASE" [--occurrence N]
                                       remove one selected match; refuses ambiguous cuts
-veecut do ["REQUEST"] [--at TIME] [--item ID]... [--dry-run]
+veecut do ["REQUEST"] [--at TIME] [--item ID]... [--dry-run] [--download]
 veecut do ACTION [INPUT=VALUE]...     simple edits without an agent, one undo step; without a request, the best next
                                       steps for this edit; --list shows every action (see `actions`)
 veecut ops JSON|--file F|-            apply Editor API ops atomically; layout changes also report actual caption bounds
@@ -2877,8 +2906,8 @@ MCP tools: `status`, `add`, `copy_project`, `relink` (search folders inside the 
 and the quoted `credits` the person accepted; `wait_seconds` defaults to 120 and must be 1
 through 600. `add_to_project`
 imports the result and optional `at` places it on B-roll. All generation tools confine start
-media to the workspace. `do` takes `request` (plain words) or `action` with `inputs`, plus `at` and
-`dry_run`; a request it does not fully understand is an error that names the three closest actions
+media to the workspace. `do` takes `request` (plain words) or `action` with `inputs`, plus `at`,
+`dry_run` and `download` (the person agreed to a voice's download); a request it does not fully understand is an error that names the three closest actions
 and changes nothing. `actions` returns the suggestions with real numbers, then the actions for this
 kind of video. `prompts/list` and `prompts/get` offer ten starting requests. No MCP tool installs, adds, updates or removes a skill: outside content
 stays a human action. `skills_new` with `from_project: true` accepts `only` as a

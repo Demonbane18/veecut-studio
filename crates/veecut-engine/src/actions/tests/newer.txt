@@ -1,0 +1,493 @@
+# Requests for the actions that came later, written by a language model that saw only what each
+# action does. The words were widened with them, but not one by one: many of them still go to an
+# agent. Only which actions they mean is compared.
+
+can u make a lady voice say "welcome to my shop" at the start | voice_over
+pabasa naman nito ng malakas sa 0:05 "order na kayo mga bes" | voice_over
+read this out loud over the vid pls: "free shipping til friday" | voice_over
+pahinto muna yung picture ng 2 secs sa 0:08 | freeze
+make it stop like a photo for 3 seconds when i say "long pauses" | freeze
+yung last frame wag muna mawala, i-hold mo lang ng 3 seconds | freeze
+play the drone clip backwards | reverse
+paatras mo nga yung video from 0:10 to 0:14 | reverse
+rewind style pls, like everything goes back to the start | reverse
+gawin mong mabilis tas biglang babagal sa gitna tas bilis ulit | speed_ramp
+make the drone vid start fast then ease into normal, smooth ha | speed_ramp
+yung bilis nya pabago bago sana, parang tumitibok, smooth lang | speed_ramp
+my hands were shaking so bad, fix the wobbly video | steady
+ang alog ng kuha ko sa drone, paayos naman po | steady
+split the audio from the video so i can move it by itself | clip_sound
+pahiwalay ng tunog nung clip sa sarili nyang track | clip_sound
+pull the audio out of drone.mp4 and put it under on the timeline | clip_sound
+lagi mo kong igitna kahit gumagalaw ako | follow_me
+keep me in the center when i move around pls | follow_me
+isabay mo yung mga putol sa tugtog | cut_to_beat
+make the clips change right when the drum hits | cut_to_beat
+lagyan mo ng guhit sa timeline kung saan pumapalo yung kanta | beat_marks
+put little markers where the music hits, ill cut it myself | beat_marks
+gawin mong black n white parang lumang pelikula | filter
+give it that golden hour look | filter
+patanggal nung vintage na kulay, balik sa dati | filter
+its too dark cant see my face, lighten it up | colors
+medyo maputla yung kulay, patingkad naman konti | colors
+make it a bit warmer and less contrasty thx | colors ; colors
+lagyan ng parang old vhs tape yung buong video | effect
+glitch the screen when i say "sample recording" | effect
+paalugin yung screen sa 0:12 ng 1 second lang | effect
+take off the grain and the glow i dont like it | effect
+bawat putol gusto ko dahan dahan mag fade papunta sa next | transition
+do a whip thing between the first and second clip | transition
+alisin mo na lahat ng palipat lipat na effect sa mga cut, plain lang | transition
+theres ugly black bars on the sides, make them blurry instead | fill_sides
+gawing pink yung bakante sa gilid ng video | fill_sides
+put earth.jpg behind the video where the black bars are | fill_sides
+pang tiktok po sana, patayo | change_shape
+make it square for my ig feed, dont cut anything off | change_shape
+gawin mong pahiga pang youtube, ok lang kung may maputol | change_shape
+my shirt text is backwards, flip it | mirror
+baligtarin mo yung video, yung taas nasa baba haha | mirror
+zoom in so its just my face | crop_to
+ilapit mo pa ng konti, ang layo ko masyado | crop_to
+only show the left half of the video | crop_to
+lagay mo yung earth.jpg na maliit sa taas sa kanan | corner_picture
+put the drone vid tiny in the bottom left while i talk | corner_picture
+yung drone.mp4 paliitin tas ilagay sa sulok from 5 to 10 secs | corner_picture
+show me and the drone video next to each other | side_by_side
+hatiin yung screen, ako sa taas tas yung drone sa baba | side_by_side
+theres a loud fan behind me when i talk, get rid of it | clean_voice
+ang ingay ng background, boses ko lang sana marinig | clean_voice
+make me sound like a robot lol | voice_effect
+gawin mong pang chipmunk boses ko hahaha | voice_effect
+make it sound like im talking on the phone from 0:03 to 0:07 | voice_effect
+parang nasa loob ng kweba yung boses ko pls | voice_effect
+music is too loud i cant hear myself, turn it down | volume
+palakasan naman ng boses ko, ang hina eh | volume
+the whoosh sounds r too much, make them softer | volume
+tanggalan ng tunog yung buong video | mute
+no sound from 0:10 to 0:15 pls | mute
+patahimikin muna yung music sa unang 5 seconds | mute
+i just need the audio as mp3 | save_sound
+pa download nung tunog lang, wag na yung video | save_sound
+export only the sound so i can post it as a podcast | save_sound
+paayos ng maalog na kuha tas liwanagan mo na rin | steady ; colors
+get rid of the hiss and make my voice louder | clean_voice ; volume
+gawing patayo tas blurred yung gilid | change_shape ; fill_sides
+match the cuts to the song and add a zoom between each one | cut_to_beat ; transition
+i-flip mo pakaliwa tas gawing parang film yung kulay | mirror ; filter
+make it vertical and keep me in the middle the whole time | change_shape ; follow_me
+pagtabihin mo kami nung drone video tas walang tunog lahat | side_by_side ; mute
+slow it down and speed it up smoothly then add a light leak at 0:06 | speed_ramp ; effect
+isalin mo sa bisaya yung sinasabi ko | -
+write me a better script for this and make me say it | -
+hanapin mo yung pinaka nakakatawang part tas yun lang itira | -
+find me a trending song on tiktok rn | -
+gawin mong kaboses ko si vice ganda | -
+swap my face with taylor swift | -
+ilipat mo yung logo ng eksaktong 37 pixels pakanan | -
+is this good enough to go viral? be honest | -
+palitan mo yung damit ko ng kulay red na polo | -
+make my lips match in spanish | -
+hanap ka ng video ng lola ko sa fb tas isama mo | -
+make me look thinner and taller pls | -
+sagutin mo nga mga comment sa last post ko | -
+remove the guy walking behind me like he was never there | -
+gawan mo ko ng bagong eksena na nasa boracay ako | -
+post this to my tiktok at 7pm tonight | -
+hey can u make the part where i say "sample recording" read out loud like a narrator? | voice_over
+pwede bang gawin ang 0:05 to 0:08 parang naka-pause lang, freeze lang | freeze
+reverse the clip at 0:12 pls, gusto ko yung backwards | reverse
+make the cutting fast in and fast out, slow sa gitna, yung speed ramp | speed_ramp
+yung video ko nanginginig, pa-steady naman | steady
+kunin mo yung sound ng drone.mp4 tapos ilagay sa sariling track | clip_sound
+sundan mo lagi yung person sa gitna ng screen | follow_me
+i want the cuts to hit the beat ng sunday-drive.mp3 | cut_to_beat
+show me the beats sa timeline please | beat_marks
+black and white naman yung buong video, gusto ko yung classic look | filter
+vintage vibe nga sa filter, yung luma-luma | filter
+tanggalin mo na yung filter sa video | filter
+gawing mas maliwanag nang konti yung video | colors
+medyo warmer please, yung parang sunset | colors
+less contrast lang ha, masyadong matapang | colors
+gawin mong mas sharp yung picture, blurry kasi | colors
+add VHS effect sa buong video | effect
+glitch effect lang sa 0:10 to 0:13 pls | effect
+tanggalin mo yung film grain effect | effect
+crossfade sa bawat cut, smooth lang | transition
+fade to black lang sa 0:20 cut | transition
+wala nang transition, tanggalin mo lahat | transition
+yung background sa gilid, blur na lang sana | fill_sides
+lagyan mo ng kulay blue yung gilid ng picture | fill_sides
+gawing vertical yung video for tiktok | change_shape
+square naman, pang-instagram | change_shape
+i-flip mo yung picture, left to right | mirror
+ipa-zoom mo nang konti sa mukha ko | crop_to
+crop to the left half lang ng picture | crop_to
+lagyan ng maliit na picture yung drone.mp4 sa kanang baba | corner_picture
+ilagay yung earth.jpg sa taas na sulok | corner_picture
+side by side yung sample recording at drone.mp4 | side_by_side
+gawin mong dalawa sa taas at baba yung videos | side_by_side
+linisin mo yung boses ko, may ingay sa background | clean_voice
+gawing robot yung boses ko sa 0:15 part | voice_effect
+pa-deep naman yung voice ko, parang lalaki | voice_effect
+phone call effect yung voice pls | voice_effect
+lower mo yung music, medyo malakas eh | volume
+louder yung sound effects, hindi ko marinig | volume
+i-mute mo yung music sa buong video | mute
+tanggalin mo yung sound sa 0:08 to 0:12 | mute
+save mo yung sound lang as a separate file | save_sound
+freeze yung last frame ng 3 seconds | freeze
+speed up the drone clip para sa intro | speed_up
+slow motion sa 0:20 to 0:24 please | slow_motion
+gawin mong mas cinematic yung look ng video | cinematic
+cut mo yung long pauses sa video para mas mabilis | cut_pauses
+yung mga retake, tanggalin mo na lang | cut_retakes
+make it shorter, masyadong mahaba para sa reels | make_shorter
+add captions na naka-bold sa baba | add_captions
+gawing mas malaki yung text ng captions | caption_size
+yung caption style, gawin mong parang TikTok | caption_style
+lagyan mo ng hook sa simula para di sila mag-scroll | add_hook
+add title na "Mga Tips sa Pag-edit" | add_title
+name tag ko sa baba ng screen pls | name_tag
+end card sa dulo, subscribe button | end_card
+add background music yung sunday-drive.mp3 | add_music
+tanggalin mo yung music na nandyan | remove_music
+add sound effects sa bawat cut | add_sounds
+picture ko sa tabi ng speaker, parang news | picture_here
+add b-roll shots ng earth.jpg | add_broll
+i-blur mo yung logo sa 0:06 para hindi makita | hide_this
+apply yung style ng previous video ko | apply_style
+start over na, burahin lahat ng ginawa | start_over
+check mo kung may problema yung video ko | check_video
+gawing cinematic at lagyan ng grain tapos mute yung background noise | cinematic ; effect ; clean_voice
+i-cut yung pauses tapos add captions | cut_pauses ; add_captions
+freeze sa 0:14 tapos reverse yung clip after | freeze ; reverse
+steady yung video tapos i-speed ramp | steady ; speed_ramp
+mag-add ng hook sa simula tapos i-make shorter | add_hook ; make_shorter
+palitan ng translation sa English lahat ng sinasabi ko | -
+gumawa ng bagong script para sa intro ko | -
+hanapin mo yung best moment sa video ko | -
+i-translate yung captions sa Tagalog | -
+ilagay mo yung picture ng sarili ko sa background na parang nasa Paris | -
+gawing parang si Taylor Swift yung boses ko | -
+ilagay yung logo ko sa exact na spot na 120px from the left | -
+sabihin mo kung anong emotion yung nasa mukha ko sa 0:10 | -
+gumawa ng bagong kanta para sa background | -
+i-write ko yung dialogue ulit, mas formal | -
+ano yung pinakamagandang title para sa video na ito | -
+hanapin mo sa internet ng stock footage ng beach | -
+i-remove yung taong nasa likod ko, ako lang dapat | -
+magdagdag ng bagong eksena kung saan nagpapaliwanag ako sa whiteboard | -
+i-match yung mood ng video sa mood ng music, sabihin mo kung ano | -
+i-edit mo yung video para parang may sinasabi yung earth.jpg sa akin | -
+filmed this at night and its waaay too dark, lighten it up | colors
+rinig sa background ung videoke ng kapitbahay huhu, voice ko lang sana matira | clean_voice
+can the last 3 seconds play in rewind | reverse
+change my shirt to something more formal, like a blue polo | -
+paos na ko, ikaw na lang magsalita nito sa intro: "Hi mga momsh, may restock na tayo ng baby wipes!" | voice_over
+split screen, me on one half and drone.mp4 on the other | side_by_side
+Pakilakasan po ang boses ko, hindi ako marinig ng mga bata sa likod ng silid. | volume
+maalog kuha ko kase anak ko lang may hawak ng phone, pa-stabilize | steady
+The words on my apron are backwards because I used the front camera. Can you fix that? | mirror
+take out teh part where i say "anyways moving on" | cut_phrase
+lagyan mo ng marker bawat palo ng drums, ako na bahala mag-cut | beat_marks
+make it look like it was taped on my dads old camcorder, lines n all | effect
+wag sanang biglaan ang lipat ng eksena, dahan dahan lang | transition
+alisin mo ung aircon noise tapos hinaan mo rin ung music | clean_voice ; volume
+detach the audio pls, i wanna move it on its own | clip_sound
+i-post mo na to sa fb page ko mamayang 7pm tas lagyan mo ng hashtags | -
+just my face, nothing else in the frame | crop_to
+yung itim sa taas at baba palitan mo ng pink, kulay kasi ng shop ko | fill_sides
+NO AUDIO AT ALL PLS THIS WILL JUST LOOP ON THE TV IN MY STORE | mute
+yung bibilis tapos dahan-dahang babagal pag humarap na ko sa cam, parang sa mga travel vlog | speed_ramp
+Hi! I walk around the classroom a lot while I talk and I end up half out of the shot. Can the picture keep up with me? | follow_me
+masyadong mahaba, gawin mong 15 segundo lang | make_shorter
+slap a pastel preset on it like those korean vlogs | filter
+i-stop mo ung video sa 0:19 ng 2 seconds, ung nakanganga ako haha | freeze
+put sunday-drive.mp3 behind my talking and have the cuts land on the beat | add_music ; cut_to_beat
+Palitan mo ang nasa likuran ko, gawin mong dagat. | -
+can i sound like im calling from an old phone for the first 5 secs? its for a skit | voice_effect
+ung earth pic sa upper left lng, maliit, habang ineexplain ko ung climate change | corner_picture
+draw a cartoon cat sitting on my shoulder | -
+kita ung plate number ng car sa likod ko, takpan mo pls | hide_this
+theres empty black on both sides, make it blurry there instead | fill_sides
+Pakibasa po ito nang malakas sa dulo: "Huwag kalimutang magdala ng payong bukas." | voice_over
+make the clips switch right when the drums hit | cut_to_beat
+namumutla ako dito, pa-warm ng konti ung kulay pls | colors
+i only need the audio from this one, can i download it as an mp3? its for my podcast | save_sound
+nakaharap ako sa kaliwa pero gusto ko sa kanan, baligtarin mo nga | mirror
+sooo wobbly sorry i was walking while filming, help | steady
+ihiwalay mo yung audio sa video para magalaw ko sya separately sa timeline | clip_sound
+it keeps spelling my shop "Alien Nina's", its "Aling Nena's". fix all of them pls | fix_word
+ung earth.jpg paikutin mo sa palad ko na parang totoong globe | -
+the jump from one clip to the next is so harsh, can it fade or somthing | transition
+gawin mong parang robot boses ko pag sinabi ko na ung "galing ako sa hinaharap" | voice_effect
+my laundry is showing on the left, cut that side out of the shot | crop_to
+gusto ko parang reaction video, katabi ko ung drone.mp4 tas same size kami | side_by_side
+english subtitles pls, im speaking bisaya in this one | -
+hala na-off ko yata ung audio, paki balik po | mute
+velocity edit pls, fast then slow then fast again, super smooth | speed_ramp
+Ilagay ang earth.jpg sa itaas na kanan, maliit lang, mula ika-5 hanggang ika-12 segundo. | corner_picture
+i wanna time stuff to the song myself, just show me where the beats are | beat_marks
+pag sinabi kong "boom" gusto ko umalog ung buong screen | effect
+evrything looks soft and shaky, make it crisp and stop the wobble | colors ; steady
+gawan mo ko ng sariling kanta tungkol sa tindahan ko | -
+my electric fan was on the whole time and now theres this hum in the backround, didnt notice til i got home. can u get rid of it | clean_voice
+ang likot ko dito, dapat lagi akong nasa gitna ng frame kahit gumagalaw | follow_me
+i ruined it lol take me back to the very first version | start_over
+pa-download nmn ng audio lang, gagawin kong ringtone haha | save_sound
+erase the trash can behind me like it was never there | -
+baliktad ung name ng shop sa likod ko, paki-flip tapos liwanagan mo onti | mirror ; colors
+the price is only on the box and it goes by too fast, can u stay on the very last shot 3 more secs so ppl can read it | freeze
+ang tagal ng mga hinto ko pag nagsasalita, alisin mo para tuloy tuloy | cut_pauses
+the song is drowning me out, bring it down a little | volume
+ung unboxing part gawin mong pabaliktad, parang bumabalik sa box ung item | reverse
+make it wide for youtube n use earth.jpg to cover the empty parts on the sides | change_shape ; fill_sides
+Paano ko po makukuha ang tunog lang, walang bidyo, para maipadala ko sa nanay ko? | save_sound
+make it black n white like an old photo | filter
+nagbabasa lang ako ng script dito, gawin mong nakatingin ako sa cam | -
+forgot to mention this when i filmed, can a voice say it at the end: "We're open till 10pm, free ice cream for the kids!" | voice_over
+i-sync mo ung lipat ng clips sa bagsak ng kanta | cut_to_beat
+28 secs is too short, make it a full minute with more of me talking about the discount | -
+panatilihin mo akong nasa gitna kahit palakad lakad ako, tapos alisin ang ingay ng mga sasakyan | follow_me ; clean_voice
+i want that dreamy glowy haze on me | effect
+gawin mong pang kontrabida ung voice ko, super lalim haha | voice_effect
+pause at 0:24 and pop up "SOLD OUT" | freeze ; add_title
+patangkarin mo ko tsaka papayatin ng konti hehe | -
+can my drone vid play tiny in the bottom right from 0:08 to 0:15 | corner_picture
+lagyan mo ng subtitles, madami kasing nanonood ng naka-silent | add_captions
+start with big words "3 mistakes new sellers make" so ppl dont scroll past | add_hook
+chest up lang ipakita mo, naka pambahay na shorts lang ako eh haha | crop_to
+brighten it up then upload it to my tiktok | -
+lagyan mo ng filter na pang coffee shop aesthetic, yung medyo brown | filter
+pakilagay yung boses ko na parang robot pero konti lang | voice_effect
+can you make my voice sound deeper, like a movie trailer guy | voice_effect
+gawin mong parang nasa phone call yung boses ko | voice_effect
+clean up the background hiss, my room is noisy | clean_voice
+pwede bang i-remove yung ingay ng aircon sa audio | clean_voice
+evens out my voice pls, sometimes it's loud sometimes soft | clean_voice
+read this out loud in my voice: "Welcome to my shop, we open at 8am" | voice_over
+i want a narrator voice to read my script, not my face talking | voice_over
+mute the whole thing for the first 5 seconds | mute
+i-mute mo yung audio pag wala akong sinasabi | mute
+turn the sound back on after the 10 second mark | mute
+make the music louder pero yung boses ko stay as is | volume
+lower the sunday drive song a bit, masyadong malakas | volume
+yung sounds lang yung babaan mo, huwag yung voice | volume
+put the audio of the video on its own track so i can edit it separately | clip_sound
+i need the voice only file, export mo lang yung sound ko | save_sound
+save the sunday-drive.mp3 with the fade out at the end as a new file | save_sound
+bigyan mo ng vintage film look yung video | filter
+make it look warm and golden like sunset | filter
+brighter pa, medyo madilim kasi yung ilaw dito | colors
+saturate the colors a bit so the shop looks more alive | colors
+add a grainy old camera effect | effect
+gawin mong may konting glow sa paligid ko | effect
+flip it horizontally, nakaharap ako sa kanan | mirror
+i want the picture mirrored so my logo reads right | mirror
+crop it closer on my face, cut the sides | crop_to
+show only the top half, sa bandang mukha lang | crop_to
+ilagay mo yung earth.jpg sa may sulok | corner_picture
+pop the drone.mp4 in the bottom right corner while i talk | corner_picture
+i want the drone clip beside me, side by side, like a reaction | side_by_side
+show my video next to the drone footage, hati sa screen | side_by_side
+add a smooth fade between this clip and the next | transition
+gawing wipe yung transition papunta sa drone shot | transition
+freeze my face on the last word and hold it | freeze
+i-hold mo yung frame ko sa "salamat" para mabasa | freeze
+play the last 3 seconds backwards for a funny effect | reverse
+reverse the intro para parang bumabalik yung clip | reverse
+speed up tapos slow down smoothly sa part na nagkukwento ako | speed_ramp
+gawin mong unti-unti yung slow then fast sa gitna | speed_ramp
+my hand is shaking, pwede bang ayusin | steady
+tanggalin mo yung shake, parang nakatripod ako | steady
+keep me centered kahit gumagalaw ako sa frame | follow_me
+sundan mo yung mukha ko pag lumilipat ako sa gilid | follow_me
+sync the cuts with the beat of sunday drive | cut_to_beat
+ilagay mo yung mga hiwa ng video sa beat ng kanta | cut_to_beat
+show me where the beats are on the timeline, para makita ko | beat_marks
+markahan mo yung beats ng music, gusto ko makita | beat_marks
+blur the black bars at the top and bottom, use a color behind | fill_sides
+fill the empty sides with the earth.jpg picture | fill_sides
+gawing blurred background yung gilid kasi may space | fill_sides
+Can you change my shirt to a blue polo? I wore the wrong one | -
+i-post mo na sa Facebook pag tapos | -
+pwede mo bang i-draw ng sun sa tabi ko | -
+translate my speech to Spanish and dub it | -
+make me look taller in the video | -
+ilagay mo yung store logo ko sa lahat ng frames, wala pa akong file | -
+can you add a rain effect falling outside the window | -
+gawin mong 60 seconds yung video, dagdagan mo ng content | -
+remove the background and put me in a beach | -
+i-add mo yung music ng favorite band ko, yung original song nila | -
+lagyan ng bagong sound effect ng tawanan sa bawat punchline | -
+make the drone footage in 4K, i-upscale mo | -
+cant hear myself over the song | volume
+ilagay mo yung drone.mp4 sa lower left, maliit lng | corner_picture
+Make the whole thing black and white | filter
+My hands were so shaky filming this, can u fix | steady
+sana may magsabi ng "Magandang araw mga suki" sa umpisa | voice_over
+post this on my tiktok tonight at 7 | -
+isabay mo ung palit ng clips sa beat nung song | cut_to_beat
+make me sound like a chipmunk 😂 | voice_effect
+used my front cam so the words on my shirt are all backwords, can you fix that | mirror
+pag pinakita ko na yung product i-pause mo muna ng 2 seconds para makita nila tapos tuloy ulit | freeze
+too long, get it down to 15 secs | make_shorter
+patayin ang tunog mula 0:20 hanggang dulo | mute
+split screen me and drone.mp4 | side_by_side
+i-flip mo yung video tas liwanagan mo rin konti | mirror ; colors
+Show me where the beat drops so i can edit it myself | beat_marks
+palitan mo yung backround ko ng beach sa Boracay | -
+can it go really fast first then ease into slow when i hold up the soap | speed_ramp
+Pwede ko ba ma-download yung audio lang? pang podcast ko | save_sound
+Cut the left side off so the messy shelf is gone | crop_to
+nakakahilo panoorin, ang alog ng kuha ko | steady
+theres emty black space around my video, put earth.jpg there | fill_sides
+lagyan ng subtitles, naka mute kasi madalas mga viewers ko | add_captions
+Change my shirt to a red one | -
+ang putla ng skin ko d2, pa-warm ng konti yung kulay | colors
+take out the wind noise then give me just the audio file | clean_voice ; save_sound
+Play the last 3 seconds like time is rewinding | reverse
+Kahit gumagalaw ako dapat nasa center pa rin ako ng frame | follow_me
+make it look like a 90s camcorder tape, lines and all | effect
+gawan mo ako ng kanta tungkol sa tindahan ko | -
+seperate the audio from the video so i can move it around | clip_sound
+pwede ba may AI na magbasa ng "Order na bago maubos!" sa last part | voice_over
+the cut at 0:14 is to harsh, can it fade instead | transition
+palakihin mo boses ko, yung parang halimaw | voice_effect
+my phone numer is on the box, cover it up pls | hide_this
+yung earth pic sa upper left tapos lagyan ng filter na pang cafe | corner_picture ; filter
+No sound at all for the first 3 secs | mute
+draw a little cat sitting on my shoulder | -
+parang duet sa tiktok, ako tas yung drone video ko | side_by_side
+stabalize this and keep me centered when i move | steady ; follow_me
+Pakita mo sakin kung saan pumapalo ang tugtog | beat_marks
+Hi im a teacher, the aircon hum is so loud in this, can you take it out | clean_voice
+gusto ko yung bibilis tapos dahan dahan babagal, pang travel vlog ang peg | speed_ramp
+stop on my smile at the end for like 2 secs | freeze
+pa-translate sa Japanese yung captions, nasa Osaka kasi ate ko | -
+its so dark can you brigthen it a little | colors
+baliktad ang sulat sa karatula sa likod ko, paayos po | mirror
+Use sunday-drive.mp3 and have the clips change in time with it | add_music ; cut_to_beat
+From chest up lang ipakita, wag na yung baba, naka pajama ako haha | crop_to
+put earth.jpg small on the top right while i talk | corner_picture
+"Teacher Joy" po name ko, ilagay nyo sa baba habang nagsasalita ako | name_tag
+change what i said to "only 99 pesos" and make my lips match | -
+lakasan mo konti yung music sa ending | volume
+WHERE DID MY SOUND GO turn it back on | mute
+pwede bang paatras ang takbo nung umpisa | reverse
+i keep leaning out of the shot, can the camera stay on me | follow_me
+mag glitch sana yung screen pag sinabi kong "plot twist" | effect
+When i talk about the view show my drone shot instead of me | add_broll
+send mo na rin kay mama sa messenger pag tapos | -
+i just need the mp3 of this, no picture | save_sound
+gawing parang lumang litrato ang kulay | filter
+make the shots change when teh drums hit | cut_to_beat
+Ang biglaan ng lipat ng clips, pwede mas smooth? | transition
+Erase the wires behind me like they were never there | -
+i lost my voice so have someone read "We are open every day from 8 to 5" at the start | voice_over
+gawing vertical pang reels tas yung part na walang laman i-blur mo | change_shape ; fill_sides
+ang ingay ng mga tricycle sa labas nung kinunan ko to, boses ko lang sana marinig | clean_voice
+velocity edit like the ones on tiktok | speed_ramp
+pa-detach ng audio, gusto ko sarili nyang layer sa timeline | clip_sound
+make me look a bit slimmer pls 🙏 | -
+Ang gulo na ng edits ko, balik mo na lang sa pinaka una | start_over
+go closer so its just my face the whole time | crop_to
+pagtabihin mo kami nung drone.mp4, tig kalahati | side_by_side
+play 0:10 to 0:13 backwards then stop on my face for a sec | reverse ; freeze
+Lagyan mo ng marker kada beat, ako na mag edit | beat_marks
+show "50% OFF" next to me when i mention the sale | add_title
+nakapikit ako sa 0:09, idilat mo naman mata ko | -
+Pag sinabi kong "boom" i-shake mo yung screen tas palalimin mo boses ko | effect ; voice_effect
+Ang hina ng boses ko, lakasan nyo nmn po | volume
+Pagawa ng thumbnail na pang youtube galing dito | -
+ung black sa gilid gawin mong white | fill_sides
+make the voice sound like a robot when i say "hello po" | voice_effect
+pwede ba gawing deep ang boses ko | voice_effect
+turn down the music so i can hear me | volume
+lakasan mo yung voice ko konti | volume
+mute the music pero keep yung voice | volume ; mute
+can you remove the background noise, sobrang ingay | clean_voice
+linisin mo yung audio, may aircon noise | clean_voice
+read my script out loud with captions | voice_over
+i don't want to talk, pwede ba AI voice na lang | voice_over
+make it look like an old VHS tape | effect
+gawing black and white yung video | filter
+add a warm vintage filter pls | filter
+make the colors brighter and warmer | colors ; colors
+gawing mas matingkad yung kulay pero wag masyado | colors
+flip the video horizontally | mirror
+i'm left-handed, mirror ko lang yung shot | mirror
+crop it to just my face | crop_to
+ipakita lang yung kalahati ng katawan ko | crop_to
+put earth.jpg in the corner while i talk | corner_picture
+ilagay yung drone.mp4 sa maliit na box sa kanang baba | corner_picture
+show drone.mp4 next to me, side by side | side_by_side
+gusto ko magkatabi kami ng drone clip | side_by_side
+add a smooth transition between the clips | transition
+lagyan ng fade pagitan ng dalawang eksena | transition
+freeze the frame when i say "tapos na" | freeze
+i want a still shot at the last word | freeze
+play the part where i say "salamat" backwards | reverse
+baliktarin mo yung clip, para ng rewind | reverse
+make it slow then fast smoothly, parang cinematic | speed_ramp
+gawing unti unti bumibilis yung ending | speed_ramp
+my hands shake too much, ayusin mo | steady
+nanginginig yung camera, pa-stable naman | steady
+keep me centered even if i move around | follow_me
+sumusunod ba yung frame sa akin kapag gumagalaw ako | follow_me
+cut the video on the beat of sunday-drive.mp3 | cut_to_beat
+i-sync mo yung cuts sa tempo ng sunday-drive | cut_to_beat
+show me where the beats are on the timeline | beat_marks
+pakita yung beat marks sa timeline pls | beat_marks
+fill the empty sides with a blur for vertical | fill_sides
+lagyan ng blur yung gilid pag vertical na | fill_sides
+pull the sound from the video onto its own track | clip_sound
+ihiwalay mo yung audio ng video ko | clip_sound
+save just the audio as an mp3 for my podcast | save_sound
+i-export mo lang yung boses ko as file | save_sound
+make the video smaller and hide my bad background | crop_to
+can you change my shirt to a suit | -
+post this on tiktok and instagram for me | -
+draw a little arrow pointing at me | -
+translate my speech to Spanish with subtitles | -
+add a laugh track after my jokes | -
+make me look taller | -
+remove the people behind me in the room | -
+add my logo to the top corner every second | -
+generate a new background of a beach | -
+make the video 4K from this low quality clip | -
+change my voice into a famous celebrity | -
+blur my face everywhere but keep my eyes | hide_this
+make it vertical and also fill the sides with blur | change_shape ; fill_sides
+mute the voice and slow the drone clip down | mute ; slow_motion
+ilagay ang music sa likod at gawing mahina habang nagsasalita ako | volume
+cut the pauses then add the drone clip as b-roll | cut_pauses ; add_broll
+zoom in a little when i get excited | punch_ins
+i want it to feel like a phone call voice | voice_effect
+gawing parang phone call yung boses ko, tapos mute yung music | voice_effect ; mute
+can you go back to the original, undo everything | start_over
+check if there are any problems with the sound | check_video
+add a color look like a sunset | filter
+gawing parang pelikula, black bars sa taas at baba | cinematic
+remove the background sound, keep only my voice | clean_voice
+play sunday-drive.mp3 quietly under my talk | add_music ; volume
+make the picture shake like an earthquake | effect
+gawing mas sharp yung picture ko | colors
+can it speed up the boring part in the middle | speed_up
+mirror the picture then crop to the left half | mirror ; crop_to
+pa-hold yung frame sa earth.jpg pagkatapos magsalita | freeze
+let the drone clip play in reverse under my voice | reverse ; corner_picture
+i need the voice louder than the music, sobrang hina | volume
+ayusin mo lang yung tunog, medyo may echo | clean_voice
+make the cuts hit the beat and show where they are | cut_to_beat ; beat_marks
+gawing robot yung boses tapos ilagay sa corner yung earth.jpg | voice_effect ; corner_picture
+shorter na pls, tanggalin yung mahahabang parte | make_shorter
+ilagay yung teacher style na caption sa baba | add_captions
+can you add an ending that says follow me | end_card
+remove the captions and make the video cleaner | remove_captions
+make my voice sound like a grandpa | voice_effect
+tanggalin mo yung ingay ng hangin at ayusin ang boses | clean_voice
+put a freeze and then a transition into the drone clip | freeze ; transition
+make the whole thing black and white with a film grain | filter ; effect
+gawing mas malaki ang mukha ko sa frame | punch_ins
+show the drone and me side by side, then mute everything | side_by_side ; mute

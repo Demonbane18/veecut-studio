@@ -1,0 +1,784 @@
+//! What the clip, colour, framing and sound actions change for somebody who watches the video.
+
+use super::*;
+use crate::generate::Stop;
+use crate::graphics;
+use crate::project::{Item, Rect, TrackKind};
+use crate::render;
+
+const SIZE: (u32, u32) = (180, 320);
+
+/// The finished picture at `t`, as rows of colours.
+fn frame(desk: &Desk, p: &Project, t: f64) -> Vec<Vec<[f32; 3]>> {
+    let (w, h) = if p.canvas.width > p.canvas.height {
+        (SIZE.1, SIZE.0)
+    } else {
+        SIZE
+    };
+    let dir = desk.file.parent().unwrap();
+    let pixels = render::render_frame(p, dir, t, w, h).unwrap();
+    let pixels = pixels.data().as_chunks::<4>().0;
+    let rows = pixels.chunks(w as usize);
+    rows.map(|row| {
+        row.iter()
+            .map(|p| [p[0], p[1], p[2]].map(f32::from))
+            .collect()
+    })
+    .collect()
+}
+
+fn mean(frame: &[Vec<[f32; 3]>]) -> [f32; 3] {
+    let all = || frame.iter().flatten();
+    let n = all().count() as f32;
+    [0, 1, 2].map(|c| all().map(|p| p[c]).sum::<f32>() / n)
+}
+
+/// How far two pictures are apart, 0 to 255.
+fn apart(a: &[Vec<[f32; 3]>], b: &[Vec<[f32; 3]>]) -> f32 {
+    let pairs = a.iter().flatten().zip(b.iter().flatten());
+    let n = pairs.clone().count() as f32;
+    pairs
+        .map(|(a, b)| (0..3).map(|c| (a[c] - b[c]).abs()).sum::<f32>() / 3.0)
+        .sum::<f32>()
+        / n
+}
+
+/// The talk without words on it, cut into three clips.
+fn three() -> Desk {
+    let mut desk = desk();
+    desk.keep("remove_captions");
+    for at in [6.0, 13.0] {
+        apply(&mut desk.p, json!({ "op": "split", "at": at }));
+    }
+    assert_eq!(desk.p.main().items.len(), 3);
+    desk
+}
+
+fn at(desk: &Desk, at: f64, selection: &[String], ask: &str) -> Done {
+    let (id, inputs) = ask.split_once(' ').unwrap_or((ask, ""));
+    let pairs = inputs.split(' ').filter_map(|pair| pair.split_once('='));
+    let inputs = pairs.map(|(a, b)| (a.to_string(), b.to_string())).collect();
+    let scene = desk.scene(at, selection);
+    run(id, &inputs, &scene, &mut |_| {}, &Stop::default())
+        .unwrap_or_else(|e| panic!("{ask}: {e:#}"))
+}
+
+fn nothing(desk: &Desk, ask: &str) -> String {
+    match desk.try_at(0.0, ask) {
+        Ok(done) => panic!("{ask} did {}", done.title),
+        Err(error) => {
+            assert!(error.is::<NothingToDo>(), "{ask}: {error:#}");
+            error.to_string()
+        }
+    }
+}
+
+fn seconds_of(desk: &Desk, p: &Project, from: f64, to: f64) -> f32 {
+    let dir = desk.file.parent().unwrap();
+    let wav = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
+    render::mix_audio(p, dir, wav.path(), None, false).unwrap();
+    let pcm = media::pcm_mono(wav.path(), 8000, None).unwrap();
+    let part = &pcm[(from * 8000.0) as usize..(to * 8000.0) as usize];
+    (part.iter().map(|s| s * s).sum::<f32>() / part.len() as f32).sqrt()
+}
+
+#[test]
+fn a_filter_covers_the_whole_video_or_one_clip_and_comes_off() {
+    let mut desk = three();
+    let before = [3.0, 9.0].map(|t| frame(&desk, &desk.p, t));
+    assert!(
+        mean(&before[0])[2] - mean(&before[0])[0] > 3.0,
+        "a colorful picture"
+    );
+    let gray = |frame: &[Vec<[f32; 3]>]| {
+        let most = |p: &[f32; 3]| p.iter().fold(0f32, |m, c| m.max((c - p[0]).abs()));
+        frame.iter().flatten().map(most).fold(0.0, f32::max) < 6.0
+    };
+    let one = at(&desk, 9.0, &[], "filter look=silver clips=this");
+    assert!(gray(&frame(&desk, &one.project, 9.0)));
+    assert!(apart(&frame(&desk, &one.project, 3.0), &before[0]) < 0.1);
+    // What is selected is what is meant.
+    let second = vec![desk.p.main().items[1].id.clone()];
+    let picked = at(&desk, 0.0, &second, "filter look=silver");
+    assert_eq!(picked.project.tracks, one.project.tracks);
+
+    desk.p = one.project;
+    desk.keep("filter look=vintage");
+    let soft = desk.run("filter look=vintage strength=soft");
+    let [full, soft] = [&desk.p, &soft.project].map(|p| apart(&frame(&desk, p, 9.0), &before[1]));
+    assert!(full > soft && soft > 1.0, "{full} {soft}");
+    assert!(
+        !gray(&frame(&desk, &desk.p, 9.0)),
+        "the clip's own filter shows through"
+    );
+    nothing(&desk, "filter look=vintage");
+    desk.keep("filter look=none");
+    assert!(apart(&frame(&desk, &desk.p, 9.0), &before[1]) < 0.1);
+    nothing(&desk, "filter look=none");
+}
+
+#[test]
+fn colors_go_the_way_people_say_and_stop_at_the_end() {
+    let desk = three();
+    let light = |c: [f32; 3]| 0.3 * c[0] + 0.6 * c[1] + 0.1 * c[2];
+    let was = mean(&frame(&desk, &desk.p, 3.0));
+    let now = |ask: &str| {
+        let done = desk.run(&format!("colors change={ask}"));
+        mean(&frame(&desk, &done.project, 3.0))
+    };
+    assert!(light(now("brighter")) > light(was) + 6.0);
+    assert!(light(now("brighter strength=strong")) > light(now("brighter")) + 4.0);
+    assert!(light(now("darker")) < light(was) - 6.0);
+    let warm = |c: [f32; 3]| c[0] - c[2];
+    assert!(warm(now("warmer")) > warm(was) + 3.0);
+    assert!(warm(now("cooler")) < warm(was) - 3.0);
+    let pale = desk.run("colors change=less_color strength=strong");
+    let spread = |p: &Project| {
+        let frame = frame(&desk, p, 3.0);
+        let sum = frame
+            .iter()
+            .flatten()
+            .map(|p| (p[0] - p[2]).abs())
+            .sum::<f32>();
+        sum / frame.iter().flatten().count() as f32
+    };
+    assert!(spread(&pale.project) < spread(&desk.p) * 0.7);
+    let mut desk = desk;
+    for _ in 0..3 {
+        desk.keep("colors change=brighter strength=strong");
+        if desk
+            .try_at(0.0, "colors change=brighter strength=strong")
+            .is_err()
+        {
+            break;
+        }
+    }
+    nothing(&desk, "colors change=brighter strength=strong");
+}
+
+#[test]
+fn an_effect_stays_in_its_part_and_removing_effects_keeps_what_hides_something() {
+    let mut desk = three();
+    desk.keep("hide_this area=top from=2 to=5");
+    let before = desk.p.clone();
+    let plain = [3.0, 6.0].map(|t| frame(&desk, &desk.p, t));
+    for effect in [
+        "vhs", "shake", "glitch", "grain", "glow", "mosaic", "fisheye", "mirror", "blur",
+    ] {
+        let done = desk.run(&format!("effect effect={effect} from=2.5 to=4"));
+        let seen = [3.0, 6.0].map(|t| frame(&desk, &done.project, t));
+        assert!(apart(&seen[0], &plain[0]) > 0.7, "{effect} cannot be seen");
+        assert_eq!(apart(&seen[1], &plain[1]), 0.0, "{effect} goes on too long");
+    }
+    let phrase = desk.run("effect effect=shake phrase=you leave long pauses");
+    let item = phrase.project.item(&phrase.changed[0]).unwrap();
+    assert!((item.start - 8.36).abs() < 0.2 && item.duration < 2.0);
+    desk.keep("effect effect=vhs");
+    nothing(&desk, "effect effect=vhs");
+    let layers = |p: &Project| p.tracks.iter().map(|t| t.items.len()).sum::<usize>();
+    let had = layers(&desk.p);
+    desk.keep("effect effect=vhs strength=strong");
+    assert_eq!(layers(&desk.p), had, "the same effect twice");
+    desk.keep("effect effect=none");
+    assert_eq!(apart(&frame(&desk, &desk.p, 3.0), &plain[0]), 0.0);
+    let texts = |p: &Project| layers(p);
+    assert_eq!(
+        texts(&desk.p),
+        texts(&before),
+        "the hidden spot shows again"
+    );
+    nothing(&desk, "effect effect=none");
+}
+
+#[test]
+fn a_transition_goes_on_every_cut_or_one_and_moves_nothing() {
+    let mut desk = desk();
+    let one = nothing(&desk, "transition");
+    assert!(one.contains("one clip"), "{one}");
+    for cut in [6.0, 13.0] {
+        apply(&mut desk.p, json!({ "op": "split", "at": cut }));
+    }
+    let starts = |p: &Project| -> Vec<f64> { p.main().items.iter().map(|i| i.start).collect() };
+    let kinds = |p: &Project| -> Vec<bool> {
+        let clips = p.main().items.iter().filter_map(Item::clip);
+        clips.map(|clip| clip.transition.is_some()).collect()
+    };
+    for kind in ["crossfade", "zoom_in", "dip", "spin"] {
+        let done = desk.run(&format!("transition kind={kind}"));
+        assert_eq!(starts(&done.project), starts(&desk.p), "{kind}");
+        assert_eq!(kinds(&done.project), [false, true, true], "{kind}");
+        assert_eq!(length(&done.project), length(&desk.p));
+    }
+    assert_eq!(
+        kinds(&at(&desk, 12.0, &[], "transition cuts=here").project),
+        [false, false, true]
+    );
+    assert_eq!(
+        kinds(&at(&desk, 12.0, &[], "transition at=5").project),
+        [false, true, false]
+    );
+    let before = desk.p.clone();
+    desk.keep("transition kind=crossfade");
+    nothing(&desk, "transition kind=crossfade");
+    desk.keep("transition kind=none");
+    assert_eq!(desk.p.tracks, before.tracks);
+    nothing(&desk, "transition kind=none");
+}
+
+/// The average colour of a row of the picture.
+fn row(frame: &[Vec<[f32; 3]>], y: usize) -> [f32; 3] {
+    mean(&frame[y..=y])
+}
+
+#[test]
+fn the_sides_get_what_was_asked_for_and_the_whole_picture_shows() {
+    let desk = three();
+    let sides = |p: &Project| row(&frame(&desk, p, 3.0), 12);
+    let blur = desk.run("fill_sides");
+    assert!(
+        sides(&blur.project).iter().sum::<f32>() > 30.0,
+        "black bars"
+    );
+    let seen = frame(&desk, &blur.project, 3.0);
+    // The picture is 16:9 now: about a third of the height, between the sides.
+    assert!(apart(&seen[60..62], &seen[160..162]) > 5.0);
+    let white = desk.run("fill_sides fill=color color=#FFFFFF");
+    assert!(sides(&white.project).iter().all(|c| *c > 250.0));
+    let picture = desk.run("fill_sides fill=picture file=earth.jpg");
+    assert!(picture.project.canvas.backdrop.is_some());
+    assert!(desk.refuses("fill_sides fill=picture").contains("picture"));
+
+    // The same through the shape: whole with soft sides, or plain bars.
+    let mut wide = three();
+    wide.keep("change_shape shape=16:9");
+    assert!(nothing(&wide, "fill_sides").contains("no sides"));
+    let whole = wide.run("change_shape shape=9:16 fill=whole");
+    assert!(sides(&whole.project).iter().sum::<f32>() > 30.0);
+    let bars = wide.run("change_shape shape=9:16 fill=bars");
+    assert!(sides(&bars.project).iter().all(|c| *c < 3.0));
+}
+
+#[test]
+fn mirrored_twice_is_as_it_was() {
+    let mut desk = three();
+    let before = frame(&desk, &desk.p, 3.0);
+    desk.keep("mirror");
+    let mut seen = frame(&desk, &desk.p, 3.0);
+    assert!(apart(&seen, &before) > 0.3);
+    for row in &mut seen {
+        row.reverse();
+    }
+    assert!(apart(&seen, &before) < 1.5, "{}", apart(&seen, &before));
+    desk.keep("mirror");
+    assert_eq!(frame(&desk, &desk.p, 3.0), before);
+    desk.keep("mirror way=upside_down clips=this");
+    let turned: Vec<bool> = (desk.p.main().items.iter())
+        .map(|item| item.clip().unwrap().flip_y)
+        .collect();
+    assert_eq!(turned, [true, false, false]);
+}
+
+#[test]
+fn cropping_brings_the_face_closer_and_keeps_text_off_it() {
+    let mut desk = desk();
+    desk.p.canvas = Canvas::from_aspect("16:9").unwrap();
+    desk.keep("add_title text=Day one at=3");
+    let face = |p: &Project| graphics::faces_between(p, 3.5, 4.0)[0];
+    let was = face(&desk.p);
+    let close = desk.run("crop_to part=face");
+    let now = face(&close.project);
+    assert!(now.h > was.h * 1.3, "{was:?} {now:?}");
+    assert!(now.x > 0.0 && now.y > 0.0 && now.x + now.w < 1.0 && now.y + now.h < 1.0);
+    let title = close.project.tracks.iter().flat_map(|t| &t.items);
+    let title = title.filter(|i| matches!(i.body, crate::project::ItemBody::Text(_)));
+    let ids: Vec<String> = title.map(|item| item.id.clone()).collect();
+    assert!(graphics::covered_faces(&close.project, &ids).is_empty());
+    let closer = desk.run("crop_to part=closer");
+    assert!((was.h..now.h).contains(&face(&closer.project).h));
+    desk.p = close.project;
+    desk.keep("crop_to part=whole");
+    assert!((face(&desk.p).h - was.h).abs() < 1e-4);
+    nothing(&desk, "crop_to part=whole");
+
+    let left = desk.run("crop_to part=left");
+    let crop = left.project.main().items[0].clip().unwrap().crop.unwrap();
+    assert_eq!((crop.x, crop.w), (0.0, 0.5));
+    // Nobody is in a test pattern.
+    desk.p.main_mut().items[0].clip_mut().unwrap().asset = "asset-3".into();
+    desk.p.main_mut().items[0].duration = 5.0;
+    desk.p.tracks.truncate(1);
+    assert!(desk.refuses("crop_to part=face").contains("no face"));
+}
+
+fn hits(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+#[test]
+fn a_corner_picture_stays_in_its_corner_and_off_the_face() {
+    let mut desk = desk();
+    for shape in ["9:16", "16:9", "1:1"] {
+        desk.p.canvas = Canvas::from_aspect(shape).unwrap();
+        let mut sizes = Vec::new();
+        for size in ["small", "medium", "big"] {
+            let done = desk.run(&format!("corner_picture file=drone.mp4 size={size}"));
+            let item = done.project.item(&done.changed[0]).unwrap();
+            let frame = item.clip().unwrap().frame.unwrap();
+            for face in graphics::faces_between(&done.project, item.start, item.end()) {
+                assert!(!hits(frame, face), "{shape} {size}: {frame:?} on {face:?}");
+            }
+            // The file is 8 seconds long, in its own shape.
+            assert_eq!((item.start, item.duration), (0.0, 8.0));
+            let ratio =
+                frame.w * desk.p.canvas.width as f32 / (frame.h * desk.p.canvas.height as f32);
+            assert!((ratio - 16.0 / 9.0).abs() < 0.02, "{ratio}");
+            sizes.push(frame.w);
+        }
+        assert!(sizes[0] < sizes[1] && sizes[1] < sizes[2], "{sizes:?}");
+        for (corner, left, top) in [
+            ("top_left", true, true),
+            ("top_right", false, true),
+            ("bottom_left", true, false),
+            ("bottom_right", false, false),
+        ] {
+            let ask = format!("corner_picture file=earth.jpg corner={corner} size=small at=5");
+            let done = desk.run(&ask);
+            let item = done.project.item(&done.changed[0]).unwrap();
+            let r = item.clip().unwrap().frame.unwrap();
+            assert_eq!((r.x + r.w / 2.0 < 0.5, r.y + r.h / 2.0 < 0.5), (left, top));
+            assert!(r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= 1.0 && r.y + r.h <= 1.0);
+            // A picture stays to the end.
+            assert!((item.end() - length(&desk.p)).abs() < 0.01);
+        }
+    }
+}
+
+#[test]
+fn side_by_side_gives_each_a_half_with_the_face_in_its_own() {
+    for (shape, side) in [("9:16", "top"), ("16:9", "right"), ("1:1", "right")] {
+        let mut desk = desk();
+        desk.p.canvas = Canvas::from_aspect(shape).unwrap();
+        let words = desk.p.main().items[0].duration;
+        let done = desk.keep("side_by_side file=drone.mp4 at=2");
+        assert_eq!(
+            done.title.contains("above"),
+            side == "top",
+            "{}",
+            done.title
+        );
+        let over = done.changed.iter().filter_map(|id| desk.p.item(id));
+        let over = over
+            .filter_map(Item::clip)
+            .find_map(|clip| clip.frame)
+            .unwrap();
+        for face in graphics::faces_between(&desk.p, 3.0, 9.0) {
+            assert!(!hits(over, face), "{shape}: {over:?} on {face:?}");
+            // In the middle of its half, not only out of the way.
+            let (x, y) = (face.x + face.w / 2.0, face.y + face.h / 2.0);
+            let off = if side == "top" { y - 0.75 } else { x - 0.25 };
+            assert!(off.abs() < 0.08, "{shape}: {face:?}");
+        }
+        // Before and after it the speaker has the screen.
+        let alone = graphics::faces_between(&desk.p, 0.5, 1.5)[0];
+        assert!((alone.x + alone.w / 2.0 - 0.5).abs() < 0.05, "{alone:?}");
+        assert!((length(&desk.p) - words).abs() < 0.01);
+        // Asked again it changes places instead of piling up.
+        let count = |p: &Project| {
+            let over = p.tracks.iter().skip(1).flat_map(|t| &t.items);
+            over.filter(|i| i.clip().is_some_and(|c| c.frame.is_some()))
+                .count()
+        };
+        let again = desk.run("side_by_side file=drone.mp4 at=2 side=left");
+        assert_eq!(count(&again.project), 1);
+        // Half is half, also where the face does not fit into what is left.
+        let below = desk.run("side_by_side file=drone.mp4 at=2 side=bottom");
+        let over = below.changed.iter().filter_map(|id| below.project.item(id));
+        let over = over.filter_map(Item::clip).find_map(|clip| clip.frame);
+        let half = Rect {
+            x: 0.0,
+            y: 0.5,
+            w: 1.0,
+            h: 0.5,
+        };
+        assert_eq!(over, Some(half), "{shape}");
+    }
+}
+
+/// A finished voice-over in place of a voice model.
+fn say(desk: &Desk, at: f64, inputs: &str, text: &str) -> Result<Done> {
+    let spoken = crate::speak::tests::spoken(desk.file.parent().unwrap(), text);
+    let mut given: Inputs = [("text".to_string(), text.to_string())].into();
+    let pairs = inputs.split(' ').filter_map(|pair| pair.split_once('='));
+    given.extend(pairs.map(|(a, b)| (a.to_string(), b.to_string())));
+    let scene = desk.scene(at, &[]);
+    let action = find("voice_over").unwrap();
+    let (stop, mut quiet) = (Stop::default(), |_: &str| {});
+    let mut edit = Edit {
+        scene: &scene,
+        values: inputs::Values::new(action, &given)?,
+        p: desk.p.clone(),
+        changed: Vec::new(),
+        look_at: None,
+        warnings: Vec::new(),
+        progress: &mut quiet,
+        stop: &stop,
+    };
+    let (title, detail) = voice::lay_voice(&mut edit, &spoken, text)?;
+    edit.p.validate()?;
+    Ok(Done {
+        project: edit.p,
+        title,
+        detail: detail.unwrap_or_default(),
+        changed: edit.changed,
+        look_at: edit.look_at,
+        warnings: edit.warnings,
+    })
+}
+
+#[test]
+fn a_voice_over_starts_where_it_was_asked_for_and_the_next_one_waits() {
+    let mut desk = desk();
+    let line = "Order now while it lasts";
+    let done = say(&desk, 0.0, "at=5", line).unwrap();
+    let start = |done: &Done| done.project.item(&done.changed[0]).unwrap().start;
+    assert_eq!(start(&done), 5.0);
+    let shown: Vec<String> = crate::captions::current(&done.project)
+        .iter()
+        .filter(|page| page.start >= 4.9 && page.end() < 8.0)
+        .filter_map(|page| match &page.body {
+            crate::project::ItemBody::Caption(page) => Some(&page.words),
+            _ => None,
+        })
+        .flatten()
+        .map(|word| word.text.to_lowercase())
+        .collect();
+    assert!(shown.join(" ").contains("order now while"), "{shown:?}");
+    // The speaker of the video talks at that moment too.
+    let next = say(&desk, 0.0, "at=8", line).unwrap();
+    assert!(
+        next.warnings.iter().any(|w| w.contains("Somebody talks")),
+        "{:?}",
+        next.warnings
+    );
+    desk.p = done.project;
+    // Without a time the second one finds the next free place.
+    let after = say(&desk, 5.0, "captions=off", line).unwrap();
+    assert!(start(&after) > desk.p.item(&done.changed[0]).unwrap().end());
+    let error = say(&desk, 0.0, "at=6", line).err().unwrap().to_string();
+    assert!(error.contains("later time"), "{error}");
+    let late = say(&desk, 0.0, "at=27", line).unwrap();
+    assert!(
+        late.warnings
+            .iter()
+            .any(|w| w.contains("after the picture ends"))
+    );
+}
+
+#[test]
+fn a_voice_can_be_cleaned_and_changed_in_one_part_without_a_gap() {
+    let mut desk = desk();
+    let done = desk.keep("clean_voice strength=strong");
+    assert_eq!(done.detail, "the whole video");
+    nothing(&desk, "clean_voice strength=strong");
+    desk.keep("voice_effect effect=robot from=5 to=8");
+    let voices: Vec<(f64, f64, bool)> = (desk.p.main().items.iter())
+        .map(|item| (item.start, item.end(), item.clip().unwrap().voice.is_some()))
+        .collect();
+    assert_eq!(voices.len(), 3);
+    assert_eq!(voices[1], (5.0, 8.0, true));
+    assert!(!voices[0].2 && !voices[2].2);
+    assert!(
+        desk.p
+            .main()
+            .items
+            .iter()
+            .all(|item| item.clip().unwrap().clean == Some(1.0))
+    );
+    desk.keep("voice_effect effect=none");
+    nothing(&desk, "voice_effect effect=none");
+}
+
+#[test]
+fn what_is_muted_is_silent_and_the_rest_is_heard() {
+    let mut desk = desk();
+    desk.keep("add_music bed=pads");
+    desk.keep("mute of=music from=3 to=6");
+    // The speaker pauses here, so only the music was left to hear.
+    let beds: Vec<bool> = sound::beds(&desk.p)
+        .map(|bed| bed.clip().unwrap().muted)
+        .collect();
+    assert_eq!(beds, [false, true, false]);
+    desk.keep("mute of=music sound=on");
+    desk.keep("mute from=8 to=10");
+    desk.keep("mute of=music");
+    let level = |a: f64, b: f64| seconds_of(&desk, &desk.p, a, b);
+    assert!(level(8.1, 9.9) < 1e-3, "{}", level(8.1, 9.9));
+    assert!(level(1.0, 3.0) > 0.01, "{}", level(1.0, 3.0));
+    let all = desk.keep("mute of=everything");
+    assert!(
+        all.warnings
+            .iter()
+            .any(|w| w.contains("Nothing can be heard"))
+    );
+    nothing(&desk, "mute of=everything");
+    desk.keep("mute sound=on");
+    assert!(seconds_of(&desk, &desk.p, 8.1, 9.9) > 0.01);
+}
+
+#[test]
+fn louder_and_quieter_change_one_sound_against_the_others() {
+    let mut desk = desk();
+    assert!(nothing(&desk, "volume of=music change=quieter").contains("no music"));
+    // A voice alone is as loud as the finished sound.
+    let alone = desk.run("volume of=voice change=louder");
+    assert!(alone.project.audio.target_lufs > desk.p.audio.target_lufs + 1.0);
+    desk.keep("add_music file=sunday-drive.mp3");
+    let bed = |p: &Project| sound::beds(p).next().unwrap().clip().unwrap().volume;
+    let was = bed(&desk.p);
+    desk.keep("volume of=music change=quieter");
+    assert!(
+        (bed(&desk.p) / was - 0.5).abs() < 0.02,
+        "{} {was}",
+        bed(&desk.p)
+    );
+    let talk = |p: &Project| p.main().items[0].clip().unwrap().volume;
+    let voice = desk.run("volume of=voice change=louder");
+    assert!(talk(&voice.project) > 1.5 && bed(&voice.project) == bed(&desk.p));
+    for _ in 0..4 {
+        if desk
+            .try_at(0.0, "volume change=louder strength=strong")
+            .is_err()
+        {
+            break;
+        }
+        desk.keep("volume change=louder strength=strong");
+    }
+    nothing(&desk, "volume change=louder strength=strong");
+}
+
+#[test]
+fn the_sound_is_saved_beside_the_finished_videos() {
+    let desk = desk();
+    let done = desk.run("save_sound format=wav");
+    assert_eq!(done.project, desk.p);
+    let file = desk.ws.root.join(&done.detail);
+    let long = media::probe(&file).unwrap().duration;
+    assert!((long - length(&desk.p)).abs() < 0.1, "{long}");
+}
+
+#[test]
+fn a_freeze_adds_its_time_and_the_words_wait_for_it() {
+    let desk = desk();
+    let before = frame(&desk, &desk.p, 5.0);
+    let done = desk.run("freeze at=5 seconds=3");
+    assert!((length(&done.project) - length(&desk.p) - 3.0).abs() < 0.04);
+    let mut bare = done.project.clone();
+    bare.captions.mode = crate::project::CaptionMode::Off;
+    let held = [5.5, 7.5].map(|t| frame(&desk, &bare, t));
+    assert!(apart(&held[0], &held[1]) < 0.01, "the picture moves");
+    assert!(apart(&held[0], &before) < 12.0);
+    let said = desk.run("freeze phrase=you leave long pauses");
+    let still = said.project.item(&said.changed[0]).unwrap();
+    assert!((still.start - 9.55).abs() < 0.15, "{}", still.start);
+    let last = desk.run(&format!("freeze at={}", length(&desk.p)));
+    assert!((length(&last.project) - length(&desk.p) - 2.0).abs() < 0.04);
+    assert!(desk.refuses("freeze at=60").contains("past the end"));
+}
+
+#[test]
+fn a_part_plays_backwards_without_captions_and_forwards_with_them_again() {
+    let mut desk = desk();
+    let words = |p: &Project, from: f64, to: f64| {
+        crate::captions::current(p)
+            .iter()
+            .filter(|page| page.start > from && page.end() < to)
+            .count()
+    };
+    let before = (words(&desk.p, 7.0, 10.0), words(&desk.p, 10.0, 28.0));
+    assert!(before.0 > 0);
+    let done = desk.keep("reverse from=7 to=10");
+    assert_eq!(done.detail, "0:07 to 0:10");
+    assert_eq!(words(&desk.p, 7.0, 10.0), 0);
+    assert!(words(&desk.p, 10.0, 28.0) >= before.1 - 1);
+    assert_eq!(length(&desk.p), length(&three().p));
+    let error = desk.refuses("reverse from=5 to=8");
+    assert!(error.contains("cut between"), "{error}");
+    desk.keep("reverse from=7 to=10");
+    assert!(words(&desk.p, 7.0, 10.0) > 0);
+}
+
+#[test]
+fn a_ramp_comes_off_again() {
+    let mut desk = desk();
+    let long = length(&desk.p);
+    desk.keep("speed_ramp shape=fast_middle from=20 to=24");
+    assert!(
+        length(&desk.p) < long - 0.5,
+        "{} of {long}",
+        length(&desk.p)
+    );
+    let ramp = desk
+        .p
+        .main()
+        .items
+        .iter()
+        .find(|i| i.start >= 19.9)
+        .unwrap();
+    let ramp = vec![ramp.id.clone()];
+    let off = at(&desk, 0.0, &ramp, "speed_ramp shape=none");
+    assert!((length(&off.project) - long).abs() < 0.1);
+    // Without a clip all of them come off.
+    desk.keep("speed_ramp shape=none");
+    assert!((length(&desk.p) - long).abs() < 0.1);
+    nothing(&desk, "speed_ramp shape=none");
+}
+
+#[test]
+fn a_shot_that_does_not_shake_is_left_alone() {
+    let mut desk = three();
+    apply(
+        &mut desk.p,
+        json!({ "op": "cut_range", "from": 3.0, "to": 28.0 }),
+    );
+    assert!(nothing(&desk, "steady").contains("steady"));
+}
+
+#[test]
+fn the_sound_of_every_clip_gets_its_own_track_and_the_words_are_still_known() {
+    let mut desk = desk();
+    apply(&mut desk.p, json!({ "op": "split", "at": 6.0 }));
+    desk.keep("clip_sound");
+    let clips = |p: &Project, kind: TrackKind| -> Vec<(f64, f64, bool)> {
+        let tracks = p.tracks.iter().filter(|t| t.kind == kind);
+        let items = tracks.flat_map(|t| &t.items);
+        items
+            .filter_map(|i| Some((i.start, i.end(), i.clip()?.muted)))
+            .collect()
+    };
+    let (main, sound) = (
+        clips(&desk.p, TrackKind::Main),
+        clips(&desk.p, TrackKind::Audio),
+    );
+    assert!(main.iter().all(|clip| clip.2) && sound.iter().all(|clip| !clip.2));
+    let times = |clips: &[(f64, f64, bool)]| clips.iter().map(|c| (c.0, c.1)).collect::<Vec<_>>();
+    assert_eq!(times(&main), times(&sound));
+    nothing(&desk, "clip_sound");
+    // Cutting the pauses takes them out of both.
+    desk.keep("cut_pauses");
+    let both = [TrackKind::Main, TrackKind::Audio].map(|kind| times(&clips(&desk.p, kind)));
+    assert_eq!(both[0].len(), both[1].len());
+    for (picture, sound) in both[0].iter().zip(&both[1]) {
+        assert!((picture.0 - sound.0).abs() < 0.01 && (picture.1 - sound.1).abs() < 0.01);
+    }
+}
+
+#[test]
+fn cuts_move_to_the_beat_of_the_music_on_the_timeline() {
+    let mut desk = desk();
+    assert!(desk.refuses("cut_to_beat").contains("no music"));
+    let song = desk.ws.inbox().join("beat.wav");
+    let click = "aevalsrc='if(lt(mod(t,0.5),0.04),0.8*sin(2*PI*180*t),0)':s=48000:d=20";
+    media::run(
+        Command::new(media::ffmpeg().unwrap())
+            .args(["-v", "error", "-f", "lavfi", "-i", click])
+            .arg(&song),
+    )
+    .unwrap();
+    // A montage: three pieces of one clip, cut anywhere.
+    desk.p.kind = VideoKind::Vlog;
+    for track in &mut desk.p.tracks {
+        track.items.clear();
+    }
+    let main = desk.p.main().id.clone();
+    for (src_in, duration) in [(1.0, 2.2), (4.0, 1.65), (2.0, 2.4)] {
+        apply(
+            &mut desk.p,
+            json!({ "op": "add_clip", "asset": "asset-3", "track": main,
+                "src_in": src_in, "duration": duration }),
+        );
+    }
+    desk.keep("add_music file=beat.wav");
+    desk.keep("cut_to_beat");
+    for cut in desk.p.main().items.iter().skip(1).map(|item| item.start) {
+        let off = (cut / 0.5 - (cut / 0.5).round()).abs() * 0.5;
+        assert!(off < 0.05, "a cut at {cut}");
+    }
+    nothing(&desk, "cut_to_beat");
+    desk.keep("beat_marks");
+    assert!(
+        (11..=14).contains(&desk.p.markers.len()),
+        "{}",
+        desk.p.markers.len()
+    );
+    nothing(&desk, "beat_marks");
+}
+
+/// Each of them is one step that Undo takes back.
+#[test]
+fn every_one_of_them_is_one_step_to_undo() {
+    let mut desk = three();
+    desk.keep("add_music bed=beat");
+    desk.p.save(&desk.file).unwrap();
+    let dir = desk.file.parent().unwrap().to_path_buf();
+    for ask in [
+        "filter look=golden",
+        "colors change=warmer",
+        "effect effect=grain",
+        "mirror",
+        "crop_to part=closer",
+        "corner_picture file=earth.jpg",
+        "side_by_side file=drone.mp4",
+        "transition kind=slide_left",
+        "freeze at=4",
+        "reverse from=0 to=2",
+        "speed_ramp from=0 to=3",
+        "clip_sound clips=this",
+        "beat_marks",
+        "fill_sides",
+        "clean_voice",
+        "voice_effect effect=phone",
+        "volume of=music change=quieter",
+        "mute from=1 to=2",
+    ] {
+        let done = desk.run(ask);
+        assert_ne!(done.project, desk.p, "{ask}");
+        let saves = desk.ws.snapshots(&dir).unwrap().len();
+        desk.ws.save_project(&dir, &done.project).unwrap();
+        assert_eq!(desk.ws.snapshots(&dir).unwrap().len(), saves + 1, "{ask}");
+        let back = desk.ws.undo(&dir).unwrap();
+        assert_eq!(back.tracks, desk.p.tracks, "{ask}");
+        assert_eq!(
+            (back.canvas, back.look),
+            (desk.p.canvas.clone(), desk.p.look.clone()),
+            "{ask}"
+        );
+    }
+}
+
+#[test]
+fn everything_the_prompt_box_offers_is_understood() {
+    let mut desk = three();
+    desk.keep("add_captions");
+    let first = desk.p.main().items[1].id.clone();
+    let mut lost = Vec::new();
+    for selection in [vec![], vec![first]] {
+        let scene = desk.scene(4.0, &selection);
+        for action in all() {
+            if action.inputs.iter().any(|input| input.required) {
+                continue;
+            }
+            // These need a clip to be chosen, and that one a place in the picture.
+            let slower = ["slow_motion", "speed_up"].contains(&action.id);
+            if (slower && selection.is_empty()) || action.id == "hide_this" {
+                continue;
+            }
+            for way in action.words {
+                let found: Vec<&str> = understand(way, &scene).iter().map(|m| m.action).collect();
+                if found != [action.id] {
+                    lost.push(format!("{way}: {found:?}"));
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{}", lost.join("\n"));
+}

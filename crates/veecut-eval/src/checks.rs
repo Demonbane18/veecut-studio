@@ -1087,7 +1087,7 @@ fn lower_third(name: &str, role: &str, before: &[Project], after: &[Project]) ->
             a.track(track).is_some_and(|t| !t.hidden),
             "the lower third sits on a hidden track"
         );
-        lines.push((*item, t));
+        lines.push((item, t));
     }
     let says =
         |(_, t): &(&Item, &Text), what: &str| has_run(&words(&t.text), &words(what)).is_some();

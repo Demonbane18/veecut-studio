@@ -1133,7 +1133,8 @@ fn opacity(clip: &Clip) -> f32 {
     clip.opacity.clamp(0.0, 1.0)
 }
 
-fn frame_px(frame: Option<Rect>, canvas_w: u32, canvas_h: u32) -> (i32, i32, u32, u32) {
+/// Where `frame` lies on a canvas: left, top, width and height in pixels.
+pub(crate) fn frame_px(frame: Option<Rect>, canvas_w: u32, canvas_h: u32) -> (i32, i32, u32, u32) {
     let r = frame.unwrap_or(Rect::FULL);
     let x = (r.x * canvas_w as f32).round() as i32;
     let y = (r.y * canvas_h as f32).round() as i32;

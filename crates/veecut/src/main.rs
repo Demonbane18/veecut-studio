@@ -1,6 +1,7 @@
 //! `veecut`: the command line for VeeCut Studio. Agents and people run the same commands;
 //! `--json` gives agents structured output, and `veecut mcp` serves the same commands as MCP tools.
 
+mod clip_cmd;
 mod commands;
 mod connect_cmd;
 mod cutout_cmd;
@@ -82,6 +83,10 @@ enum Command {
     Cutout(cutout_cmd::CutoutArgs),
     /// Simple edits in plain words or by name, without an agent: `veecut do "cut the pauses"`.
     Do(do_cmd::DoArgs),
+    /// Clip tools: freeze, reverse, speed ramps, steady, its sound on its own, follow the subject.
+    Clip(clip_cmd::ClipArgs),
+    /// The beats of a song, cuts that land on them, and marks for them.
+    Beats(clip_cmd::BeatsArgs),
     /// Apply Editor API operations (JSON) atomically.
     Ops(OpsArgs),
     /// The Editor API operations, briefly; name one for its JSON schema (--json: all of it).
@@ -181,6 +186,8 @@ fn main() -> ExitCode {
         Command::Cutout(args) => open_project().and_then(|c| c.cutout(args, &mut progress)),
         Command::Do(args) if args.list => do_cmd::all(),
         Command::Do(args) => open_project().and_then(|c| c.do_command(args, &mut progress)),
+        Command::Clip(args) => open_project().and_then(|c| c.clip(args)),
+        Command::Beats(args) => open_project().and_then(|c| c.beats(args)),
         Command::Ops(args) => open_project().and_then(|c| c.ops(args)),
         Command::Schema(args) => schema_cmd::schema(args),
         Command::List(args) => list_cmd::list(args),

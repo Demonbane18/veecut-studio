@@ -115,6 +115,22 @@ A final render refuses flagged files you have not approved; drafts still render.
 
 To make missing pictures instead of finding them, see [Pictures and video with Higgsfield](generate.md).
 
+## Clip tools
+
+Name a clip by its id from `veecut status --json`, or give `--at SECONDS` for the main clip playing then. Each command is one undo step and leaves your recording as it is. Captions, titles and music stay in time.
+
+| Command | What it does |
+| --- | --- |
+| `veecut clip freeze --at 12 [--seconds 2]` | Holds the frame at 12 seconds |
+| `veecut clip reverse [CLIP] [--sound]` | Plays it backwards, or forwards again |
+| `veecut clip ramp [CLIP] --curve fast-in` | Speeds it up and down: `fast-in`, `fast-out`, `slow-middle`, `fast-middle`, `pulse`, or `none` to take it off. Add `--strength light`, `medium` or `strong`, and `--mute` for no sound |
+| `veecut clip steady [CLIP] [--strength medium]` | Takes out camera shake; `none` goes back to how it was filmed |
+| `veecut clip sound [CLIP]` | Puts its sound on its own track |
+| `veecut clip follow [CLIP]` | Keeps the person or the action in the picture, for example wide footage in a vertical video |
+| `veecut beats [SONG]` | Finds the beat. `--snap` moves your cuts onto it, `--mark` marks it on the timeline |
+
+The files these make go to `media/` in the project's folder. The project needs them, so keep that folder when you move it.
+
 ## Cut-out and the mega word
 
 `veecut cutout --at T --dur D --mega WORD` cuts you out of your own camera inside one main-track clip and puts a huge red word behind your head, between the picture and your cut-out. `--world FILE` places a picture behind you; `--outline W` sets the white sticker edge (default 0.006 of the frame height).

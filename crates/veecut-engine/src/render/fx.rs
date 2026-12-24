@@ -724,7 +724,7 @@ impl Work {
     /// Smears a picture along a move, like an open shutter: the mean of copies a pixel or two
     /// apart over `reach` px, made by averaging it with itself a half, a quarter, an eighth of
     /// the way along. `back(k)` leads to where each pixel was `k` of the way back.
-    pub fn smear(
+    pub(super) fn smear(
         &mut self,
         px: &mut Vec<u8>,
         size: (usize, usize),

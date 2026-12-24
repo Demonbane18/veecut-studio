@@ -93,6 +93,18 @@ These habits keep small models on track, and they work for big ones too.
 - `veecut list transitions|effects|filters|animations|shapes|fonts` prints the names you can use, with one line about each. Never guess a name. Over MCP, pass `names` to `schema`.
 - `set` paths follow `veecut status --json`: `/captions/size`, `/captions/position` (smaller is higher), `/look/preset`, `/audio/duck_db`, `/tracks/N/muted`.
 
+## Clip tools
+
+Each takes a clip id, or `--at SECONDS` for the main-track clip playing then, makes a new file in the project's `media/` folder and is one undo step. The recording stays as it is, and captions, titles and music stay in time.
+
+- `veecut clip freeze --at T [--seconds 2]` holds the frame at T.
+- `veecut clip reverse [ITEM] [--sound]` plays it backwards; run it again to play it forwards.
+- `veecut clip ramp [ITEM] --curve C [--strength light|medium|strong] [--mute]` changes its speed along a curve: `fast-in`, `fast-out`, `slow-middle`, `fast-middle`, `pulse`, or `none` to take it off.
+- `veecut clip steady [ITEM] [--strength light|medium|strong|none]` takes out camera shake.
+- `veecut clip sound [ITEM]` puts its sound on its own track.
+- `veecut clip follow [ITEM]` keeps the person or the action in the crop, for example wide footage in a vertical video. Do it before a ramp or a freeze.
+- `veecut beats` prints the tempo and beats of the edit's music. `--snap 0-20` moves the cuts in that range to the nearest beat, and `--mark` marks the beats.
+
 ## Found footage, sound and cut-outs
 
 - `veecut find "IDEA"` searches free, licence-tracked pictures and footage (NASA, Wikimedia Commons, Internet Archive, Openverse; Pexels with `PEXELS_API_KEY`) and saves a numbered contact sheet. `veecut fetch N` downloads number N into `footage/` and adds it to the project with its source and licence. Read `reference/sourcing.md` first.

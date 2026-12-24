@@ -6,7 +6,7 @@ mod backdrop;
 mod compose;
 mod decode;
 mod effects;
-mod fx;
+pub(crate) mod fx;
 mod gallery;
 mod grade;
 mod grade_key;
@@ -31,6 +31,7 @@ use crate::graphics::Graphics;
 use crate::media::{self, ffmpeg};
 use crate::project::{Canvas, Project};
 
+pub(crate) use compose::frame_px;
 use compose::{Grade, Scratch};
 use decode::DecoderPool;
 pub use decode::canvas_rect;

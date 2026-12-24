@@ -66,6 +66,18 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - `veecut ops` no longer lists caption boxes after changes that have nothing to do with captions.
 - Music never makes the video longer. `veecut add` and the MCP tool `add` put it under the whole edit the way Studio does: faded, repeated to the end and lower while someone speaks.
 - A clip you move to another place takes its captions, titles, overlays, sounds and notes along.
+- Freeze a frame: `veecut clip freeze --at 12` holds the picture for two seconds, and captions, titles and music stay in time.
+- Play a clip backwards with `veecut clip reverse`, with or without its sound. Use it again to play it forwards.
+- Speed ramps with `veecut clip ramp`: fast in, fast out, slow middle, fast middle or pulse, each light, medium or strong. The sound keeps its pitch.
+- Take the shake out of a clip with `veecut clip steady`. It says how much shake is gone and how much closer the picture got.
+- Put a clip's sound on its own track with `veecut clip sound`.
+- `veecut clip follow` keeps the person or the action in the picture when wide footage fills a vertical video.
+- `veecut beats` finds the beat of a song, moves your cuts onto it with `--snap` and marks it with `--mark`.
+
+### Fixed
+
+- An edit with a crossfade and music could lose its sound after the crossfade. This happened now and then with ffmpeg 9.
+- A clip you made longer could keep showing its old last frame in the preview.
 
 ## [0.3.1](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.1) - 2026-12-24
 

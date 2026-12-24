@@ -27,7 +27,7 @@ const HISTORY_KEEP: usize = 50;
 /// Sidecar file in each project folder whose lock lets one writer at a time touch the project.
 const PROJECT_LOCK: &str = ".project.lock";
 
-const GITIGNORE: &str = "inbox/\noutbox/\nprojects/*/.cache/\nprojects/*/.project.lock\n.env\nmy-sounds/\nfootage/\n.veecut/find/\n.veecut/skills.lock\n.veecut/agent-config/\n.veecut/higgsfield-jobs.json\n.veecut/higgsfield-jobs.lock\n.veecut/higgsfield-download.lock\n";
+const GITIGNORE: &str = "inbox/\noutbox/\nprojects/*/.cache/\nprojects/*/.project.lock\nprojects/*/media/\n.env\nmy-sounds/\nfootage/\n.veecut/beats/\n.veecut/find/\n.veecut/skills.lock\n.veecut/agent-config/\n.veecut/higgsfield-jobs.json\n.veecut/higgsfield-jobs.lock\n.veecut/higgsfield-download.lock\n";
 
 const ENV_TEMPLATE: &str = "# Optional keys for VeeCut. This file is never committed or shown.\n# Free Groq key for fast transcription: https://console.groq.com/keys\n# GROQ_API_KEY=\n# Raises GitHub's rate limit for skill installs.\n# GITHUB_TOKEN=\n# Free Pexels key: adds Pexels photos and videos to `veecut find`. https://www.pexels.com/api/\n# PEXELS_API_KEY=\n# Your own keys for voices that run at Google or ElevenLabs. They get your script and may charge you.\n# GEMINI_VOICE_KEY=\n# ELEVENLABS_API_KEY=\n";
 

@@ -1,9 +1,9 @@
 //! `veecut sfx`: the built-in synthesized sound kit, and `veecut music`: the built-in music.
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use clap::Args;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -53,15 +53,9 @@ impl Ctx {
         };
         let bed: Bed = name.parse()?;
         if let (Some(out), Some(seconds)) = (&args.out, args.seconds) {
-            ensure!(
-                out.extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("wav")),
-                "{} is not a .wav file name",
-                out.display()
-            );
-            let folder = out.parent().filter(|folder| !folder.as_os_str().is_empty());
-            let made = sfx::bed(folder.unwrap_or(Path::new(".")), bed, seconds)?;
-            std::fs::rename(&made, out).with_context(|| format!("saving {}", out.display()))?;
+            let place = self.named_wav(out)?;
+            let made = sfx::bed(place.parent().unwrap_or(&place), bed, seconds)?;
+            std::fs::rename(&made, &place).with_context(|| format!("saving {}", out.display()))?;
             return Ok(Out::new(
                 format!("{} for {seconds:.1} s in {}", bed.label(), out.display()),
                 json!({ "file": out, "seconds": seconds }),

@@ -1,6 +1,5 @@
 //! Voice-overs from typed words: `veecut voices` and `veecut say`.
 
-use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -9,8 +8,9 @@ use clap::Args;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
-use veecut_engine::agent::AGENT_RUN_ENV;
-use veecut_engine::speak::{self, Engine, NeedsDownload, Speak, Spoken, State, Voice};
+use veecut_engine::agent::{AGENT_RUN_ENV, started_by_veecut};
+use veecut_engine::speak::{self, Engine, NeedsDownload, Speak, State, Voice};
+use veecut_engine::workspace::read_words;
 
 use crate::commands::{Ctx, Out, ProjectArg, project_error, refuse_in_agent_run, rel};
 
@@ -135,9 +135,18 @@ fn last_of(voices: &[Voice], voice: &Voice) -> bool {
     voices.iter().rfind(|v| v.engine == voice.engine) == Some(voice)
 }
 
+/// For an agent that VeeCut started: it runs without anybody it could ask, so its own word does
+/// not start a download.
+fn only_the_person(needs: &NeedsDownload) -> anyhow::Error {
+    anyhow!(
+        "{needs}. Nothing was downloaded, and you cannot agree to it for the person. Tell them the size: they can make a voice-over with this voice in Studio, or run `veecut say` with --download in their own terminal. After that it works for you too."
+    )
+}
+
 /// On the command line, how to agree to a download.
 pub fn ask_first(error: anyhow::Error) -> anyhow::Error {
     match error.downcast_ref::<NeedsDownload>() {
+        Some(needs) if started_by_veecut() => only_the_person(needs),
         Some(needs) => anyhow!("{needs}. If that is fine, run it again with --download."),
         None => error,
     }
@@ -146,6 +155,7 @@ pub fn ask_first(error: anyhow::Error) -> anyhow::Error {
 /// For an agent, who has to agree to a download.
 pub fn ask_the_person(error: anyhow::Error) -> anyhow::Error {
     match error.downcast_ref::<NeedsDownload>() {
+        Some(needs) if started_by_veecut() => only_the_person(needs),
         Some(needs) => anyhow!(
             "{needs}. Nothing was downloaded. Tell the person the size and ask; when they say yes, call this again with download=true."
         ),
@@ -155,8 +165,10 @@ pub fn ask_the_person(error: anyhow::Error) -> anyhow::Error {
 
 impl Ctx {
     pub fn say(&self, args: SayArgs, progress: &mut dyn FnMut(&str)) -> Result<Out> {
-        // A project that cannot take the voice-over is found out before it is made.
-        let dir = match args.out {
+        // A project or a file that cannot take the voice-over is found out before it is made.
+        let place = args.out.as_deref().map(|out| self.named_wav(out));
+        let place = place.transpose()?;
+        let dir = match place {
             Some(_) => None,
             None => Some(self.writable_project(&args.project)?.0),
         };
@@ -176,7 +188,7 @@ impl Ctx {
             "seconds": spoken.seconds,
             "review": spoken.review,
         });
-        let mut text = match (dir, args.out) {
+        let mut text = match (dir, place) {
             (Some(dir), _) => {
                 let (clip, start) = self
                     .ws
@@ -209,13 +221,14 @@ impl Ctx {
                 )
             }
             (None, Some(out)) => {
-                save(&spoken, &out)?;
+                std::fs::copy(&spoken.wav, &out)
+                    .with_context(|| format!("saving {}", out.display()))?;
                 data["file"] = json!(rel(&self.ws, &out));
                 format!(
                     "{} speaks for {:.1} s in {}",
                     spoken.voice.name,
                     spoken.seconds,
-                    out.display()
+                    rel(&self.ws, &out)
                 )
             }
             (None, None) => unreachable!("without --out there is a project"),
@@ -242,21 +255,7 @@ impl Ctx {
                 text.replace("\\n", "\n")
             });
         }
-        self.check_named(Path::new(&text))?;
-        std::fs::read_to_string(&text)
-            .with_context(|| format!("reading {text}; it must be a UTF-8 text file"))
+        self.ws.check_words(Path::new(&text))?;
+        read_words(Path::new(&text))
     }
-}
-
-fn save(spoken: &Spoken, out: &Path) -> Result<()> {
-    ensure!(
-        out.extension()
-            .and_then(OsStr::to_str)
-            .is_some_and(|e| e.eq_ignore_ascii_case("wav")),
-        "{} is not a .wav file name",
-        out.display()
-    );
-    std::fs::copy(&spoken.wav, out)
-        .with_context(|| format!("saving {}", out.display()))
-        .map(|_| ())
 }

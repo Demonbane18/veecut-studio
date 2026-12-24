@@ -56,6 +56,11 @@ impl Ctx {
     pub fn record(&self, args: RecordArgs) -> Result<Out> {
         // An agent has no business listening in on the room.
         refuse_in_agent_run("record", std::env::var_os(AGENT_RUN_ENV).as_deref())?;
+        // Nor has one that VeeCut did not start: its commands have no terminal.
+        ensure!(
+            std::io::stdin().is_terminal(),
+            "`veecut record` opens your microphone, so it runs only in a terminal, where you see it"
+        );
         for (name, value) in [("--seconds", args.seconds), ("--at", args.at)] {
             let ok = |v: f64| v.is_finite() && v >= 0.0;
             ensure!(
@@ -63,10 +68,6 @@ impl Ctx {
                 "{name} is a number of seconds, 0 or more"
             );
         }
-        ensure!(
-            args.seconds.is_some() || std::io::stdin().is_terminal(),
-            "say how long to record with --seconds, because there is no Enter key here"
-        );
         // A project that cannot take the recording is found out before somebody talks.
         let (dir, _) = self.writable_project(&args.project)?;
         let take = capture(

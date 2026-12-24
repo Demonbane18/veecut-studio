@@ -13,7 +13,7 @@ use base64::Engine as _;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use veecut_engine::agent::AGENT_RUN_ENV;
+use veecut_engine::agent::{AGENT_RUN_ENV, OUTSIDE_AGENT, in_agent_run};
 use veecut_engine::config::Config;
 use veecut_engine::generate::{
     self, ConfinedUpload, Higgsfield, Job, Media, Outcome, Readiness, Stop,
@@ -1172,8 +1172,10 @@ fn reply(workspace: &Option<PathBuf>, line: &[u8]) -> Option<Value> {
 pub fn serve(workspace: Option<PathBuf>) -> Result<()> {
     // Whoever calls these tools is an agent, also when VeeCut did not start it (and some agents
     // pass their MCP servers no environment), so what an agent run may not do is refused here too.
-    // SAFETY: `veecut mcp` has started no threads yet.
-    unsafe { std::env::set_var(AGENT_RUN_ENV, "1") };
+    if !in_agent_run() {
+        // SAFETY: `veecut mcp` has started no threads yet.
+        unsafe { std::env::set_var(AGENT_RUN_ENV, OUTSIDE_AGENT) };
+    }
     let mut stdout = std::io::stdout().lock();
     for line in std::io::stdin().lock().split(b'\n') {
         if let Some(message) = reply(&workspace, &line?) {

@@ -491,6 +491,24 @@ fn sounds_land_with_the_text() {
 }
 
 #[test]
+fn captions_stay_where_they_are_when_something_is_asked_for() {
+    let mut desk = desk();
+    let mut graphics = Graphics::new();
+    let captions = graphics.caption_placements(&desk.p);
+    for ask in [
+        "add_hook text=Stop leaving pauses in",
+        "add_title text=A much longer title about editing at=5 seconds=2",
+        "name_tag name=Ana Reyes role=Creator",
+        "end_card text=Follow for part 2",
+        "add_sticker sticker=apoy at=1 seconds=2",
+        "add_sticker sticker=new at=5 seconds=2",
+    ] {
+        desk.keep(ask);
+        assert!(graphics.caption_placements(&desk.p) == captions, "{ask}");
+    }
+}
+
+#[test]
 fn a_picture_shows_beside_the_face_while_the_words_are_said() {
     let desk = desk();
     let done = desk.run("picture_here file=earth.jpg phrase=you leave long pauses");

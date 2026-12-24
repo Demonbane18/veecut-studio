@@ -1229,7 +1229,7 @@ pub(crate) fn hook(
         anim_out: Anim::Fade,
         ..Default::default()
     };
-    graphics::clear_text(project, &mut text, (0.0, duration));
+    graphics::clear_text(project, &mut text, (0.0, duration), true);
     ops::apply(
         project,
         &Op::AddText {

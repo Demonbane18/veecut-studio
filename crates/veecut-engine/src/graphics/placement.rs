@@ -560,7 +560,7 @@ impl Graphics {
     /// Calls `f` with the text boxes to avoid between timeline seconds `a` and `b`.
     /// Legacy animations use a padded box; keyed items use their transformed screen bounds.
     #[allow(clippy::too_many_arguments)]
-    fn text_boxes(
+    pub(super) fn text_boxes(
         &mut self,
         project: &Project,
         a: f64,

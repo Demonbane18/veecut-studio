@@ -485,9 +485,10 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
             };
             let mut place = "";
             if text.position.is_none() {
-                graphics::clear_text(p, &mut text, (*start, start + duration));
+                let resize = text.style.size.is_none();
+                graphics::clear_text(p, &mut text, (*start, start + duration), resize);
                 if text.position.is_some() {
-                    place = ", clear of the face";
+                    place = ", where there is room";
                 }
             }
             let item = Item::new(id.clone(), *start, *duration, ItemBody::Text(text));

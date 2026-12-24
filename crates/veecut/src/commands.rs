@@ -33,7 +33,7 @@ use veecut_engine::style::{self, Style};
 use veecut_engine::subtitles;
 use veecut_engine::transcript::Transcript;
 use veecut_engine::workspace::{Conflict, ExportName, ReadOnly, Workspace};
-use veecut_engine::{captions, fsutil, generate, handoff, look, media, qa, transcribe};
+use veecut_engine::{captions, derive, fsutil, generate, handoff, look, media, qa, transcribe};
 
 /// A command's result.
 pub struct Out {
@@ -1829,6 +1829,10 @@ impl Ctx {
                 };
                 let done = ops::apply_all(p, &list)?;
                 check_rights(&dir, &before.sources, &files, &list, p)?;
+                if p.canvas != before.canvas {
+                    // In another shape, a clip that follows somebody shows its whole picture again.
+                    *p = derive::let_go(&self.ws, &dir, p)?.0;
+                }
                 Ok((done, before, p.clone()))
             })
             .map_err(project_error)?;
@@ -2828,12 +2832,18 @@ pub fn doctor(workspace: Option<&Path>) -> Result<Out> {
             "not inside one; run `veecut init`".into(),
         ),
     }
-    for line in transcribe::status() {
-        check(
-            "transcription",
-            !line.contains("missing") && !line.contains("not "),
-            line,
-        );
+    // The one that is ready first. While there is one, nobody has to set up the other.
+    let ready = |line: &String| !line.contains("missing") && !line.contains("not ");
+    let (listens, others): (Vec<_>, Vec<_>) = transcribe::status().into_iter().partition(ready);
+    let choice = !listens.is_empty();
+    for line in listens {
+        check("transcription", true, line);
+    }
+    for line in others {
+        match choice {
+            true => check("transcription", true, format!("{line} (not needed)")),
+            false => check("transcription", false, line),
+        }
     }
     match skills::load_catalog() {
         Ok(Some(c)) => check(

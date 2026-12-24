@@ -74,7 +74,7 @@ pub fn cut(project: &Project, parts: Vec<(f64, f64)>) -> Result<Project> {
         return nothing("There is nothing to cut.");
     }
     let mut next = project.clone();
-    reshape(&mut next, &spans)?;
+    reshape(&mut next, &spans, false)?;
     settle(next)
 }
 

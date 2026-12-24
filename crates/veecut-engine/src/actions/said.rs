@@ -6,70 +6,77 @@ use std::path::Path;
 use anyhow::{Result, bail};
 
 use super::{Edit, Scene, loudness};
-use crate::analyze::{self, CutPlan, CutSettings};
+use crate::analyze::{self, CutPlan, CutReason, CutSettings};
 use crate::captions;
-use crate::ops;
-use crate::project::{Item, ItemBody, Project, TrackKind};
+use crate::project::{ItemBody, Project};
 use crate::recipes;
 use crate::transcript::{Transcript, TranscriptWord};
+use crate::voices::{self, Voice};
 
 /// The words on the timeline and the clips that carry them.
 pub(super) struct Said {
     /// Timeline times. The asset name means nothing.
     pub words: Transcript,
-    /// Stretches where a listened-to recording plays at normal speed: only here is quiet a pause.
+    /// For each word the track it is heard on. People on two tracks can talk at the same time.
+    who: Vec<usize>,
+    /// Stretches where the recording of somebody who talks is on: only here is quiet a pause.
     pub voice: Vec<(f64, f64)>,
+    /// Everything that sounds there, also recordings nobody speaks in.
     clips: Vec<Voice>,
 }
 
-struct Voice {
-    asset: String,
-    start: f64,
-    end: f64,
-    src_in: f64,
-    speed: f64,
-}
-
 impl Said {
-    /// `None` when VeeCut has not listened to this edit yet.
+    /// What VeeCut knows without listening. Recordings it has not listened to are left alone.
+    /// `None` when it has no words at all yet.
     pub fn saved(dir: &Path, project: &Project) -> Option<Said> {
-        let heard = recipes::heard(dir, project).ok()?;
-        (!heard.is_empty()).then(|| Said::new(project, &heard))
+        let (heard, unknown) = recipes::known(dir, project).ok()?;
+        (!heard.is_empty()).then(|| Said::new(project, &heard, &unknown))
     }
 
-    pub fn new(project: &Project, heard: &[Transcript]) -> Said {
-        let mut words = Vec::new();
-        let mut clips = Vec::new();
+    /// `heard` are the words, `unknown` the recordings whose words nobody knows.
+    pub fn new(project: &Project, heard: &[Transcript], unknown: &[String]) -> Said {
+        let mut words: Vec<(usize, TranscriptWord)> = Vec::new();
+        let mut talks: Vec<(f64, f64)> = Vec::new();
+        let mut clips = voices::all(project);
+        clips.sort_by(|a, b| a.start.total_cmp(&b.start));
         for transcript in heard {
-            let spans = captions::spans(project, &transcript.asset);
-            transcript.visit_words(&spans, |_, i, start, end| {
-                words.push(TranscriptWord {
+            let spans = voices::of(project, &transcript.asset);
+            // A stretch in another speed was kept on purpose, to show what happens while nobody
+            // talks, unless somebody does.
+            let mut on: Vec<bool> = (spans.iter())
+                .map(|span| (span.speed - 1.0).abs() < 0.01)
+                .collect();
+            transcript.visit_words(&spans, |span, i, start, end| {
+                on[span] = true;
+                let word = TranscriptWord {
                     start,
                     end,
                     ..transcript.words[i].clone()
-                });
+                };
+                words.push((spans[span].track, word));
             });
-            clips.extend(spans.iter().map(|span| Voice {
-                asset: transcript.asset.clone(),
-                start: span.start,
-                end: span.end,
-                src_in: span.src_in,
-                speed: span.speed,
-            }));
+            if clips.iter().any(|clip| clip.asset == transcript.asset) {
+                let on = spans.iter().zip(on).filter(|(_, on)| *on);
+                talks.extend(on.map(|(span, _)| (span.start, span.end)));
+            }
         }
-        words.sort_by(|a, b| a.start.total_cmp(&b.start));
-        clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+        words.sort_by(|a, b| a.1.start.total_cmp(&b.1.start));
+        let (who, mut words): (Vec<usize>, Vec<TranscriptWord>) = words.into_iter().unzip();
         correct(project, &mut words);
+        talks.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut voice: Vec<(f64, f64)> = Vec::new();
-        for clip in &clips {
-            // A sped-up stretch was kept on purpose, to show what happens while nobody talks.
-            if (clip.speed - 1.0).abs() > 0.01 || muted(project, clip) {
-                continue;
-            }
+        for (start, end) in talks {
             match voice.last_mut() {
-                Some(last) if clip.start <= last.1 + 0.001 => last.1 = last.1.max(clip.end),
-                _ => voice.push((clip.start, clip.end)),
+                Some(last) if start <= last.1 + 0.001 => last.1 = last.1.max(end),
+                _ => voice.push((start, end)),
             }
+        }
+        // Somebody may speak where nobody has listened.
+        for clip in clips.iter().filter(|clip| unknown.contains(&clip.asset)) {
+            voice = (voice.into_iter())
+                .flat_map(|(a, b)| [(a, b.min(clip.start)), (a.max(clip.end), b)])
+                .filter(|(a, b)| b > a)
+                .collect();
         }
         Said {
             words: Transcript {
@@ -79,16 +86,17 @@ impl Said {
                 duration: super::length(project),
                 words,
             },
+            who,
             voice,
             clips,
         }
     }
 
-    /// The loudness of the voice along the timeline, silent where nobody was recorded. `None` when
+    /// The loudness of all voices along the timeline, silent where nobody was recorded. `None` when
     /// a recording has not been measured and `measure` is off.
     fn loudness(&self, dir: &Path, project: &Project, measure: bool) -> Option<Vec<f32>> {
         let rate = f64::from(loudness::RATE);
-        let mut out = vec![0.0; (self.words.duration * rate).ceil() as usize];
+        let mut out = vec![0f32; (self.words.duration * rate).ceil() as usize];
         let mut known = std::collections::BTreeMap::new();
         for clip in &self.clips {
             let levels = match known.entry(clip.asset.as_str()) {
@@ -107,10 +115,8 @@ impl Said {
             for (k, value) in out.iter_mut().enumerate().take(last).skip(first) {
                 let t = (k as f64 + 0.5) / rate;
                 let source = clip.src_in + (t - clip.start) * clip.speed;
-                *value = levels
-                    .get((source * rate) as usize)
-                    .copied()
-                    .unwrap_or_default();
+                let level = levels.get((source * rate) as usize).copied();
+                *value = value.max(level.unwrap_or_default() * clip.volume);
             }
         }
         Some(out)
@@ -126,7 +132,21 @@ impl Said {
         measure: bool,
     ) -> CutPlan {
         let levels = self.loudness(dir, project, measure).unwrap_or_default();
-        analyze::plan_cuts(&self.words, &levels, loudness::RATE, settings)
+        let settings = CutSettings {
+            keep_sounds: true,
+            ..settings.clone()
+        };
+        let mut plan = analyze::plan_cuts(&self.words, &levels, loudness::RATE, &settings);
+        // A slip of one person stays while another one talks.
+        plan.removed.retain(|cut| {
+            let words = self.words.words.iter().zip(&self.who);
+            let mut speakers = words
+                .filter(|(w, _)| w.start < cut.end && w.end > cut.start)
+                .map(|(_, who)| who);
+            let first = speakers.next();
+            cut.reason == CutReason::Silence || speakers.all(|who| Some(who) == first)
+        });
+        plan
     }
 
     /// The parts of `from..to` where a voice was recorded.
@@ -270,29 +290,6 @@ pub(super) fn clocks(times: &[(f64, f64)]) -> String {
         .join(", ")
 }
 
-/// Whether nobody hears a clip. One whose sound has a track of its own now is still heard.
-fn muted(project: &Project, clip: &Voice) -> bool {
-    let beside = project
-        .tracks
-        .iter()
-        .filter(|track| track.kind == TrackKind::Audio)
-        .flat_map(|track| &track.items)
-        .filter(|item| {
-            (item.start - clip.start).abs() < 0.01 && (item.end() - clip.end).abs() < 0.01
-        })
-        .filter_map(Item::clip)
-        .any(|sound| ops::speaks(project, sound));
-    !beside
-        && project
-            .tracks
-            .iter()
-            .filter(|track| matches!(track.kind, TrackKind::Main | TrackKind::Audio))
-            .flat_map(|track| &track.items)
-            .filter(|item| (item.start - clip.start).abs() < 1e-6)
-            .filter_map(Item::clip)
-            .any(|c| c.asset == clip.asset && c.src_in == clip.src_in && c.muted)
-}
-
 /// Words corrected in the captions replace the misheard ones, so a search, a hook and a cut see
 /// what the person sees.
 fn correct(project: &Project, words: &mut [TranscriptWord]) {
@@ -359,26 +356,35 @@ impl Scene<'_> {
 }
 
 impl Edit<'_> {
-    /// The words of the working copy. Listens first when nobody has.
+    /// The words of the working copy. Listens first to every recording nobody has listened to.
     pub(super) fn said(&mut self) -> Result<Said> {
         if self.transcripts.is_empty() {
-            if let Some(said) = Said::saved(self.scene.dir(), &self.p) {
+            let dir = self.scene.dir();
+            if !recipes::unheard(dir, &self.p).unwrap_or(true)
+                && let Some(said) = Said::saved(dir, &self.p)
+            {
                 return Ok(said);
             }
             (self.progress)("Listening to the words first");
         }
         let heard = self.listen()?;
-        Ok(Said::new(&self.p, &heard))
+        Ok(Said::new(&self.p, &heard, &[]))
     }
 
-    /// The transcripts of the working copy: those of a new draft, else the saved ones, else what
-    /// VeeCut hears now.
+    /// The transcripts of the working copy: those of a new draft and of what was added to it, else
+    /// the saved ones and what VeeCut hears now in the recordings without any.
     pub(super) fn listen(&mut self) -> Result<Vec<Transcript>> {
-        if !self.transcripts.is_empty() {
-            return Ok(self.transcripts.iter().map(|(_, t)| t.clone()).collect());
-        }
         let (ws, dir) = (self.scene.ws, self.scene.dir());
-        recipes::listen(ws, dir, &self.p, self.stop, self.progress)
+        if self.transcripts.is_empty() {
+            return recipes::listen(ws, dir, &self.p, self.stop, self.progress);
+        }
+        let mut words: Vec<Transcript> = self.transcripts.iter().map(|(_, t)| t.clone()).collect();
+        for more in recipes::heard(dir, &self.p).unwrap_or_default() {
+            if !words.iter().any(|known| known.asset == more.asset) {
+                words.push(more);
+            }
+        }
+        Ok(words)
     }
 
     /// [`Said::plan`] on the working copy, with the sound measured.

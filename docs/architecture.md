@@ -774,8 +774,9 @@ pub fn set_repeat(item: &Item, repeat: LoopAnim) -> Op;
 - A picture sticker (`list.rs`) becomes an ordinary overlay clip. Its WebP is copied into the project's
   `stickers/` folder once, so a project opens and renders without this module. The drawn ones
   (`drawn.rs`) are one shape or one text each, so their words and colours stay editable.
-- Without a `center` it takes the first of eight places in the safe area that is clear of the faces
-  (`graphics::clear_frame`), of overlays and titles at that time and of the captions.
+- Without a `center` it takes the first place in the safe area that is clear of the faces
+  (`graphics::clear_frame`), of overlays and titles at that time and of the captions. Without room it
+  gets smaller, and in the end covers as little as it can, a face least of all.
 - To add one: a line in `list.rs` with its Fluent file name, name, group and words, the closest first,
   then `python3 scripts/stickers.py`, which fetches the picture at the pinned commit.
 

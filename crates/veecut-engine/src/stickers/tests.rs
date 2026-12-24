@@ -187,6 +187,55 @@ fn stickers_keep_off_the_face_and_off_each_other() {
     let id = add(&mut titled, dir.path(), fire, &Put::at(1.0)).unwrap();
     let frame = titled.item(&id).unwrap().clip().unwrap().frame.unwrap();
     assert!(apart(&frame, &words), "over the title: {frame:?}");
+    // Close up, a face and a title leave little room: it gets smaller before it covers either.
+    let mut close = before.clone();
+    let large = |t| FaceSample {
+        t: f64::from(t),
+        x: 0.1,
+        y: 0.1,
+        w: 0.8,
+        h: 0.5,
+    };
+    let faces = (0..=10).map(large).collect();
+    close.faces.insert("grey".into(), faces);
+    let title = Op::AddText {
+        text: "Big news".into(),
+        start: 0.0,
+        duration: 5.0,
+        preset: TextPreset::Hook,
+        position: Some(Point::new(0.48, 0.74)),
+        style: None,
+        anim_in: None,
+        anim_out: None,
+        track: None,
+    };
+    let done = ops::apply(&mut close, &title).unwrap();
+    let ItemBody::Text(title) = &close.item(&done.items[0]).unwrap().body else {
+        panic!("not a text");
+    };
+    let words = graphics::text_frame(title, &close.canvas).unwrap();
+    for name in ["fire", "new"] {
+        let mut close = close.clone();
+        let sticker = find(name).unwrap();
+        let id = add(&mut close, dir.path(), sticker, &Put::at(1.0)).unwrap();
+        let frame = match &close.item(&id).unwrap().body {
+            ItemBody::Clip(clip) => clip.frame.unwrap(),
+            ItemBody::Text(text) => graphics::text_frame(text, &close.canvas).unwrap(),
+            _ => panic!("neither"),
+        };
+        let share = |other| graphics::overlap(frame, other) / (frame.w * frame.h);
+        let face = Rect {
+            x: 0.1,
+            y: 0.1,
+            w: 0.8,
+            h: 0.5,
+        };
+        assert!(
+            share(words) < 0.25,
+            "{name} on the title: {frame:?} {words:?}"
+        );
+        assert!(share(face) < 0.1, "{name} on the face: {frame:?}");
+    }
     // While somebody speaks they keep off the words as well.
     let mut spoken = before.clone();
     spoken.captions.position = 0.5;

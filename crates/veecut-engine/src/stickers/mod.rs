@@ -19,8 +19,8 @@ use crate::fsutil::write_atomic;
 use crate::graphics::{self, safe_area};
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, Animate, Asset, AssetKind, AssetRole, CaptionMode, Clip, Fit, Item, ItemBody, LoopAnim,
-    Point, Project, Rect, TrackKind,
+    Anim, Animate, Asset, AssetKind, AssetRole, Clip, Fit, Item, ItemBody, LoopAnim, Point,
+    Project, Rect, TrackKind,
 };
 
 /// The kinds a gallery sorts stickers into, in its order.
@@ -230,6 +230,9 @@ pub fn add(project: &mut Project, dir: &Path, sticker: &Sticker, put: &Put) -> R
                 let middle = Point::new(frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
                 match &mut body {
                     ItemBody::Text(text) => {
+                        if let Some(letters) = &mut text.style.size {
+                            *letters *= frame.w / size.0;
+                        }
                         text.position = Some(middle);
                         text.anim_loop = put.repeat;
                     }
@@ -370,8 +373,27 @@ fn place(
     Ok(id)
 }
 
-/// Where something of `size` goes: around `center`, or the first corner clear of the faces and of
-/// what already lies over the video then.
+/// Where one tries to put something, across and down the room there is, the best places first.
+const PLACES: [(f32, f32); 14] = [
+    (1.0, 0.1),
+    (0.0, 0.1),
+    (1.0, 0.5),
+    (0.0, 0.5),
+    (1.0, 0.85),
+    (0.0, 0.85),
+    (0.5, 0.0),
+    (0.5, 1.0),
+    (1.0, 0.3),
+    (0.0, 0.3),
+    (1.0, 0.7),
+    (0.0, 0.7),
+    (1.0, 1.0),
+    (0.0, 1.0),
+];
+
+/// Where something of `size` goes: around `center`, or a place clear of the faces, of what already
+/// lies over the video then and of the captions. Without room it gets smaller, and in the end
+/// covers as little as it can.
 fn spot(
     project: &Project,
     (from, to): (f64, f64),
@@ -387,19 +409,7 @@ fn spot(
         };
     }
     let safe = safe_area(&project.canvas);
-    let captions = &project.captions;
-    let spoken = (project.tracks.iter())
-        .filter(|track| track.kind == TrackKind::Captions && !track.hidden)
-        .flat_map(|track| &track.items)
-        .any(|item| item.start < to && item.end() > from);
-    // About where the captions are: three lines at the height the style asks for.
-    let tall = captions.size * 1.25 * 3.0;
-    let words = (spoken && captions.mode != CaptionMode::Off).then_some(Rect {
-        x: 0.0,
-        y: captions.position - tall / 2.0,
-        w: 1.0,
-        h: tall,
-    });
+    let faces = graphics::faces(project, "", (from, to));
     let taken: Vec<Rect> = (project.tracks.iter())
         .filter(|track| matches!(track.kind, TrackKind::Overlay | TrackKind::Text) && !track.hidden)
         .flat_map(|track| &track.items)
@@ -410,38 +420,41 @@ fn spot(
             ItemBody::Text(text) => graphics::text_frame(text, &project.canvas),
             _ => None,
         })
-        .chain(words)
+        .chain(graphics::captions(project, from, to))
         .collect();
-    let clear = |frame: &Rect| {
-        !taken.iter().any(|other| {
-            frame.x < other.x + other.w
-                && other.x < frame.x + frame.w
-                && frame.y < other.y + other.h
-                && other.y < frame.y + frame.h
-        })
+    // A face counts most.
+    let covers = |frame: Rect| {
+        let shared = |others: &[Rect]| -> f32 {
+            others
+                .iter()
+                .map(|other| graphics::overlap(frame, *other))
+                .sum()
+        };
+        shared(&taken) + 4.0 * shared(&faces)
     };
     // Only faces matter to `clear_frame`, so any item at that time asks for it.
     let probe = Item::new("", from, to - from, ItemBody::Adjust(Default::default()));
-    let tries = [
-        (1.0, 0.1),
-        (0.0, 0.1),
-        (1.0, 0.5),
-        (0.0, 0.5),
-        (1.0, 0.85),
-        (0.0, 0.85),
-        (0.5, 0.0),
-        (0.5, 1.0),
-    ]
-    .map(|(across, down)| {
-        let wanted = Rect {
-            x: safe.x + (safe.w - w).max(0.0) * across,
-            y: safe.y + (safe.h - h).max(0.0) * down,
-            w,
-            h,
-        };
-        graphics::clear_frame(project, &probe, wanted)
-    });
-    tries.iter().copied().find(clear).unwrap_or(tries[0])
+    let mut best = (f32::INFINITY, Rect::FULL);
+    for size in [1.0, 0.8, 0.6] {
+        let (w, h) = (w * size, h * size);
+        for (across, down) in PLACES {
+            let wanted = Rect {
+                x: safe.x + (safe.w - w).max(0.0) * across,
+                y: safe.y + (safe.h - h).max(0.0) * down,
+                w,
+                h,
+            };
+            let frame = graphics::clear_frame(project, &probe, wanted);
+            let covered = covers(frame);
+            if covered < 1e-6 {
+                return frame;
+            }
+            if covered < best.0 {
+                best = (covered, frame);
+            }
+        }
+    }
+    best.1
 }
 
 /// Whether an item of `project` is a sticker.

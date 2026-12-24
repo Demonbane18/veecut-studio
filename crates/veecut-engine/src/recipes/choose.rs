@@ -567,7 +567,7 @@ enum Wants {
 }
 
 /// The folder all of these files are in, when they are too many to name.
-fn folder<'a>(files: &[&'a PathBuf]) -> Option<&'a Path> {
+fn same_folder<'a>(files: &[&'a PathBuf]) -> Option<&'a Path> {
     let folder = files.first()?.parent()?;
     let same = files.iter().all(|file| file.parent() == Some(folder));
     (files.len() > 6 && same).then_some(folder)
@@ -615,7 +615,8 @@ fn need(ws: &Workspace, req: &EditRequest, wants: Wants) -> Need {
         Wants::Footage => (
             "videos or pictures",
             None,
-            match folder(&seen().collect::<Vec<_>>()).filter(|folder| **folder != *ws.inbox()) {
+            match same_folder(&seen().collect::<Vec<_>>()).filter(|folder| **folder != *ws.inbox())
+            {
                 Some(folder) => vec![shown(&folder.to_path_buf())],
                 None => seen().map(shown).collect(),
             },

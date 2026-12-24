@@ -971,6 +971,7 @@ mod tests {
         fn draw(&mut self, events: Vec<egui::Event>) {
             let studio = &mut self.studio;
             self.stage.frame(events, |ui| {
+                studio.poll_browser(ui.ctx());
                 studio.poll_welcome(ui.ctx());
                 studio.welcome(ui);
             });

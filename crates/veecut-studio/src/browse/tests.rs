@@ -78,6 +78,9 @@ fn a_click_adds_at_the_playhead_and_one_undo_takes_it_away() {
     ] {
         rig.studio.seek(1.0);
         open(&mut rig, tab);
+        if tab == "Text" {
+            open(&mut rig, "Basic");
+        }
         // Looking at a card changes nothing.
         let over = place(&rig, card);
         for _ in 0..4 {
@@ -125,6 +128,7 @@ fn another_style_right_after_replaces_the_first_and_the_plus_adds() {
     let mut rig = rig();
     rig.studio.seek(1.0);
     open(&mut rig, "Text");
+    open(&mut rig, "Basic");
     rig.click("Label", false);
     rig.click("Quote", false);
     let items = added(&rig);
@@ -322,6 +326,7 @@ fn a_title_and_what_is_typed_in_it_leave_the_captions_alone() {
 
     rig.studio.seek(4.0);
     open(&mut rig, "Text");
+    open(&mut rig, "Basic");
     rig.click("Title", false);
     for _ in 0..3 {
         rig.frame(vec![]);

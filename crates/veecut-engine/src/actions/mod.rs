@@ -35,7 +35,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 
 use crate::generate::Stop;
-use crate::project::{Color, Project, VideoKind};
+use crate::project::{Color, Item, Project, VideoKind};
 use crate::recipes::CANCELLED;
 use crate::transcript::Transcript;
 use crate::workspace::Workspace;
@@ -302,7 +302,8 @@ fn run_after(
         progress,
         stop,
     };
-    if edit.p.main().items.is_empty() {
+    // A voice with captions is an edit too, also before there are pictures to it.
+    if edit.p.duration() <= 0.0 {
         bail!("Add a video first; this edit is still empty.");
     }
     edit.gate()?;
@@ -514,8 +515,10 @@ fn unknown(id: &str) -> String {
     )
 }
 
+/// Where the picture ends. A voice with captions and no picture yet is as long as they are.
 fn length(p: &Project) -> f64 {
-    p.main().items.last().map_or(0.0, |item| item.end())
+    let picture = p.main().items.last().map(Item::end);
+    picture.unwrap_or_else(|| p.duration())
 }
 
 /// "1:09"

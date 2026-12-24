@@ -67,7 +67,7 @@ pub fn suggest(scene: &Scene, limit: usize) -> Vec<Suggestion> {
     };
     let p = scene.project;
     let end = super::length(p);
-    if p.main().items.is_empty() {
+    if end <= 0.0 {
         return Vec::new();
     }
     let kind = p.kind;

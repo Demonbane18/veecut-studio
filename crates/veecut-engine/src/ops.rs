@@ -474,10 +474,17 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
                     .unwrap_or_else(|| add_track(p, TrackKind::Text, None))?,
             };
             let id = p.new_id("text");
+            // A name tag and an end card come without a box, unless one was asked for.
+            let mut style = style.clone().unwrap_or_default();
+            if style.background.is_none() {
+                let new = preset.new_style();
+                style.background = new.background;
+                style.stroke = style.stroke.or(new.stroke);
+            }
             let mut text = Text {
                 text: text.clone(),
                 preset: *preset,
-                style: style.clone().unwrap_or_default(),
+                style,
                 position: *position,
                 anim_in: anim_in.unwrap_or(preset.default_anim()),
                 anim_out: anim_out.unwrap_or(preset.default_anim()),
@@ -1377,7 +1384,8 @@ pub fn set_pointer(doc: &mut Value, path: &str, value: Value) -> Result<()> {
 mod tests {
     use super::*;
     use crate::project::{
-        Adjust, Asset, Blend, Canvas, Caption, Ease, Key, Motion, Shape, ShapeKind, VideoKind,
+        Adjust, Asset, Blend, Canvas, Caption, Color, Ease, Key, Motion, Shape, ShapeKind,
+        VideoKind,
     };
     use crate::render::math::Pose;
 
@@ -1773,6 +1781,42 @@ mod tests {
         )
         .unwrap();
         p
+    }
+
+    #[test]
+    fn a_name_tag_and_an_end_card_get_a_box_only_when_asked_for_one() {
+        let dark = TextStyle {
+            background: Some(Color::BLACK),
+            ..TextStyle::default()
+        };
+        for preset in [TextPreset::LowerThird, TextPreset::Cta] {
+            for (style, box_) in [
+                (None, 0),
+                (Some(TextStyle::default()), 0),
+                (Some(dark.clone()), 255),
+            ] {
+                let mut p = project();
+                let done = apply(
+                    &mut p,
+                    &Op::AddText {
+                        text: "Ana Cruz".into(),
+                        start: 1.0,
+                        duration: 2.0,
+                        preset,
+                        position: None,
+                        style,
+                        anim_in: None,
+                        anim_out: None,
+                        track: None,
+                    },
+                )
+                .unwrap();
+                let ItemBody::Text(text) = &p.item(&done.items[0]).unwrap().body else {
+                    unreachable!()
+                };
+                assert_eq!(text.style.background.unwrap().a, box_, "{preset:?}");
+            }
+        }
     }
 
     #[test]

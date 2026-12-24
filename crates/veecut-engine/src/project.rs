@@ -2147,6 +2147,15 @@ impl TextPreset {
         }
     }
 
+    /// What a new text of this kind starts with. A name tag and an end card stand on the picture
+    /// without a box; the dark one their preset has is for the edits that were made with it.
+    pub fn new_style(self) -> TextStyle {
+        match self {
+            Self::LowerThird | Self::Cta => TextStyle::unboxed(),
+            _ => TextStyle::default(),
+        }
+    }
+
     /// Default entrance for `add_text`. Display words and native animated devices cut on hard.
     pub fn default_anim(self) -> Anim {
         match self {
@@ -2329,6 +2338,17 @@ pub struct TextStyle {
     /// also shows `stroke` and `background` once this is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<bool>,
+}
+
+impl TextStyle {
+    /// Letters that read on any picture by their outline and shadow, without a box.
+    pub fn unboxed() -> Self {
+        Self {
+            background: Some(Color::BLACK.with_alpha(0)),
+            stroke: Some(0.09),
+            ..Self::default()
+        }
+    }
 }
 
 /// On-screen text. Wrap words in `*asterisks*` to draw them in the accent color.
@@ -2693,6 +2713,7 @@ impl Project {
     fn needs_v5(&self) -> bool {
         self.canvas.backdrop.is_some()
             || self.look.filter.is_some()
+            || self.captions.fixed
             || self.assets.iter().any(|a| a.kind == AssetKind::Lut)
             || self.tracks.iter().any(|track| {
                 track.locked || track.items.iter().any(|item| item.needs_v5(track.kind))
@@ -2713,7 +2734,6 @@ impl Project {
         {
             return ANCHORED_NOTES_VERSION;
         }
-            || self.captions.fixed
         if self.style.is_some()
             || self
                 .tracks

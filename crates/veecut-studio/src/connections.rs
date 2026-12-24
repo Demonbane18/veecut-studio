@@ -324,7 +324,7 @@ impl Services {
             let first = self.connections.drawn.is_none();
             self.connections.drawn.get_or_insert_with(Instant::now);
             // The same height whatever is open inside, so no card moves away from the pointer.
-            let height = (ctx.content_rect().height() - 110.0).clamp(180.0, 580.0);
+            let height = (ctx.content_rect().height() - 110.0).clamp(180.0, 720.0);
             let dialog = kit::dialog(ctx, "Connections", 560.0, |ui| {
                 let mut scroll = egui::ScrollArea::vertical()
                     .auto_shrink([false, false])

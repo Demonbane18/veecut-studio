@@ -35,6 +35,10 @@ const UNFIT: &str = "logo icon map chart graph diagram infographic statistics ow
     award prize winner ceremony conference wikimania workshop lecture seminar cover sign signage \
     advertisement patent font alphabet manuscript coat emblem svg pdf";
 
+/// Words of museums and old places. Somebody who speaks of a bowl means one from the kitchen.
+const OLD: &str = "museum century ancient antique roman medieval dynasty tomb excavation \
+    archaeological archaeology neolithic egyptian greek ottoman victorian heritage geograph";
+
 /// A stretch of the video and what a picture there would show.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Place {
@@ -149,11 +153,14 @@ fn fits(c: &Candidate, query: &Query, upright: bool, film: bool) -> Option<i32> 
         .collect();
     let has = |wanted: &str| words.iter().any(|word| singular(word) == singular(wanted));
     let asked = || query.ask.split([' ', '-']).filter(|word| word.len() > 2);
+    let old = if query.everyday { OLD } else { "" };
+    let mut unfit = [UNFIT, old]
+        .into_iter()
+        .flat_map(str::split_ascii_whitespace);
     if words
         .iter()
         .any(|word| UNSAFE.iter().any(|no| word.starts_with(no)))
-        || (UNFIT.split_ascii_whitespace())
-            .any(|no| has(no) && !asked().any(|word| singular(word) == no))
+        || unfit.any(|no| has(no) && !asked().any(|word| singular(word) == no))
     {
         return None;
     }
@@ -498,10 +505,10 @@ mod tests {
         let said = spoken(LOST);
         let places = places(&said, 11.2, Share::WORDS);
         let word = |place: &Place| said.words[place.subject.word].text.as_str();
-        // Two follow each other too fast here: "wallet, earphones" are 0.4 s apart.
+        // "door" is the last word of its sentence and "wallet" is over at once.
         assert_eq!(
             places.iter().map(word).collect::<Vec<_>>(),
-            ["bowl", "door.", "Keys,", "earphones,", "phone"]
+            ["bowl", "Keys,", "earphones,", "phone"]
         );
         assert_eq!(places[0].from, 4.0, "from the start of its sentence");
         for pair in places.windows(2) {
@@ -526,7 +533,7 @@ mod tests {
         let search = |query: &str, options: &SearchOptions| {
             asked.push((query.into(), options.providers.len()));
             let answer = match query {
-                "philippine peso" => vec![
+                "philippine peso banknote" => vec![
                     candidate("commons:1", "SAVE Award winner with a peso"),
                     candidate("commons:2", "Philippine peso"),
                     candidate("commons:3", "Peso bills in a hand at the market"),
@@ -559,7 +566,7 @@ mod tests {
         let queries: Vec<&str> = asked.iter().map(|(query, _)| query.as_str()).collect();
         let once: HashSet<&str> = queries.iter().copied().collect();
         assert_eq!(queries.len(), once.len(), "{queries:?}");
-        assert!(queries.contains(&"house keys") && queries.contains(&"keys"));
+        assert!(queries.contains(&"key ring") && queries.contains(&"keys"));
         assert_eq!(
             (asked[0].1, asked[3].1),
             (2, 1),
@@ -583,6 +590,7 @@ mod tests {
         for no in [
             "Smartphone ownership in 2013",
             "Leaflet that asks for a smartphone",
+            "Phone in the museum of Salisbury",
             "Phoneme chart",
             "Child molester with a phone",
         ] {

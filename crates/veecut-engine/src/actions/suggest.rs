@@ -189,7 +189,7 @@ pub fn suggest(scene: &Scene, limit: usize) -> Vec<Suggestion> {
     }
     if talks && pictures::missing(p) {
         let where_from = "asks free picture sites for your words";
-        list.add(97, "find_pictures", "Find pictures", where_from, &[]);
+        list.add(99, "find_pictures", "Find pictures", where_from, &[]);
     }
     let silent = sound::silent_moments(p).len();
     if silent > 0 {

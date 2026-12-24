@@ -23,13 +23,13 @@ pub(crate) enum Topic {
 #[rustfmt::skip]
 const THINGS: &[(Topic, &[(&str, &str)])] = &[
     (Topic::Home, &[
-        ("keys key susi", "house keys"),
+        ("keys key susi", "key ring"),
         ("wallet wallets pitaka", "leather wallet"),
         ("bag bags backpack purse", "backpack"),
-        ("door doors doorway pinto", "front door"),
+        ("door doors doorway pinto", "wooden door"),
         ("window windows bintana", "house window"),
-        ("bowl bowls mangkok", "bowl on table"),
-        ("bed beds bedroom kama kwarto", "bedroom bed"),
+        ("bowl bowls mangkok", "empty bowl"),
+        ("bed beds bedroom kama kwarto", "bedroom"),
         ("pillow pillows unan", "pillow"),
         ("house houses home bahay tahanan", "house"),
         ("kitchen kusina", "kitchen"),
@@ -47,7 +47,7 @@ const THINGS: &[(Topic, &[(&str, &str)])] = &[
     ]),
     (Topic::Money, &[
         ("money cash pera salapi bayad gastos kita sweldo sahod", "cash money"),
-        ("peso pesos piso ₱", "philippine peso"),
+        ("peso pesos piso ₱", "philippine peso banknote"),
         ("dollar dollars $", "dollar bills"),
         ("coin coins barya sukli", "coins"),
         ("savings piggy alkansya ipon mag-ipon nag-iipon makaipon makapag-ipon pag-iipon", "piggy bank"),
@@ -411,15 +411,20 @@ pub(crate) fn subjects(words: &[&str]) -> Vec<Subject> {
                 },
             });
         } else if let Some(name) = name {
-            let mut last = i;
-            // "Kennedy Space Center" is one name.
-            while last + 1 < words.len()
-                && !stops(words[last])
-                && names.iter().any(|(at, _)| *at == last + 1)
-            {
+            // "Kennedy Space Center" and "Lunar Reconnaissance Orbiter" are one name each.
+            let capital = |at: usize| words[at].starts_with(char::is_uppercase);
+            let (mut first, mut last) = (i, i);
+            while last + 1 < words.len() && !stops(words[last]) && capital(last + 1) {
                 last += 1;
             }
-            let whole = said[i..=last].join(" ");
+            while first > 1
+                && !stops(words[first - 1])
+                && capital(first - 1)
+                && !ends_sentence(words[first - 2])
+            {
+                first -= 1;
+            }
+            let whole = said[first..=last].join(" ");
             let query = |ask: &str| Query::plain(ask.into());
             let mut tries = vec![query(&whole)];
             tries.extend((whole != *name).then(|| query(name)));
@@ -545,6 +550,7 @@ fn says_which(word: &str) -> bool {
     word.chars().count() >= 5
         && word.chars().all(char::is_alphabetic)
         && !word.ends_with("ly")
+        && !word.ends_with("ed")
         && !super::documentary::filler(word)
         && ![
             TIMES,
@@ -589,6 +595,10 @@ fn noun(words: &[&str], said: &[String], i: usize) -> bool {
         return said[i].ends_with('s')
             && matches!(after, Some("are" | "were" | "have" | "can" | "will"));
     };
+    // "They carried spears."
+    if said[before].ends_with("ed") && said[i].ends_with('s') {
+        return true;
+    }
     let near = |at: usize| listed(BEFORE_NOUN, &said[at]);
     // With one word in between: "the hidden village", "by huge boulders".
     let between = |at: usize| {
@@ -656,7 +666,7 @@ mod tests {
                 .find(|(said, _)| said == word)
                 .map(|a| a.1.as_str())
         };
-        assert_eq!(of("₱50"), Some("philippine peso"));
+        assert_eq!(of("₱50"), Some("philippine peso banknote"));
         assert_eq!(of("mag-ipon"), Some("piggy bank"));
         assert_eq!(of("bayad"), Some("cash money"));
         assert_eq!(of("bank"), Some("bank building"));

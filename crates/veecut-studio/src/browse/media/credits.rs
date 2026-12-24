@@ -1,4 +1,4 @@
-//! Rights: every found file with its licence, a tick when it is fine to publish, and the credits
+//! Credits: every found file with its licence, a tick when it is fine to publish, and the credits
 //! for the description.
 use super::*;
 use crate::app::documentary::source_set;
@@ -19,16 +19,10 @@ fn mark(ui: &mut egui::Ui, icon: Icon, color: egui::Color32) {
 }
 
 impl Studio {
-    /// The list. True when the person wants to find footage.
-    pub(super) fn rights(&mut self, ui: &mut egui::Ui) -> bool {
-        let Some(doc) = &self.document else {
-            return false;
-        };
+    /// The list, once something was found.
+    pub(super) fn credits(&mut self, ui: &mut egui::Ui) {
+        let Some(doc) = &self.document else { return };
         let project = &doc.project;
-        if project.sources.is_empty() {
-            let words = "No found footage to check";
-            return kit::empty(ui, Icon::SHIELD_CHECK, words, Some("Find footage"));
-        }
         let blocked = project
             .sources
             .values()
@@ -164,6 +158,5 @@ impl Studio {
                 _ => self.notice("The source page is not a web address."),
             },
         }
-        false
     }
 }

@@ -1196,11 +1196,9 @@ mod tests {
             made.unwrap().0
         };
         // As they were finished.
-        let projects = [2, 10, 1].map(make).to_vec();
-        screen.studio.show_first_cut(EditReport {
-            projects,
-            ..Default::default()
-        });
+        let mut report = EditReport::default();
+        report.projects.extend([2, 10, 1].map(make));
+        screen.studio.show_first_cut(report);
         let names = ["Talk clip 1", "Talk clip 2", "Talk clip 10", "Earlier"];
         assert_eq!(screen.names(), names);
     }

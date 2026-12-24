@@ -1352,6 +1352,7 @@ mod tests {
             self.stage.frame(events, |ui| {
                 services.poll(ui.ctx(), ws);
                 services.skills_window(ui.ctx(), ws, None);
+                services.connections_window(ui.ctx(), ws);
             });
         }
 
@@ -1475,6 +1476,32 @@ mod tests {
         for root in skills.ws.skill_dirs() {
             assert!(root.join("zebra-look/veecut.toml").is_file());
         }
+    }
+
+    #[test]
+    fn a_skill_without_a_look_is_with_the_agents() {
+        if !super::super::isolated(module_path!(), "a_skill_without_a_look_is_with_the_agents") {
+            return;
+        }
+        let mut skills = Skills::open();
+        assert!(!skills.sees("VeeCut"), "nothing to see on a video");
+        let dir = skills.ws.root.join("../downloads/reel-writer");
+        fs::create_dir_all(&dir).unwrap();
+        let about = "---\nname: reel-writer\ndescription: Writes hooks.\n---\nSteps\n";
+        fs::write(dir.join("SKILL.md"), about).unwrap();
+        skills.add(dir.to_str().unwrap());
+        assert!(!skills.sees("Reel Writer"));
+        skills.click("Show it");
+        assert!(!skills.services.skills_open());
+        assert!(skills.sees("Reel Writer") && skills.sees("Folder  reel-writer"));
+        skills.click("More for Reel Writer");
+        skills.click("Remove");
+        assert!(skills.sees("Remove Reel Writer?"));
+        skills.click("Remove");
+        skills.settle();
+        assert!(!skills.sees("Reel Writer") && skills.sees("More for VeeCut"));
+        skills.click("Find more");
+        assert!(skills.services.skills_open() && !skills.services.connections.open);
     }
 
     #[test]

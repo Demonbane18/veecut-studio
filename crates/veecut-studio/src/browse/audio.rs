@@ -558,6 +558,28 @@ mod tests {
     }
 
     #[test]
+    fn a_mood_searches_the_free_music_and_a_second_press_brings_the_lists_back() {
+        let name = "a_mood_searches_the_free_music_and_a_second_press_brings_the_lists_back";
+        let found = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(&found, r#"{"candidates":[],"warnings":[]}"#).unwrap();
+        let found = found.path().to_str().unwrap();
+        if !testing::with_ffmpeg(module_path!(), name, &[("VEECUT_STUDIO_FOUND", found)]) {
+            return;
+        }
+        let mut rig = studio();
+        rig.frame(vec![]);
+        rig.click("Chill", false);
+        until(&mut rig, "the search", |s| {
+            s.browse.audio.music.finder.empty_handed()
+        });
+        assert_eq!(rig.studio.browse.audio.music.finder.query, "Chill");
+        rig.frame(vec![]);
+        assert!(rig.sees("Nothing found. Try other words."));
+        rig.click("Chill", false);
+        assert!(!rig.studio.browse.audio.music.finder.open());
+    }
+
+    #[test]
     fn a_take_is_heard_kept_and_never_lost() {
         let name = "a_take_is_heard_kept_and_never_lost";
         let mic = tempfile::tempdir().unwrap();

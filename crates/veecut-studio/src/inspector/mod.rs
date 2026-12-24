@@ -803,6 +803,66 @@ mod tests {
     }
 
     #[test]
+    fn the_caption_looks_stand_once_on_the_screen() {
+        let mut desk = Desk::new(&["page"]);
+        let page = ItemBody::Caption(Caption {
+            words: vec![Word {
+                text: "Hello".into(),
+                start: 0.0,
+                end: 1.0,
+                emphasis: false,
+            }],
+        });
+        let track = desk.project.track_of_kind(TrackKind::Captions).unwrap();
+        let page = Item::new("page", 0.0, 6.0, page);
+        desk.project.tracks[track].items.push(page);
+        desk.click("Style");
+        desk.frame(vec![]);
+        assert!(desk.sees("Big yellow") && desk.sees("Animation"));
+        // The browser shows the same ones, larger.
+        desk.state.looks_open = true;
+        desk.frame(vec![]);
+        desk.frame(vec![]);
+        assert!(!desk.sees("Big yellow") && desk.sees("Animation"));
+    }
+
+    /// Words behind a person are as large as the picture lets them be, and say how large that is
+    /// once somebody takes over.
+    #[test]
+    fn words_that_fit_themselves_keep_their_size_when_somebody_takes_over() {
+        let mut desk = Desk::new(&["title"]);
+        if let ItemBody::Text(text) = &mut desk.project.item_mut("title").unwrap().body {
+            (text.text, text.preset) = ("WONDERFUL".into(), TextPreset::Mega);
+        }
+        let width = |desk: &Desk| {
+            let keyed = HashSet::new();
+            let scene = place::tests::scene(&desk.project, &keyed, 1.0);
+            let (kind, item) = scene.find("title").unwrap();
+            scene.place(kind, item).unwrap().width
+        };
+        let before = width(&desk);
+        desk.frame(vec![]);
+        desk.frame(vec![]);
+        assert!(!desk.sees("Size"), "VeeCut chooses it");
+        desk.click("Auto size");
+        let ItemBody::Text(text) = &desk.item("title").body else {
+            unreachable!()
+        };
+        let size = text.style.size.unwrap();
+        assert!((0.03..0.2).contains(&size), "{size}");
+        assert!(
+            (width(&desk) - before).abs() < 0.05,
+            "{before} {}",
+            width(&desk)
+        );
+        desk.frame(vec![]);
+        desk.frame(vec![]);
+        assert!(desk.sees("Size"));
+        desk.click("Auto size");
+        assert!((width(&desk) - before).abs() < 1e-3);
+    }
+
+    #[test]
     fn a_title_turns_red_beside_its_words() {
         let mut desk = Desk::new(&["title"]);
         desk.click("Red");

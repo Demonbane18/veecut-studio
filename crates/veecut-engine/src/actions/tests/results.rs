@@ -1071,6 +1071,18 @@ fn suggestions_follow_the_edit() {
     );
     assert!(of("tutorial").contains(&"speed_silence"));
     assert_eq!(of("trip"), ["fill_sides", "cut_to_beat", "cinematic"]);
+    // Without a line that would do as a hook, the words of a title are the person's own.
+    let vague = desk();
+    let mut words = vague.words();
+    for word in &mut words.words {
+        word.text = plain(&word.text);
+    }
+    words
+        .save(&vague.file.with_file_name("transcript.json"))
+        .unwrap();
+    let offered: Vec<_> = suggest(&vague.scene(0.0, &[]), 50);
+    let has = |id: &str| offered.iter().any(|s| s.action == id);
+    assert!(has("add_title") && !has("add_hook"), "{offered:?}");
     // A selected caption is what the person is working on.
     let desk = desk();
     let page = vec![crate::captions::current(&desk.p)[0].id.clone()];

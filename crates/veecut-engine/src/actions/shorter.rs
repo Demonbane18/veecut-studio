@@ -331,22 +331,26 @@ fn lines(
 ) -> Vec<Unit> {
     let words = &said.words.words;
     let mut sentences = analyze::whole_sentences(&said.words);
-    // What is said again later is cut with the pauses.
+    let strong = analyze::strengths(&said.words, &sentences);
+    let mut strong = strong.into_iter();
+    // What is said again later is cut with the pauses, and nobody misses a line that breaks off.
+    let mut lines = Vec::with_capacity(sentences.len());
     sentences.retain(|sentence| {
         let (from, to) = said.time(&(sentence.first..sentence.end_word));
-        trimmed(trims, from, to) < 0.7 * (to - from)
+        let line = strong.next().expect("one for each sentence");
+        let stays = !line.breaks_off && trimmed(trims, from, to) < 0.7 * (to - from);
+        if stays {
+            lines.push(line);
+        }
+        stays
     });
-    let strong = analyze::strengths(&said.words, &sentences);
     let opening = opening(&sentences, kind);
     let mut units = Vec::new();
-    for (at, (sentence, line)) in sentences.iter().zip(strong).enumerate() {
+    for (at, (sentence, line)) in sentences.iter().zip(lines).enumerate() {
         // "Yeah, absolutely." is not the whole answer yet.
         let asked = units.last().is_some_and(|unit: &Unit| unit.leads);
         let short = sentence.end_word - sentence.first < 5;
         let leads = line.leads || sentence.text.trim_end().ends_with(',') || (asked && short);
-        // "I am..." and then something else.
-        let broken = short && sentence.text.trim_end().ends_with(['…', ',']);
-        let broken = broken || short && sentence.text.trim_end().ends_with("...");
         let mut first = sentence.first;
         for i in sentence.first..sentence.end_word {
             let last = i + 1 == sentence.end_word;
@@ -365,7 +369,7 @@ fn lines(
                 from,
                 to,
                 len: (to - from - trimmed(trims, from, to)).max(0.1) + 0.2,
-                worth: if broken { -1.0 } else { line.score },
+                worth: line.score,
                 follows: line.follows || first > sentence.first,
                 leads: last && leads,
                 begins: if first > sentence.first {
@@ -882,8 +886,8 @@ mod tests {
             unit(5.0, 0.0, false, true),
             unit(5.0, 0.1, false, false),
             unit(5.0, 1.0, true, false),
+            unit(5.0, 0.5, false, false),
             unit(5.0, 0.3, false, false),
-            unit(5.0, 0.2, false, false),
         ];
         // The strongest line leans on a weak one, and there is no room for both.
         let kept = choose(&units, 10.0).unwrap();

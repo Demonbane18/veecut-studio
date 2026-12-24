@@ -112,7 +112,7 @@ pub fn highlights(
                     + 0.12 * density
                     + 0.05 * energy
                     - 0.004 * (kept - 38.0).abs()
-                    - 0.2 * apart;
+                    - 0.3 * apart;
                 let mut clip = Highlight {
                     start,
                     end,
@@ -131,6 +131,10 @@ pub fn highlights(
                 }
                 if last.turns() {
                     score -= 0.08;
+                }
+                // "The room is different." is only how the answer begins.
+                if talk.answers(k) && end - last.sentence.start < 5.0 {
+                    score -= 0.15;
                 }
                 let mut reason = hook.1.clone();
                 if density >= 0.5 {
@@ -183,6 +187,8 @@ pub struct Strength {
     pub score: f64,
     /// It opens mid-thought ("And that's why…"), so it needs the sentence before it.
     pub follows: bool,
+    /// "I am..." and then something else.
+    pub breaks_off: bool,
     /// It answers a question asked just before it.
     pub answers: bool,
     /// It asks something, or leads up to a question, so it needs the sentence after it.
@@ -212,6 +218,7 @@ pub fn strengths(transcript: &Transcript, sentences: &[Sentence]) -> Vec<Strengt
                 score: 0.6 * hook(&sentence.text).0 + 0.4 * density,
                 follows: stands_alone(&sentence.text) == 0.0,
                 answers: talk.answers(at),
+                breaks_off: line.breaks_off(),
                 leads: line.asks() || leads_up(),
                 begins: talk.begins(at),
             }

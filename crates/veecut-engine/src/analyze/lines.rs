@@ -270,6 +270,12 @@ pub fn stands_alone(text: &str) -> f64 {
         }
         worth -= 0.45;
     }
+    if matches!(
+        rest[..],
+        ["as", "you" | "i" | "we", "said" | "mentioned", ..]
+    ) {
+        return 0.0;
+    }
     // An example is one of something.
     let example = |pair: &[&str]| matches!(pair, ["for", "example" | "instance"]);
     if rest.windows(2).take(3).any(example) || rest.iter().take(3).any(|word| *word == "halimbawa")
@@ -402,6 +408,12 @@ impl Line {
 
     pub fn ends(&self) -> bool {
         ended(&self.sentence.text)
+    }
+
+    /// "I am..." and then something else.
+    pub fn breaks_off(&self) -> bool {
+        let text = self.sentence.text.trim_end();
+        self.tokens.len() < 4 && (text.ends_with("...") || text.ends_with('…'))
     }
 
     /// It only reacts to what somebody else said.
@@ -570,7 +582,7 @@ impl Talk {
     /// How much a clip falls apart when it goes on across the start of each line, 0 to 1: after a
     /// long silence with something else on the other side, or into the next question.
     pub fn breaks(&self) -> Vec<f64> {
-        const LONG: f64 = 3.0;
+        const LONG: f64 = 2.0;
         let lines = &self.lines;
         let topics = |lines: &[Line]| {
             let mut topics: Vec<usize> = lines.iter().flat_map(|l| l.topics.clone()).collect();

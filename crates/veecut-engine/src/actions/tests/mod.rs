@@ -146,5 +146,6 @@ impl Desk {
 mod more;
 mod requests;
 mod results;
+mod talks;
 mod times;
 mod words;

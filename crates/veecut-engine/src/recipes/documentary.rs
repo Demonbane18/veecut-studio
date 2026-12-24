@@ -1829,10 +1829,10 @@ fn mega_words(
     }
     if !matte::ready() {
         job.report.review.push(format!(
-            "For the huge red word behind your head (Editor V1's mega word), run `veecut cutout --at {:.2} --dur {:.2} --mega \"{}\"` once; it downloads the cut-out model the first time.",
+            "For the huge red word behind your head (Editor V1's mega word), run `veecut cutout --at {:.2} --dur {:.2} --mega {}` once; it downloads the cut-out model the first time.",
             candidates[0].0,
             candidates[0].1 - candidates[0].0,
-            candidates[0].2
+            super::quoted(&candidates[0].2)
         ));
         return Vec::new();
     }

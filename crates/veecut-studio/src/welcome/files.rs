@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use eframe::egui;
-use veecut_engine::{media, recipes::sample};
+use veecut_engine::{media, recipes::sample, workspace::read_words};
 
 use super::super::{InboxKind, filename, inbox_kind};
 
@@ -222,10 +222,9 @@ fn read(paths: Vec<PathBuf>, send: &mpsc::Sender<Found>) -> Result<(), mpsc::Sen
     }
     // One text is a script; there is one field for it.
     if let Some(text) = texts.first() {
-        let words = std::fs::read_to_string(text);
-        tell(match words {
+        tell(match read_words(text) {
             Ok(words) => Found::Words(words),
-            Err(_) => Found::Problem(format!("{} is not a plain text file.", filename(text))),
+            Err(error) => Found::Problem(error.to_string()),
         })?;
     }
     for path in all {

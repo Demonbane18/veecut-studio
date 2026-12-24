@@ -500,7 +500,7 @@ impl FilterLook {
             Self::Cinema => "Cinema",
             Self::Night => "Night",
             Self::Pastel => "Pastel",
-            Self::Lut { .. } => "LUT file",
+            Self::Lut { .. } => "Color file",
         }
     }
 }

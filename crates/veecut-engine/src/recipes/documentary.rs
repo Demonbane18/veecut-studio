@@ -12,7 +12,7 @@ use anyhow::{Result, bail};
 use super::speech::{
     cut_summary, lay_voice, narration_cuts, note_reviews, set_focus, source_video, stem,
 };
-use super::{Job, add_captions, audio_files, pcm, track_face};
+use super::{Job, add_captions, pcm, track_face};
 use crate::analyze;
 use crate::fix::{Fix, Stuck};
 use crate::footage::{self, MediaKind, Provider, SearchOptions};
@@ -1902,7 +1902,7 @@ fn face_through(p: &Project, from: f64, to: f64) -> bool {
     found >= ((s1 - s0) / step).floor().max(1.0) as usize
 }
 
-/// The bed: the requested file, else the first file in my-sounds/music. Runs from frame 0 at a
+/// The bed: what was requested, else the first file in my-sounds/music. Runs from frame 0 at a
 /// fixed level under the voice (not ducked), with the punchline cut and the black-card pulls.
 fn music_bed(
     job: &mut Job,
@@ -1912,13 +1912,11 @@ fn music_bed(
     punch: Option<&(f64, f64, String)>,
     pulls: &[(f64, f64)],
 ) -> Result<Option<String>> {
-    let file = match &job.req.music {
-        Some(f) => Some(f.clone()),
-        None => audio_files(&job.ws.root.join("my-sounds/music"))
-            .into_iter()
-            .next(),
+    let own = || super::first_audio(&job.ws.root.join("my-sounds/music"));
+    let asked = job.asked_music(dir, p.duration())?;
+    let Some(file) = asked.or_else(own) else {
+        return Ok(None);
     };
-    let Some(file) = file else { return Ok(None) };
     let id = job.ws.add_asset(p, dir, &file, AssetRole::Music)?;
     let asset_len = p.asset(&id).map(|a| a.duration).unwrap_or(0.0);
     let total = p.duration();

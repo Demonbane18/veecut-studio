@@ -95,6 +95,8 @@ pub(crate) struct Inspector {
     /// A clip tool is at work; how strongly it blurs what is behind the person when it does that,
     /// 0 for taking it away.
     pub dressing: Option<Option<f32>>,
+    /// The browser shows the caption looks, so the captions of the edit do not show them again.
+    pub looks_open: bool,
     /// Several things are selected, so nothing about one of them alone.
     many: bool,
     pictures: Pictures,
@@ -845,7 +847,7 @@ mod tests {
         let repeat = |desk: &Desk| stickers::repeat(desk.item("pip"));
         assert_eq!((repeat(&desk), desk.steps), (LoopAnim::Wiggle, 1));
         assert!(desk.sees("Scale") && desk.sees("Mirror"));
-        for name in ["Fit", "Corners", "Background", "Shape", "Color", "Speed"] {
+        for name in ["Fit", "Corners", "Background", "Mask", "Color", "Speed"] {
             assert!(!desk.sees(name), "{name}");
         }
         desk.click("Still");
@@ -951,7 +953,7 @@ mod tests {
         assert_eq!(desk.steps, 1);
 
         // A circle is round on a tall video.
-        desk.click("Shape").click("Circle");
+        desk.click("Mask").click("Circle");
         let shape = desk.item("base").clip().unwrap().shape.unwrap();
         let canvas = &desk.project.canvas;
         let sides = [

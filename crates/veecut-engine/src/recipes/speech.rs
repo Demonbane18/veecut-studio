@@ -539,7 +539,7 @@ pub(super) fn podcast(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<(
         punch_ins(&mut p, &transcript, Camera::for_kind(VideoKind::Podcast));
         job.report
             .summary
-            .push("One camera: natural cuts with gentle punch-ins".into());
+            .push("One camera: natural cuts with gentle zooms".into());
     } else {
         progress("Syncing cameras");
         let mut offsets = Vec::new();

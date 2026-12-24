@@ -210,7 +210,7 @@ pub fn suggest(scene: &Scene, limit: usize) -> Vec<Suggestion> {
             .map(|i| i.duration)
             .fold(0.0, f64::max);
         if !zoomed && said.is_some() && longest > 7.0 && kind != Vlog {
-            list.add(66, "punch_ins", "Add punch-ins", "zooms as you talk", &[]);
+            list.add(66, "punch_ins", "Add zooms", "in and out as you talk", &[]);
         }
     }
     if on_camera

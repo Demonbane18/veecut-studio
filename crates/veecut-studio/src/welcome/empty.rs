@@ -125,8 +125,8 @@ mod tests {
         // One way in, not three of the same, and no settings for a video that is not there.
         let ways = rig.parts.iter().filter(|part| part.name == "Import");
         assert_eq!(ways.count(), 1);
-        assert!(rig.sees("Try the sample") && rig.sees("Shape"));
-        assert!(!rig.sees("Canvas") && !rig.sees("Clean up voices"));
+        assert!(rig.sees("Try the sample") && rig.sees("Ratio"));
+        assert!(!rig.sees("Canvas") && !rig.sees("Clean voice"));
 
         rig.hold(files.clone());
         until(&mut rig, "the drop", |s| !s.drops.importing());

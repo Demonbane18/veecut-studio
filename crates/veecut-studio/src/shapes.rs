@@ -1,4 +1,4 @@
-//! The shapes a video can have, called the same wherever somebody chooses one.
+//! The ratios a video can have, called the same wherever somebody chooses one.
 use eframe::egui;
 use veecut_engine::project::Canvas;
 
@@ -44,13 +44,13 @@ pub(crate) fn row(
     now: Option<&str>,
     auto: bool,
 ) -> Option<Option<&'static str>> {
-    kit::row(ui, "Shape", |ui| {
+    kit::row(ui, "Ratio", |ui| {
         let caret = Icon::CARET_DOWN.size(12.0);
         let button = match now {
             Some(now) => ui.button((icon(now), name(now), caret)),
             None => ui.button(("Auto", caret)),
         };
-        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Shape"));
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Ratio"));
         kit::menu(&button, |ui| {
             let any = auto && {
                 let mark = if now.is_none() { "✓" } else { "" };

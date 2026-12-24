@@ -234,7 +234,7 @@ pub(super) static ACTIONS: &[Action] = &[
     },
     Action {
         id: "cut_to_beat",
-        name: "Cut to beat",
+        name: "Cut to the beat",
         about: "Moves the cuts onto the beat of the music",
         icon: "magnet",
         group: Group::Cut,
@@ -466,6 +466,8 @@ pub(super) static ACTIONS: &[Action] = &[
                     ("pads", "Calm"),
                     ("plucks", "Gentle"),
                     ("beat", "Upbeat"),
+                    ("arcade", "Arcade"),
+                    ("forest", "Night forest"),
                 ],
                 "auto",
             ),
@@ -1157,11 +1159,11 @@ pub(super) static ACTIONS: &[Action] = &[
     },
     Action {
         id: "punch_ins",
-        name: "Punch-ins",
-        about: "Zooms in and out as you talk",
+        name: "Zooms",
+        about: "In and out as you talk",
         icon: "magnifying-glass-plus",
         group: Group::Motion,
-        words: &["add punch-ins", "punch-ins", "lagyan ng zoom"],
+        words: &["add zooms", "punch-ins", "lagyan ng zoom"],
         inputs: &[STRENGTH],
         kinds: &[TalkingHeadShort, TalkingHeadLong, Podcast, Clips],
     },
@@ -1339,7 +1341,7 @@ pub(super) static ACTIONS: &[Action] = &[
         inputs: &[
             choice(
                 "shape",
-                "Shape",
+                "Curve",
                 &[
                     ("fast_in", "Fast in"),
                     ("fast_out", "Fast out"),
@@ -1396,13 +1398,13 @@ pub(super) static ACTIONS: &[Action] = &[
     },
     Action {
         id: "change_shape",
-        name: "Change shape",
+        name: "Change ratio",
         about: "Vertical, wide, square or for the feed",
         icon: "frame-corners",
         group: Group::Shape,
         words: &["make it vertical", "gawing vertical"],
         inputs: &[
-            choice("shape", "Shape", &Canvas::SHAPES, "9:16"),
+            choice("shape", "Ratio", &Canvas::SHAPES, "9:16"),
             choice(
                 "fill",
                 "Fill",

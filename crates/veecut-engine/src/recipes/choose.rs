@@ -450,8 +450,10 @@ pub(super) fn check(ws: &Workspace, req: &EditRequest) -> Result<()> {
     let mut needs = Vec::new();
     match req.kind {
         VideoKind::Vlog | VideoKind::Promo | VideoKind::MusicVideo => {
-            let own = first_audio(&ws.root.join("my-sounds/music")).is_some();
-            if req.music.is_none() && !sound && !own {
+            // VeeCut makes the music of a vlog and a promo itself. A music video is about a song.
+            let own = || first_audio(&ws.root.join("my-sounds/music")).is_some();
+            let song = req.music.is_some() || req.bed.is_some() || sound;
+            if req.kind == VideoKind::MusicVideo && !song && !own() {
                 needs.push(need(ws, req, Wants::Song));
             }
             let made = req.kind == VideoKind::MusicVideo && req.picture_style.is_some();

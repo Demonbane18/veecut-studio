@@ -68,6 +68,21 @@ pub(super) fn opacity(ui: &mut Ui, scene: &Scene, kind: TrackKind, item: &mut It
 }
 
 fn sliders(ui: &mut Ui, scene: &Scene, kind: TrackKind, item: &mut Item) {
+    if let ItemBody::Text(text) = &item.body
+        && text.preset == TextPreset::Mega
+    {
+        let mut auto = place::fits_itself(text);
+        if toggle(ui, "Auto size", &mut auto) {
+            let size = (!auto).then(|| scene.letters(kind, item, text));
+            if let ItemBody::Text(text) = &mut item.body {
+                text.style.size = size;
+            }
+        }
+        if auto {
+            turn(ui, scene, kind, item);
+            return;
+        }
+    }
     let was = scene.scale(kind, item);
     let mut scale = was;
     let (name, range, unit, usual) = match &item.body {
@@ -87,10 +102,14 @@ fn sliders(ui: &mut Ui, scene: &Scene, kind: TrackKind, item: &mut Item) {
         *item = scene.changed(kind, item, Change::Scale(scale / was));
     }
     if !matches!(item.body, ItemBody::Adjust(_)) {
-        let mut turn = pose_at(item, scene.local(item)).rotate;
-        if slider(ui, "Rotate", &mut turn, -180.0..=180.0, Unit::DEGREES, 0.0) {
-            *item = scene.changed(kind, item, Change::Turn(turn));
-        }
+        turn(ui, scene, kind, item);
+    }
+}
+
+fn turn(ui: &mut Ui, scene: &Scene, kind: TrackKind, item: &mut Item) {
+    let mut turn = pose_at(item, scene.local(item)).rotate;
+    if slider(ui, "Rotate", &mut turn, -180.0..=180.0, Unit::DEGREES, 0.0) {
+        *item = scene.changed(kind, item, Change::Turn(turn));
     }
 }
 

@@ -206,7 +206,7 @@ fn screen(ui: &mut Ui, state: &mut Inspector, key: &mut ColorKey) -> bool {
 /// Cuts the clip to a circle, a heart and so on.
 pub(super) fn shape(ui: &mut Ui, project: &Project, kind: TrackKind, clip: &mut Clip) -> bool {
     let frame = crop::frame(project, kind, clip);
-    section(ui, "Shape", clip.shape.is_some(), |ui| {
+    section(ui, "Mask", clip.shape.is_some(), |ui| {
         let now = clip.shape.map(|shape| shape.kind);
         let all: Vec<Option<MaskShape>> = std::iter::once(None)
             .chain(MaskShape::ALL.iter().copied().map(Some))

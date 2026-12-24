@@ -18,7 +18,7 @@ pub fn how(fix: &Fix) -> String {
         Fix::Pictures => {
             "Give them with --broll FILES, or add --find to search free footage.".into()
         }
-        Fix::Music => "Give it with --music FILE, or put a song in my-sounds/music.".into(),
+        Fix::Music => "Give it with --music FILE, or --music calm for music VeeCut makes.".into(),
         Fix::Lyrics => "Give them as an LRC file with --copy FILE.".into(),
         Fix::SwapFound => "`veecut sources` lists each source and licence. `veecut find` and `veecut fetch` get another one.".into(),
         Fix::SearchFailed { why } => why.join("\n"),

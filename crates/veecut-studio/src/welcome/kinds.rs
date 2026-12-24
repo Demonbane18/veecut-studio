@@ -66,7 +66,7 @@ pub(crate) fn about(kind: VideoKind) -> About {
         ),
         VideoKind::Vlog => about(
             "Vlog",
-            "clips and a song",
+            "your clips",
             Icon::CAMERA,
             [0x0D6A8A, 0x55B79E],
         ),
@@ -84,7 +84,7 @@ pub(crate) fn about(kind: VideoKind) -> About {
         ),
         VideoKind::Promo => about(
             "Promo",
-            "a song and words",
+            "a few words",
             Icon::MEGAPHONE,
             [0xB93F1C, 0xF2797F],
         ),

@@ -129,7 +129,7 @@ impl Studio {
                     ui.place(place, |ui: &mut egui::Ui| {
                         ui.vertical_centered(|ui| {
                             if missing {
-                                ui.weak("No preview while media is missing.");
+                                ui.weak("Some files are missing, so there is no picture.");
                             } else {
                                 theme::busy(ui);
                                 ui.weak("Preparing the picture");
@@ -292,7 +292,7 @@ impl Studio {
             &shape
         };
         let button = ui.add(egui::Button::new((words, caret)));
-        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Video shape"));
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Ratio"));
         let mut chosen = None;
         kit::menu(&button, |ui| {
             chosen = crate::shapes::rows(ui, &shape);
@@ -811,7 +811,7 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before);
 
         // Entering a part leaves the styles without carrying a prior trial or its search.
-        click(&mut studio, "Parts");
+        click(&mut studio, "What it changes");
         frame(&mut studio, vec![]);
         click(&mut studio, "Canvas");
         assert!(studio.style_trial.is_none());

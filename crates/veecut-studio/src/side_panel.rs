@@ -70,6 +70,8 @@ impl Studio {
                 }
                 let Some(doc) = &self.document else { return };
                 self.inspector.dressing = self.clip_tools.busy().then(|| self.clip_tools.blurs());
+                self.inspector.looks_open = self.browse.tab == browse::Tab::Captions
+                    && self.browse.captions.part == browse::captions::Part::Styles;
                 let keyed = self.inspector.keyed.clone();
                 let scene = inspector::Scene {
                     project: &doc.project,

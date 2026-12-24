@@ -34,10 +34,10 @@ const ROW: f32 = 56.0;
 const MARK: f32 = 28.0;
 /// The agents most people have or can have, before the ones behind More.
 const FIRST: [AgentKind; 4] = [
+    AgentKind::OpenCode,
     AgentKind::Claude,
     AgentKind::Codex,
     AgentKind::Gemini,
-    AgentKind::OpenCode,
 ];
 
 /// What a person knows an agent by, and what it takes, in a few words.
@@ -50,7 +50,7 @@ fn known_as(kind: AgentKind) -> (&'static str, &'static str) {
         AgentKind::Antigravity => ("Antigravity", "With your Google account, one model is free"),
         AgentKind::Hermes => ("Hermes", "With the model you chose there"),
         AgentKind::OhMyPi => ("oh-my-pi", "With the models you chose there"),
-        AgentKind::Acp => ("Another agent", "Any that speaks ACP"),
+        AgentKind::Acp => ("Another agent", "One you installed on this computer"),
     }
 }
 
@@ -347,6 +347,10 @@ impl Services {
 
     fn cards_ui(&mut self, ui: &mut egui::Ui, ws: &Workspace) {
         ui.spacing_mut().item_spacing.y = 6.0;
+        ui.label(
+            "An AI agent can do bigger jobs, like making it funnier or telling the story in another \
+             order.",
+        );
         // What leaves the computer is said before anything is pressed.
         let leaves =
             "The agent you connect gets your words, the text of the edit and frames from it.";
@@ -384,6 +388,7 @@ impl Services {
         let (name, takes) = known_as(kind);
         let state = match &status {
             // Whether it is here matters once somebody wants it.
+            _ if !used && kind == AgentKind::OpenCode => (takes, OK),
             _ if !used => (takes, TEXT_MUTED),
             None => ("Checking", TEXT_MUTED),
             Some(_) if self.signed_out.contains(&kind) => ("Signed out", WARN),
@@ -864,7 +869,7 @@ impl Services {
         } else if let Some(problem) = &form.problem {
             kit::finding(ui, Tone::Warn, problem, |_| {});
         }
-        ui.small("Kept in this workspace's .env file, which is never shared.");
+        ui.small("Kept on this computer, never shared.");
         let ready = !checking && !form.text.trim().is_empty();
         if ready && field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
             self.check_key(service);

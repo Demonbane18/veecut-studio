@@ -370,7 +370,7 @@ pub(super) fn hide(edit: &mut Edit) -> Result<Report> {
 
 pub(super) fn punch_ins(edit: &mut Edit) -> Result<Report> {
     if !super::cuts::on_camera(&edit.p) {
-        bail!("Punch-ins need someone talking to the camera.");
+        bail!("Zooms need someone talking to the camera.");
     }
     let said = edit.said()?;
     edit.find_faces()?;
@@ -452,13 +452,13 @@ pub(super) fn punch_ins(edit: &mut Edit) -> Result<Report> {
     }
     if n == 0 {
         return nothing(match own.is_empty() {
-            true => "The shots are too short for punch-ins.",
+            true => "The shots are too short for zooms.",
             false => "Your own zooms leave no room for more.",
         });
     }
     ops::apply_all(&mut edit.p, &ops)?;
     if edit.p.main() == edit.scene.project.main() {
-        return nothing("The punch-ins are already there.");
+        return nothing("The zooms are already there.");
     }
     reframe(edit)?;
     let kept: usize = own.values().map(Vec::len).sum();
@@ -467,7 +467,7 @@ pub(super) fn punch_ins(edit: &mut Edit) -> Result<Report> {
         1 => "your own zoom stays".into(),
         _ => "your own zooms stay".into(),
     };
-    Ok((format!("Added {}", count(n, "punch-in")), Some(detail)))
+    Ok((format!("Added {}", count(n, "zoom")), Some(detail)))
 }
 
 /// Whether VeeCut made this zoom: it jumps in at the face, by an amount that `strength` gives, or

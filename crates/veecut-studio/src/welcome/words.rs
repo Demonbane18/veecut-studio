@@ -1,7 +1,7 @@
 //! What somebody typed on the start screen: a wish such as "make a vlog of our trip", or the very
 //! words of the video.
 
-use veecut_engine::project::VideoKind;
+use veecut_engine::{project::VideoKind, sfx::Bed};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Read {
@@ -10,6 +10,8 @@ pub(super) struct Read {
     /// What a wish names.
     pub kind: Option<VideoKind>,
     pub shape: Option<&'static str>,
+    /// How the music of a video cut to music should be.
+    pub mood: Option<Bed>,
     /// A wish that asks for more than a kind and a shape.
     pub more: bool,
     pub words: usize,
@@ -83,6 +85,31 @@ const SHAPES: &[(&str, &str)] = &[
     ("square", "1:1"),
 ];
 
+/// What people say of music, after which VeeCut chooses its own.
+const MOODS: &[(&str, Bed)] = &[
+    ("chill", Bed::Pads),
+    ("calm", Bed::Pads),
+    ("relaxing", Bed::Pads),
+    ("soft", Bed::Pads),
+    ("lofi", Bed::Pads),
+    ("kalmado", Bed::Pads),
+    ("kalmadong", Bed::Pads),
+    ("gentle", Bed::Plucks),
+    ("acoustic", Bed::Plucks),
+    ("upbeat", Bed::Beat),
+    ("happy", Bed::Beat),
+    ("fun", Bed::Beat),
+    ("masaya", Bed::Beat),
+    ("masayang", Bed::Beat),
+    ("arcade", Bed::Arcade),
+    ("game", Bed::Arcade),
+    ("scary", Bed::Forest),
+    ("horror", Bed::Forest),
+    ("nakakatakot", Bed::Forest),
+];
+
+const MUSIC: &[&str] = &["music", "song", "musika", "tugtog", "kanta"];
+
 /// Words that add nothing to a kind and a shape.
 const SMALL: &[&str] = &[
     "a",
@@ -112,6 +139,7 @@ const SMALL: &[&str] = &[
     "i",
     "ng",
     "na",
+    "may",
     "sa",
     "ko",
     "mo",
@@ -164,6 +192,15 @@ pub(super) fn read(text: &str) -> Read {
     let names = names.chain(SHAPES.iter().map(|(name, _)| *name));
     for name in names.chain(ASKS.iter().copied()) {
         said = said.replace(&format!(" {name} "), " ");
+    }
+    if matches!(read.kind, Some(VideoKind::Vlog | VideoKind::Promo))
+        && MUSIC.iter().any(|music| holds(&said, music))
+        && let Some((name, mood)) = MOODS.iter().find(|(name, _)| holds(&said, name))
+    {
+        read.mood = Some(*mood);
+        for name in MUSIC.iter().chain([name]) {
+            said = said.replace(&format!(" {name} "), " ");
+        }
     }
     read.more = said.split_whitespace().any(|word| !SMALL.contains(&word));
     read
@@ -244,6 +281,17 @@ mod tests {
             "Most people edit their videos the slow way and never notice how much time they lose",
         ] {
             assert!(!read(text).wish, "{text}");
+        }
+        // The music of a video that is cut to it is chosen at once, and not asked for again.
+        for (text, mood, more) in [
+            ("gawa ng vlog na may chill music", Some(Bed::Pads), false),
+            ("make a promo with happy music", Some(Bed::Beat), false),
+            ("gawa ng vlog ng trip namin na may chill music", Some(Bed::Pads), true),
+            ("make a vlog of our calm trip", None, true),
+            ("make a reel with chill music", None, true),
+        ] {
+            let read = read(text);
+            assert_eq!((read.mood, read.more), (mood, more), "{text}");
         }
         let lines = read("One line\n\nTwo lines here");
         assert_eq!((lines.lines, lines.short, lines.timed), (2, true, false));

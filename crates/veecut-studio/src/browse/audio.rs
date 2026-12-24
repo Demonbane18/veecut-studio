@@ -6,7 +6,7 @@ use veecut_engine::generate::Stop;
 
 mod find;
 mod mic;
-mod music;
+pub(in crate::app) mod music;
 mod own;
 pub(in crate::app) mod player;
 mod record;
@@ -352,9 +352,7 @@ impl Studio {
 /// person's own.
 pub(in crate::app) fn own_sound(path: &Path) -> Option<&'static str> {
     use veecut_engine::sfx::{Bed, Sound};
-    let file = filename(path);
-    let bed = |bed: &Bed| file.starts_with(&format!("music-{}-", bed.slug()));
-    if let Some(bed) = Bed::ALL.into_iter().find(bed) {
+    if let Some(bed) = veecut_engine::sfx::made_bed(path) {
         return Some(bed.label());
     }
     let kit = Path::new(".veecut/sfx");
@@ -367,7 +365,9 @@ pub(in crate::app) fn own_sound(path: &Path) -> Option<&'static str> {
     Some(match sound {
         // It plays the same chords.
         Sound::Calm => Bed::Pads.label(),
-        bed if bed.is_bed() => music::loop_name(bed),
+        // As earlier versions laid them.
+        Sound::Chiptune => Bed::Arcade.label(),
+        Sound::ForestNight => Bed::Forest.label(),
         cue => sounds::name(cue),
     })
 }

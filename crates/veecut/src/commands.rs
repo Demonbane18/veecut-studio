@@ -104,6 +104,8 @@ pub struct EditArgs {
     /// Cutaway footage and images.
     #[arg(long, num_args = 1..)]
     pub broll: Vec<PathBuf>,
+    /// A song, or music VeeCut makes: calm, gentle, upbeat, arcade or "night forest". A vlog and a
+    /// promo without a song get some of it.
     #[arg(long)]
     pub music: Option<PathBuf>,
     /// Narration or a separate microphone recording. With --script, the name of the voice that
@@ -1140,7 +1142,13 @@ impl Ctx {
         req.broll = (args.broll.iter())
             .map(|file| self.input(file))
             .collect::<Result<_>>()?;
-        req.music = args.music.as_deref().map(|f| self.input(f)).transpose()?;
+        if let Some(music) = &args.music {
+            match (self.input(music), music.to_string_lossy().parse()) {
+                (Ok(file), _) => req.music = Some(file),
+                (Err(_), Ok(bed)) => req.bed = Some(bed),
+                (Err(error), _) => return Err(error),
+            }
+        }
         match &args.script {
             Some(script) => {
                 let voice = args.voice.as_ref();

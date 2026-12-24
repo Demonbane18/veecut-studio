@@ -975,9 +975,9 @@ impl Services {
         let mut refresh = false;
         let mut picked = None;
         let label = if attention {
-            egui::RichText::new("Parts (!)").color(WARN)
+            egui::RichText::new("What it changes (!)").color(WARN)
         } else {
-            egui::RichText::new("Parts")
+            egui::RichText::new("What it changes")
         };
         ui.menu_button(label, |ui| {
             ui.set_width(280.0);

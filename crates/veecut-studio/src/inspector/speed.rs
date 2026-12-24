@@ -59,13 +59,13 @@ pub(super) fn form(
         made.as_ref().map(|made| &made.tool),
         Some(Tool::Reverse { .. })
     );
-    if toggle(ui, "Backwards", &mut backwards) {
+    if toggle(ui, "Reverse", &mut backwards) {
         state.wish = Some(Wish::Reverse);
     }
     let file = asset.map(|asset| asset.duration).filter(|long| *long > 0.0);
     // How far into its file the clip starts: the same length of another part.
     let latest = file.map_or(1e6, |file| (file - length).max(clip.src_in));
-    drag(ui, "Starts at", &mut clip.src_in, 0.0..=latest, 0.02, TIME)
+    drag(ui, "Starts in the file at", &mut clip.src_in, 0.0..=latest, 0.02, TIME)
 }
 
 /// The named curves, drawn as the speed they give, and how strong they are.

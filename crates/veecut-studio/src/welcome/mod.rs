@@ -6,6 +6,7 @@ use veecut_engine::{
     config::Config,
     generate, media,
     recipes::{self, EditReport, EditRequest, ExplainerMotion},
+    sfx::Bed,
     speak::{self, NeedsDownload, Voice},
     style::Pace,
     transcribe,
@@ -256,8 +257,8 @@ pub(super) struct Start {
     voices: Option<(u64, Job<Vec<Voice>>)>,
     /// What waits in the workspace's `inbox/`.
     inbox: Vec<(PathBuf, InboxKind)>,
-    /// Whether `my-sounds/music` has a song, which a video cut to music takes when it gets none.
-    own_song: bool,
+    /// The song in `my-sounds/music`, which a video cut to music takes when it gets none.
+    own_song: Option<PathBuf>,
     sample: Option<Job<PathBuf>>,
     work: Option<run::Work>,
     /// Why the last first cut failed, until the next try.
@@ -266,6 +267,7 @@ pub(super) struct Start {
     question: Option<NeedsDownload>,
     more: bool,
     voices_open: bool,
+    songs_open: bool,
     inbox_open: bool,
     /// What is known of the files in the inbox that were in sight: a picture and a length.
     recent: Files,
@@ -282,6 +284,7 @@ struct Options {
     pace: Option<Pace>,
     motion: Option<ExplainerMotion>,
     voice: Option<String>,
+    music: Option<Bed>,
     clips: usize,
     find: bool,
     name: String,
@@ -295,6 +298,7 @@ impl Default for Options {
             pace: None,
             motion: None,
             voice: None,
+            music: None,
             clips: 3,
             find: false,
             name: String::new(),
@@ -313,6 +317,24 @@ enum Means {
     /// The video shows it, a line for each scene.
     Lines,
     Lyrics,
+}
+
+/// Music for a video that got none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Song<'a> {
+    /// The person's own, from their music folder.
+    Own(&'a Path),
+    /// VeeCut makes it.
+    Made(Bed),
+}
+
+impl Song<'_> {
+    fn name(self) -> String {
+        match self {
+            Self::Own(file) => file.file_stem().unwrap_or_default().to_string_lossy().into(),
+            Self::Made(bed) => bed.label().into(),
+        }
+    }
 }
 
 /// What a kind cannot do without.
@@ -339,13 +361,14 @@ impl Start {
             pictures: Pictures::default(),
             voices: None,
             inbox: Vec::new(),
-            own_song: false,
+            own_song: None,
             sample: None,
             work: None,
             error: None,
             question: None,
             more: false,
             voices_open: false,
+            songs_open: false,
             inbox_open: false,
             recent: Files::new(),
             recent_asked: HashSet::new(),
@@ -362,11 +385,7 @@ impl Start {
         // The last one is what somebody came for.
         self.inbox
             .sort_by_cached_key(|(path, _)| std::cmp::Reverse(mtime(path)));
-        let songs = std::fs::read_dir(ws.root.join("my-sounds/music"));
-        self.own_song =
-            songs.into_iter().flatten().flatten().any(|entry| {
-                inbox_kind(&entry.path()).is_some_and(|kind| kind == InboxKind::Audio)
-            });
+        self.own_song = recipes::first_audio(&ws.root.join("my-sounds/music"));
     }
 
     /// Empties the box after its video was made.
@@ -486,6 +505,19 @@ impl Start {
         Some(format!("Your script goes to {company}."))
     }
 
+    /// The music a vlog or a promo is cut to when nobody gave a song. None for other kinds.
+    fn song(&self, kind: Option<VideoKind>) -> Option<Song<'_>> {
+        let kind = kind.filter(|kind| matches!(kind, VideoKind::Vlog | VideoKind::Promo))?;
+        if self.has(InboxKind::Audio) > 0 {
+            return None;
+        }
+        Some(match (self.options.music.or(self.read.mood), &self.own_song) {
+            (Some(bed), _) => Song::Made(bed),
+            (None, Some(file)) => Song::Own(file),
+            (None, None) => Song::Made(Bed::suits(kind)),
+        })
+    }
+
     /// The kind this is going to be. `None` while nothing says it.
     fn kind_now(&self) -> Option<VideoKind> {
         if let Some(kind) = self.kind.or(self.read.kind) {
@@ -572,17 +604,13 @@ impl Start {
             return needs;
         };
         let made = self.pictures.accepted().is_some();
-        let song = sounds > 0 || self.own_song;
         match kind {
-            VideoKind::Vlog | VideoKind::MusicVideo => {
-                let made = made && kind == VideoKind::MusicVideo;
-                need(!song, Need::Song);
+            VideoKind::Vlog => need(videos + pictures == 0, Need::Footage),
+            VideoKind::MusicVideo => {
+                need(sounds == 0 && self.own_song.is_none(), Need::Song);
                 need(videos + pictures == 0 && !made, Need::Footage);
             }
-            VideoKind::Promo => {
-                need(!song, Need::Song);
-                need(means != Means::Lines, Need::Lines);
-            }
+            VideoKind::Promo => need(means != Means::Lines, Need::Lines),
             VideoKind::Explainer => {
                 let voice = means == Means::Script || sounds > 0 || self.anyone_heard();
                 need(!voice, Need::Voice);
@@ -846,10 +874,10 @@ mod tests {
     #[test]
     fn what_is_in_the_box_says_the_kind_and_what_is_still_missing() {
         use VideoKind::*;
-        let cases: [(&[&str], &str, VideoKind, &[Need]); 10] = [
+        let cases: [(&[&str], &str, VideoKind, &[Need]); 11] = [
             (&["talk.mp4"], "", TalkingHeadShort, &[]),
             (&["walk.mp4", "song.mp3"], "", Vlog, &[]),
-            (&["walk.mp4"], "", Vlog, &[Need::Song]),
+            (&["walk.mp4"], "", Vlog, &[]),
             (&[], SCRIPT, Explainer, &[]),
             // Pictures for a script, and lines for a song.
             (&["walk.mp4", "cat.jpg"], SCRIPT, Explainer, &[]),
@@ -865,8 +893,14 @@ mod tests {
                 MusicVideo,
                 &[Need::Footage],
             ),
-            (&[], "make a promo", Promo, &[Need::Song, Need::Lines]),
-            (&[], "gawin mong vlog", Vlog, &[Need::Song, Need::Footage]),
+            (&[], "make a promo", Promo, &[Need::Lines]),
+            (&[], "gawin mong vlog", Vlog, &[Need::Footage]),
+            (
+                &["walk.mp4"],
+                "make a music video",
+                MusicVideo,
+                &[Need::Song],
+            ),
             (
                 &["talk.mp4"],
                 "make a documentary",
@@ -981,9 +1015,22 @@ mod tests {
         let mut screen = Screen::open();
         assert!(!screen.stage.part(MAKE).enabled);
         assert!(screen.sees("Try the sample") && screen.sees("Start empty"));
-        screen.click("Vlog");
+        screen.click("Music video");
         assert!(screen.sees("Add a song") && screen.sees("Add clips"));
+        // VeeCut has music of its own for a vlog, chosen from the start and changed with a press.
+        screen.click("Vlog");
+        assert!(!screen.sees("Add a song") && screen.sees("Add clips"));
         assert!(!screen.stage.part(MAKE).enabled);
+        screen.click("Music: Upbeat");
+        let began = Instant::now();
+        while !screen.sees("Night forest") {
+            assert!(began.elapsed() < Duration::from_secs(60), "no music");
+            screen.settle();
+        }
+        screen.click("Arcade");
+        screen.click("Music: Arcade");
+        let request = |screen: &Screen| screen.studio.start.request(VideoKind::Vlog, false).0;
+        assert_eq!(request(&screen).bed, Some(Bed::Arcade));
 
         let trip = screen.studio.workspace.root.join("trip");
         std::fs::create_dir(&trip).unwrap();
@@ -998,7 +1045,8 @@ mod tests {
         run("-f lavfi -i sine=d=4", "song.wav");
         screen.studio.start.give(vec![trip.clone()]);
         screen.settle();
-        assert!(!screen.sees("Add a song") && !screen.sees("Add clips"));
+        assert!(!screen.sees("Add clips") && !screen.sees("Music: Arcade"));
+        assert_eq!(request(&screen).bed, None, "the song that was given is the song");
         assert!(screen.stage.part(MAKE).enabled);
         assert!(screen.sees("Edit by hand") && !screen.sees("Try the sample"));
         assert_eq!(screen.studio.start.files.name.as_deref(), Some("trip"));

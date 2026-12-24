@@ -188,7 +188,7 @@ fn group_name(group: Group) -> &'static str {
         Group::Sound => "Sound",
         Group::Picture => "Picture",
         Group::Motion => "Motion",
-        Group::Shape => "Shape",
+        Group::Shape => "Ratio",
         Group::Make => "Edit",
         Group::Check => "Check",
     }

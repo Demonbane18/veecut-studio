@@ -613,7 +613,7 @@ fn outro() -> Made {
 }
 
 /// Beats per minute of the chiptune bed; a bar is four beats.
-const BPM: f64 = 140.0;
+pub(super) const BPM: f64 = 140.0;
 /// Bars in the chiptune loop.
 const BARS: usize = 16;
 

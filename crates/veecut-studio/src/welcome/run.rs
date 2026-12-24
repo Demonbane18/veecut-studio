@@ -101,6 +101,9 @@ impl Start {
             Means::Nothing | Means::Wish => {}
         }
         request.find = self.finds(kind);
+        if let Some(Song::Made(bed)) = self.song(Some(kind)) {
+            request.bed = Some(bed);
+        }
         if request.kind == VideoKind::Explainer {
             request.motion = options.motion;
         }
@@ -307,6 +310,7 @@ impl Studio {
         self.start.error = None;
         self.start.more = false;
         self.start.voices_open = false;
+        self.start.songs_open = false;
         self.browse.audio.player.stop();
         self.new_projects.clear();
         let job = Job::spawn_cancellable(move |progress, cancel| {

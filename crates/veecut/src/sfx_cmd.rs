@@ -15,7 +15,7 @@ use crate::commands::{Ctx, Out, ProjectArg, apply_computed_ops, media_ops, proje
 #[derive(Args, Deserialize, JsonSchema, Default)]
 #[serde(default)]
 pub struct MusicArgs {
-    /// pads, plucks or beat. It takes the place of the edit's music. Without a name: the list.
+    /// pads, plucks, beat, arcade or forest. It takes the place of the edit's music. Without a name: the list.
     pub name: Option<String>,
     /// Save the music as a WAV file here instead of adding it to a project. Needs --seconds.
     #[arg(long, requires_all = ["name", "seconds"])]

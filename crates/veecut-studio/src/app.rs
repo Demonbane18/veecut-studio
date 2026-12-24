@@ -84,6 +84,7 @@ mod welcome;
 
 use ask::note_field;
 use bars::Menus;
+pub(crate) use browse::audio::sound_name;
 use browse::{Browse, Tab, captions, looks, media};
 use capture::Capture;
 use document::{Document, mtime};
@@ -91,7 +92,7 @@ use export::Export;
 use side_panel::PanelSize;
 use toasts::{Notices, StatusKind};
 pub(crate) use welcome::ago;
-use welcome::{Job, ProjectCard, Readiness, Start, Thumbnail, project_cards};
+use welcome::{Job, ProjectCard, Readiness, Start, Thumbnail, on_card, project_cards};
 
 // Unpinned auto-edit records stay off the timeline and survive ripple cuts: review notes for a
 // person to check, and summary lines saying what the recipe did.
@@ -108,7 +109,7 @@ const MEDIA_EXTENSIONS: &[&str] = &[
 const RELOAD_EVERY: Duration = Duration::from_millis(500);
 
 type CardJob = (PathBuf, Option<SystemTime>);
-type CardResult = (PathBuf, Option<SystemTime>, Option<tiny_skia::Pixmap>);
+type CardResult = (PathBuf, Option<SystemTime>, Option<egui::ColorImage>);
 
 type WaveJob = (u64, String, PathBuf);
 type WaveResult = (u64, String, Result<Vec<f32>, String>);
@@ -228,6 +229,7 @@ impl Studio {
                     let [width, height] = playback::preview_size(&project.canvas, 480);
                     render::render_frame(&project, &path, project.duration() / 3.0, width, height)
                         .ok()
+                        .map(on_card)
                 })();
                 if card_results.send((path, modified, thumbnail)).is_err() {
                     break;
@@ -748,7 +750,7 @@ impl Studio {
                 card.thumbnail = image.map_or(Thumbnail::Unavailable, |image| {
                     Thumbnail::Ready(ctx.load_texture(
                         "project thumbnail",
-                        pixmap_image(&image),
+                        image,
                         egui::TextureOptions::LINEAR,
                     ))
                 });
@@ -1089,7 +1091,7 @@ impl eframe::App for Studio {
                     .as_ref()
                     .is_some_and(|(_, names)| !names.is_empty())
                 || ((self.browse.tab != Tab::Media
-                    || self.browse.media.part != media::Part::Footage
+                    || self.browse.media.part != media::Part::Stock
                     || self.footage.ready())
                     && (!self.services.higgsfield_connected()
                         || self.services.generate.capture_ready())
@@ -1125,7 +1127,7 @@ impl eframe::App for Studio {
                 && self.ask.ready()
                 // The start screen shows what the readiness check found.
                 && self.readiness.result.is_some()
-                && (self.document.is_some() || !self.start.looking());
+                && (self.document.is_some() || self.start.settled());
             // A drop capture waits for what the drop started: an import, a look at the files
             // given to the start screen, and a preview of the result.
             let settled = !self.drops.importing()
@@ -1223,10 +1225,12 @@ pub(crate) fn filename(path: &Path) -> String {
         .into_owned()
 }
 
-/// Files that VeeCut keeps for itself: where a person is in a video, and the stickers, which have a
-/// tab of their own.
+/// Files that VeeCut keeps for itself: where a person is in a video, and the stickers and sounds
+/// that come with it, which have tabs of their own.
 fn own_business(asset: &Asset) -> bool {
-    asset.role == AssetRole::Mask || veecut_engine::stickers::is_picture(asset)
+    asset.role == AssetRole::Mask
+        || veecut_engine::stickers::is_picture(asset)
+        || browse::audio::own_sound(&asset.path).is_some()
 }
 
 /// What a file of the project is called. That a sticker is one is nobody's business.

@@ -1,7 +1,10 @@
 //! The box: what is given and typed, what is still missing, and the button that makes the first
 //! cut. While that runs, the box shows how far it is.
 
+use veecut_engine::speak::Sample;
+
 use super::{pictures::Price, *};
+use crate::app::browse::audio::{heard, player::Heard};
 use crate::icons::{self, Icon};
 
 const WIDTH: f32 = 720.0;
@@ -164,7 +167,6 @@ impl Studio {
             ),
             Means::Lines => format!("{} on screen", count(read.lines, "line", "lines")),
             Means::Lyrics => count(read.lines, "line of lyrics", "lines of lyrics"),
-            Means::Wish if read.more => "The rest waits for you in the editor".into(),
             Means::Wish => return,
         };
         ui.horizontal(|ui| {
@@ -185,6 +187,7 @@ impl Studio {
         let mut pressed = None;
         let mut find = None;
         let mut sample = false;
+        let mut voice = None;
         egui::ScrollArea::horizontal()
             .id_salt("start_files")
             .show(ui, |ui| {
@@ -210,13 +213,14 @@ impl Studio {
                     // A script can do without pictures, and is better with them.
                     let asked = needs.contains(&Need::Pictures);
                     let bare = script && self.start.files.list.is_empty() && !finds;
+                    let suits = script || kind == Some(VideoKind::Documentary);
                     if bare && !asked {
                         let add = place_tile(ui, Icon::IMAGES, "Add pictures", theme::RAIL);
                         if add.clicked() {
                             pressed = Some(Need::Pictures);
                         }
                     }
-                    if bare || asked {
+                    if suits && !finds {
                         let edge = if asked { theme::ACCENT } else { theme::RAIL };
                         let free = place_tile(ui, Icon::GLOBE, "Find free ones", edge);
                         if free.on_hover_text(FIND).clicked() {
@@ -235,8 +239,17 @@ impl Studio {
                             }
                         });
                     }
+                    if script {
+                        voice = Some(voice_tile(ui, self.start.voice()));
+                    }
                 });
             });
+        if let Some(tile) = voice {
+            self.start.voices_open ^= tile.clicked();
+            let mut open = self.start.voices_open;
+            kit::popover(&tile, &mut open, 280.0, |ui| self.voices_ui(ui));
+            self.start.voices_open = open;
+        }
         if let Some(find) = find {
             self.start.options.find = find;
         }
@@ -344,21 +357,46 @@ impl Studio {
         if waiting.is_empty() {
             return;
         }
-        let button = ui.add(kit::tool(Icon::TRAY, "Inbox").on(self.start.inbox_open));
+        let tool = kit::tool(Icon::CLOCK_COUNTER_CLOCKWISE, "Recent recordings");
+        let button = ui.add(tool.on(self.start.inbox_open));
         if button.clicked() {
             self.start.inbox_open = !self.start.inbox_open;
         }
         let mut chosen = None;
-        kit::popover(&button, &mut self.start.inbox_open, 280.0, |ui| {
-            ui.heading("Inbox");
-            kit::scroll(ui, "start_inbox", 260.0, |ui| {
-                for (path, what) in &waiting {
-                    if kit::menu_row(ui, icon_of(*what), &filename(path), "").clicked() {
-                        chosen = Some(path.clone());
-                    }
-                }
+        let mut asked = None;
+        let recent = &self.start.recent.list;
+        kit::popover(&button, &mut self.start.inbox_open, 300.0, |ui| {
+            ui.heading("Recent recordings");
+            ui.add_space(4.0);
+            kit::scroll(ui, "start_inbox", 320.0, |ui| {
+                let gap = egui::vec2(0.0, 2.0);
+                kit::cells(
+                    ui,
+                    waiting.len(),
+                    1,
+                    RECENT.y + 8.0,
+                    gap,
+                    None,
+                    |ui, row| {
+                        let (path, what) = &waiting[row];
+                        let known = recent.iter().find(|file| file.path == *path);
+                        if known.is_none() && asked.is_none() {
+                            asked = Some(path.clone());
+                        }
+                        if recent_row(ui, path, *what, known).clicked() {
+                            chosen = Some(path.clone());
+                        }
+                    },
+                );
             });
         });
+        // Each is read once it is in sight, one after another.
+        if let Some(path) = asked
+            && !self.start.recent.reading()
+            && self.start.recent_asked.insert(path.clone())
+        {
+            self.start.recent.give(vec![path]);
+        }
         if let Some(path) = chosen {
             self.start.give(vec![path]);
         }
@@ -420,18 +458,11 @@ impl Studio {
     }
 
     fn more_ui(&mut self, ui: &mut egui::Ui, kind: Option<VideoKind>) {
-        let shapes = [
-            (None, "Auto"),
-            (Some("9:16"), "9:16"),
-            (Some("16:9"), "16:9"),
-            (Some("1:1"), "1:1"),
-            (Some("4:5"), "4:5"),
-        ];
         let script = self.start.means(kind) == Means::Script;
         let options = &mut self.start.options;
-        kit::row(ui, "Shape", |ui| {
-            kit::segments(ui, &mut options.shape, &shapes)
-        });
+        if let Some(shape) = crate::shapes::row(ui, options.shape, true) {
+            options.shape = shape;
+        }
         let styles: Vec<(String, String)> = self
             .services
             .look_skills()
@@ -474,15 +505,9 @@ impl Studio {
                 kit::segments(ui, &mut options.motion, &moves)
             });
         }
-        if script {
-            self.voice_row(ui);
-        } else if kind.is_none_or(|kind| kind != VideoKind::Vlog && kind != VideoKind::Promo) {
+        let heard = kind.is_none_or(|kind| kind != VideoKind::Vlog && kind != VideoKind::Promo);
+        if heard && !script {
             self.language_ui(ui);
-        }
-        let find = script || kind == Some(VideoKind::Documentary);
-        if find {
-            let find = &mut self.start.options.find;
-            kit::toggle_row(ui, "Find free pictures", find).on_hover_text(FIND);
         }
         kit::row(ui, "Name", |ui| {
             let auto = self.start.files.name.as_deref().unwrap_or("Auto");
@@ -495,30 +520,50 @@ impl Studio {
         }
     }
 
-    /// Who reads the script.
-    fn voice_row(&mut self, ui: &mut egui::Ui) {
+    /// Who can read the script. A press chooses one and plays what it sounds like, which needs no
+    /// download.
+    fn voices_ui(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Voice");
+        ui.add_space(4.0);
         let voices = self.start.voices.as_ref().map(|(_, job)| &job.result);
         let Some(Some(Ok(voices))) = voices else {
-            kit::row(ui, "Voice", theme::busy);
+            theme::busy(ui);
             return;
         };
-        let able = voices.iter();
-        let able = able.filter_map(|voice| Some((voice.id.clone(), voice_words(voice)?)));
-        let able: Vec<(String, String)> = able.collect();
-        let mut choices = vec![(None, "Auto")];
-        choices.extend(
-            able.iter()
-                .map(|(id, words)| (Some(id.as_str()), words.as_str())),
-        );
-        let options = &mut self.start.options;
-        let mut voice = options.voice.as_deref();
-        if kit::choice_row(ui, "Voice", &mut voice, &choices).changed() {
-            options.voice = voice.map(str::to_owned);
+        let now = self.start.voice().map(|voice| &voice.id);
+        let player = &self.browse.audio.player;
+        let mut pressed = None;
+        kit::scroll(ui, "start_voices", 320.0, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            for voice in voices {
+                let Some(about) = about_voice(voice) else {
+                    continue;
+                };
+                let size = match voice.state {
+                    speak::State::Download { bytes } => speak::size(bytes),
+                    _ => String::new(),
+                };
+                let row = kit::SoundRow::new(&voice.name)
+                    .under(&about)
+                    .note(&size)
+                    .color(theme::TRACK_VOICE)
+                    .heard(heard(player, &voice.id, 3.5))
+                    .selected(now == Some(&voice.id))
+                    .without_plus()
+                    .show(ui);
+                if row.card.clicked() {
+                    pressed = Some(voice.clone());
+                }
+            }
+        });
+        let Some(voice) = pressed else { return };
+        match voice.sample() {
+            Some(Sample::Bundled(sound)) => self.hear(&voice.id, Heard::Bundled(sound), ui.ctx()),
+            Some(Sample::File(file)) => self.hear(&voice.id, Heard::File(file), ui.ctx()),
+            // One of another company, which costs a request to hear.
+            None => self.browse.audio.player.stop(),
         }
-        if let Some(sent) = self.start.script_goes_to() {
-            let left = egui::Layout::left_to_right(egui::Align::Center);
-            kit::row(ui, "", |ui| ui.with_layout(left, |ui| ui.weak(sent)));
-        }
+        self.start.options.voice = Some(voice.id);
     }
 
     /// Pictures from Higgsfield, with what they cost before anybody says yes.
@@ -768,18 +813,91 @@ enum Tile {
     Part(usize, Option<Part>),
 }
 
-/// A voice in the list, with what it needs or costs. `None` for one that waits for a key.
-pub(super) fn voice_words(voice: &Voice) -> Option<String> {
-    let (name, about) = (&voice.name, voice.about.to_lowercase());
+/// What somebody has to know of a voice before choosing it. `None` for one that waits for a key.
+pub(super) fn about_voice(voice: &Voice) -> Option<String> {
+    let about = voice.credit.unwrap_or(voice.about);
     Some(match voice.state {
-        speak::State::Download { bytes } => format!("{name}, {about}, {}", speak::size(bytes)),
         speak::State::NeedsKey { .. } => return None,
         // Up front, where a narrow list does not cut it off.
-        speak::State::Ready if voice.engine.key().is_some() => {
-            format!("{name} ({:?}, may cost), {about}", voice.engine)
+        _ if voice.engine.key().is_some() => {
+            format!("{:?}, may cost. {about}", voice.engine)
         }
-        speak::State::Ready => format!("{name}, {about}"),
+        _ => about.to_owned(),
     })
+}
+
+/// The voice of the script beside its pictures, with a sign that it can be heard.
+fn voice_tile(ui: &mut egui::Ui, voice: Option<&Voice>) -> egui::Response {
+    let name = voice.map_or("Voice", |voice| voice.name.as_str());
+    let (all, tile) = ui.allocate_exact_size(TILE, egui::Sense::click());
+    let words = format!("Voice: {name}");
+    tile.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &words));
+    let rect = all.with_max_y(all.max.y - 20.0);
+    let fill = if tile.hovered() || tile.has_focus() {
+        theme::LINE_STRONG
+    } else {
+        theme::BG_HOVER
+    };
+    ui.painter().rect_filled(rect, 8, fill);
+    if voice.is_some() {
+        ui.painter()
+            .circle_filled(rect.center(), 17.0, theme::TRACK_VOICE);
+        let icon = Icon::PLAY.filled(true).size(16.0);
+        icon.paint(ui.painter(), rect.center(), egui::Color32::WHITE);
+    } else {
+        ui.place(rect, |ui: &mut egui::Ui| theme::busy(ui));
+    }
+    let name = egui::RichText::new(name).small();
+    let below = all.with_min_y(rect.bottom() + 4.0);
+    kit::line(ui, below, name, theme::TEXT, egui::Align::Center);
+    kit::ring(ui, &tile, rect, 8);
+    tile.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Who reads your script")
+}
+
+/// A picture in the list of recent recordings.
+const RECENT: egui::Vec2 = egui::vec2(56.0, 40.0);
+
+/// A recording that waits in the workspace: its picture, its name and how long it is.
+fn recent_row(
+    ui: &mut egui::Ui,
+    path: &Path,
+    what: InboxKind,
+    known: Option<&files::File>,
+) -> egui::Response {
+    let (rect, row) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click());
+    let name = filename(path);
+    row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+    if row.hovered() || row.has_focus() {
+        ui.painter()
+            .rect_filled(rect, theme::RADIUS, theme::BG_HOVER);
+    }
+    let corner = rect.min + egui::vec2(4.0, 4.0);
+    let picture = egui::Rect::from_min_size(corner, RECENT);
+    match known.and_then(|file| file.picture.as_ref()) {
+        Some(texture) => kit::cover_face(ui, picture, texture),
+        None => {
+            let (fill, ink) = match what {
+                InboxKind::Audio => (theme::TRACK_SOUND, theme::TEXT),
+                _ => (theme::BG_HOVER, theme::TEXT_MUTED),
+            };
+            ui.painter().rect_filled(picture, theme::RADIUS, fill);
+            let icon = icon_of(what).size(18.0);
+            icon.paint(ui.painter(), picture.center(), ink);
+        }
+    }
+    let seen = known.and_then(files::File::seen);
+    let length = seen.filter(|_| what != InboxKind::Image);
+    let length = length.map_or(String::new(), |seen| short_duration(seen.info.duration));
+    let words = rect
+        .with_min_x(picture.right() + 10.0)
+        .shrink2(egui::vec2(4.0, 5.0));
+    let (upper, lower) = words.split_top_bottom_at_fraction(0.52);
+    kit::line(ui, upper, name.as_str(), theme::TEXT, egui::Align::Min);
+    let length = egui::RichText::new(length).small();
+    kit::line(ui, lower, length, theme::TEXT_MUTED, egui::Align::Min);
+    kit::ring(ui, &row, rect, theme::RADIUS);
+    row.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn icon_of(what: InboxKind) -> Icon {

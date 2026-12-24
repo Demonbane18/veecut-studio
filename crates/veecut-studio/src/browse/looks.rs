@@ -10,7 +10,7 @@ use veecut_engine::{
 use super::*;
 use crate::{
     kit,
-    services::{StyleAction, style_title},
+    services::{StyleAction, section_label, style_title},
 };
 
 /// The longer side of the picture each filter card is graded from.
@@ -189,7 +189,7 @@ impl Studio {
         let all = [
             (Part::Filters, "Filters"),
             (Part::Styles, "Styles"),
-            (Part::Mixes, "Mixes"),
+            (Part::Mixes, "Mine"),
             (Part::Lut, "LUT"),
             (Part::Adjust, "Adjust"),
         ];
@@ -488,12 +488,16 @@ impl Studio {
                     let title = style_title(name);
                     self.post_status(
                         StatusKind::Success,
-                        format!("Used the {section} of {title}."),
+                        format!(
+                            "Used the {} of {title}.",
+                            section_label(section).to_lowercase()
+                        ),
                     );
                 }
             }
             Err(error) => {
-                self.notice(format!("Could not use that {section} section: {error:#}"));
+                let part = section_label(section).to_lowercase();
+                self.notice(format!("Could not use the {part} of that style: {error:#}"));
             }
         }
     }

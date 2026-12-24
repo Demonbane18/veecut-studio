@@ -87,6 +87,11 @@ impl MixCapture {
         self.pack.sections()
     }
 
+    /// Everything that could be saved, before a choice is made.
+    pub fn pack(&self) -> &LookPack {
+        &self.pack
+    }
+
     /// Refuse a partial success: a requested part must be reproducible before either copy is written.
     pub fn select(mut self, only: &[String]) -> Result<LookPack> {
         ensure!(!only.is_empty(), "Choose at least one style part to save.");

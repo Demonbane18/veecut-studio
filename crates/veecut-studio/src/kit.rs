@@ -823,6 +823,16 @@ pub(crate) fn cells(
     }
 }
 
+/// The fill of a card: lighter than a panel, darker than a window over the editor.
+fn at_rest(ui: &Ui) -> Color32 {
+    let mut around = ui.stack().iter();
+    if around.any(|ui| ui.kind() == Some(egui::UiKind::Modal)) {
+        theme::BG_PANEL
+    } else {
+        theme::BG_RAISED
+    }
+}
+
 /// The room for a card's name below its picture.
 const LABEL: f32 = 20.0;
 /// The same with a line [`Card::under`] the name.
@@ -915,11 +925,7 @@ impl<'a> Card<'a> {
         let plus = card.id.with("plus");
         let near = card.contains_pointer() || card.has_focus();
         let near = near || ui.memory(|memory| memory.has_focus(plus));
-        let fill = if near {
-            theme::BG_HOVER
-        } else {
-            theme::BG_RAISED
-        };
+        let fill = if near { theme::BG_HOVER } else { at_rest(ui) };
         ui.painter().rect_filled(rect, CARD_RADIUS, fill);
         if card.dragged() {
             ui.multiply_opacity(0.5);
@@ -987,6 +993,124 @@ impl<'a> Card<'a> {
         };
         Picked { card, add }
     }
+}
+
+/// The height of an [`Entry`].
+pub(crate) const ENTRY: f32 = 50.0;
+
+/// Something without a picture in a list: an icon, its name and a quieter line about it.
+#[must_use = "show it with `show`"]
+pub(crate) struct Entry<'a> {
+    icon: Option<Icon>,
+    name: &'a str,
+    under: &'a str,
+    chosen: Option<bool>,
+}
+
+impl<'a> Entry<'a> {
+    pub fn new(name: &'a str, under: &'a str) -> Self {
+        Self {
+            icon: None,
+            name,
+            under,
+            chosen: None,
+        }
+    }
+
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// One that can be pressed, and whether it is the chosen one.
+    pub fn chosen(mut self, chosen: bool) -> Self {
+        self.chosen = Some(chosen);
+        self
+    }
+
+    /// Fills the width it is given. `side` is what can be done with it, added from the right.
+    pub fn show<R>(self, ui: &mut Ui, side: impl FnOnce(&mut Ui) -> R) -> (Response, R) {
+        let sense = match self.chosen {
+            Some(_) => Sense::click(),
+            None => Sense::hover(),
+        };
+        let size = vec2(ui.available_width(), ENTRY);
+        let (rect, row) = ui.allocate_exact_size(size, sense);
+        row.widget_info(|| match self.chosen {
+            Some(on) => WidgetInfo::selected(Role::Button, ui.is_enabled(), on, self.name),
+            None => WidgetInfo::labeled(Role::Label, true, self.name),
+        });
+        let near = self.chosen.is_some() && (row.hovered() || row.has_focus());
+        let fill = if near { theme::BG_HOVER } else { at_rest(ui) };
+        ui.painter().rect_filled(rect, CARD_RADIUS, fill);
+        if self.chosen == Some(true) {
+            let edge = Stroke::new(2.0, theme::ACCENT);
+            ui.painter()
+                .rect_stroke(rect, CARD_RADIUS, edge, StrokeKind::Inside);
+        }
+        ring(ui, &row, rect, CARD_RADIUS);
+        let mut room = rect.shrink2(vec2(12.0, 7.0));
+        if let Some(icon) = self.icon {
+            let center = pos2(room.left() + 10.0, rect.center().y);
+            icon.size(icons::TOOLBAR)
+                .paint(ui.painter(), center, theme::TEXT);
+            room.min.x += 32.0;
+        }
+        let mut right = ui.new_child(
+            UiBuilder::new()
+                .max_rect(room)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        right.spacing_mut().item_spacing.x = 4.0;
+        let given = side(&mut right);
+        let used = right.min_rect();
+        if used.width() > 0.0 {
+            room.max.x = (used.left() - 8.0).max(room.left());
+        }
+        let (name, under) = room.split_top_bottom_at_fraction(0.54);
+        let words = RichText::new(self.name).text_style(TextStyle::Button);
+        line(ui, name, words, theme::TEXT, Align::Min);
+        let words = RichText::new(self.under).small();
+        line(ui, under, words, theme::TEXT_MUTED, Align::Min);
+        (row, given)
+    }
+}
+
+/// One of several things to tick: an icon and a word, lit with a check while it is on. Fills the
+/// width it is given.
+pub(crate) fn tick(ui: &mut Ui, icon: Icon, word: &str, on: &mut bool) -> Response {
+    let size = vec2(ui.available_width(), 40.0);
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *on, word));
+    let fill = if response.hovered() {
+        theme::BG_HOVER
+    } else {
+        at_rest(ui)
+    };
+    ui.painter().rect_filled(rect, CARD_RADIUS, fill);
+    let ink = if *on { theme::TEXT } else { theme::TEXT_MUTED };
+    let at = |x| pos2(x, rect.center().y);
+    let sign = if *on { theme::ACCENT } else { ink };
+    icon.filled(*on)
+        .size(icons::TOOLBAR)
+        .paint(ui.painter(), at(rect.left() + 20.0), sign);
+    let mut words = rect.shrink2(vec2(36.0, 0.0));
+    words.max.x = rect.right() - 28.0;
+    let word = RichText::new(word).text_style(TextStyle::Button);
+    line(ui, words, word, ink, Align::Min);
+    if *on {
+        let edge = Stroke::new(1.5, theme::ACCENT);
+        ui.painter()
+            .rect_stroke(rect, CARD_RADIUS, edge, StrokeKind::Inside);
+        let check = Icon::CHECK_CIRCLE.filled(true);
+        check.paint(ui.painter(), at(rect.right() - 17.0), theme::ACCENT);
+    }
+    ring(ui, &response, rect.expand(2.0), CARD_RADIUS + 2);
+    response
 }
 
 /// Paints a picture over `rect`, cut to its shape, with the corners of a card.

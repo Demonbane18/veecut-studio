@@ -22,22 +22,27 @@ mod agent_panel;
 mod connections;
 #[cfg(all(test, unix))]
 pub(crate) use connections::tests::isolated;
+#[path = "save_look.rs"]
+mod save_look;
+#[path = "skills_window.rs"]
+mod skills_window;
 #[path = "styles_panel.rs"]
 mod styles_panel;
 
 use crate::generate_panel::{
-    Account, Action as GenerateAction, Event as GenerateEvent, GeneratePanel,
+    Account, Action as GenerateAction, Event as GenerateEvent, GeneratePanel, MAKING, Paint,
 };
 use crate::notes::{Note, State};
-use crate::theme::{WARN, title};
 #[cfg(test)]
 use agent_panel::quiet_for;
 use connections::Connections;
 pub(crate) use connections::{Card, KeyService};
+use save_look::SaveLook;
+use skills_window::SkillsWindow;
 use styles_panel::{ApplyDialog, LibraryPreviews, StyleCard, StyleFilter};
 pub(crate) const STYLE_SEARCH: &str = "style_search";
 pub(crate) use styles_panel::{
-    StyleAction, StyleDrop, StyleNav, StyleShot, StyleTrial, style_title,
+    StyleAction, StyleDrop, StyleNav, StyleShot, StyleTrial, section_label, style_title,
 };
 use veecut_engine::generate::{self, Higgsfield};
 
@@ -59,7 +64,8 @@ enum Event {
     /// The run ended: `Ok`, or the error and, when the agent itself could not work, why.
     AgentDone(Result<(), String>, Option<agent::Unavailable>),
     AgentStopped,
-    SkillsDone(Result<String, String>),
+    /// A [`SkillJob`] ended: what to say about it and the skills it made, or why it failed.
+    SkillsDone(Result<(String, Vec<String>), String>),
     Installed(
         Vec<skills::InstalledSkill>,
         HashMap<String, StyleCard>,
@@ -69,7 +75,8 @@ enum Event {
         Arc<BTreeMap<String, StyleSource>>,
         BTreeMap<String, skills::PartState>,
     ),
-    Checked(String, String),
+    /// What a check or an update of this skill found, or what is wrong with it.
+    Checked(String, Result<String, String>),
     Generate(Box<GenerateEvent>),
 }
 
@@ -411,8 +418,6 @@ pub(crate) struct Services {
     transcript: AgentTranscript,
     catalog: Option<skills::Catalog>,
     installed: HashSet<String>,
-    query: String,
-    category: Option<String>,
     skills_busy: bool,
     /// A note may write a skill even on failure. Coalesce rescans behind any install.
     refresh_due: bool,
@@ -422,17 +427,12 @@ pub(crate) struct Services {
     part_check: Option<PartCheck>,
     library_previews: LibraryPreviews,
     style_dialog: Option<ApplyDialog>,
-    save_mix: Option<styles_panel::MixDialog>,
+    save_look: Option<SaveLook>,
     style_query: String,
     style_filter: StyleFilter,
     style_part: Option<&'static str>,
     style_rows: Option<styles_panel::StyleRows>,
-    manage_skills: bool,
-    add_source: String,
-    own_name: String,
-    own_description: String,
-    /// The last check report per skill name.
-    checks: HashMap<String, String>,
+    skills_window: SkillsWindow,
     pub generate: GeneratePanel,
     pub notice: Option<(String, bool)>,
     tx: mpsc::Sender<Event>,
@@ -458,7 +458,7 @@ impl Services {
             // Local packs are ready before the optional network sync. Sync changes only the
             // global catalog; it must not publish a second, older snapshot of installed styles.
             let result = send_installed(&worker, &Workspace { root });
-            let _ = worker.send(Event::SkillsDone(result.map(|()| String::new())));
+            let _ = worker.send(Event::SkillsDone(result.map(|()| Default::default())));
             crate::wake();
             send_catalog(&worker);
             if let Some(config) = sync
@@ -499,8 +499,6 @@ impl Services {
             transcript: AgentTranscript::default(),
             catalog: None,
             installed: HashSet::new(),
-            query: String::new(),
-            category: None,
             skills_busy: true,
             refresh_due: false,
             my_skills: Vec::new(),
@@ -508,16 +506,12 @@ impl Services {
             part_check: None,
             library_previews: LibraryPreviews::default(),
             style_dialog: None,
-            save_mix: None,
+            save_look: None,
             style_query: String::new(),
             style_filter: StyleFilter::ForThisVideo,
             style_part: None,
             style_rows: None,
-            manage_skills: false,
-            add_source: String::new(),
-            own_name: String::new(),
-            own_description: String::new(),
-            checks: HashMap::new(),
+            skills_window: SkillsWindow::from_env(),
             generate: GeneratePanel::default(),
             notice: unreadable.map(|error| (error, true)),
             tx,
@@ -597,11 +591,7 @@ impl Services {
                 }
                 Event::SkillsDone(result) => {
                     self.skills_busy = false;
-                    match result {
-                        Ok(message) if !message.is_empty() => self.notice = Some((message, false)),
-                        Ok(_) => {}
-                        Err(error) => self.notice = Some((error, true)),
-                    }
+                    self.skill_job_done(result);
                 }
                 Event::Installed(list, cards, installed) => {
                     self.installed = installed;
@@ -609,6 +599,7 @@ impl Services {
                         self.my_skills = list;
                         self.replace_cards(cards);
                         self.style_rows = None;
+                        self.skills_window.forget_checks();
                     }
                     self.part_check = None;
                     // Thumbnails keyed by name must not survive a pack replacement.
@@ -621,9 +612,7 @@ impl Services {
                         check.result = Some(states);
                     }
                 }
-                Event::Checked(name, text) => {
-                    self.checks.insert(name, text);
-                }
+                Event::Checked(name, found) => self.skills_window.checked(name, found),
                 Event::Generate(event) => {
                     self.generate_event(*event);
                     self.higgsfield_checked();
@@ -733,7 +722,7 @@ impl Services {
     pub fn project_opened(&mut self, ws: &Workspace, path: &Path) {
         self.project_guarded = guarded_project(ws, path);
         self.part_check = None;
-        self.save_mix = None;
+        self.save_look = None;
     }
 
     /// The agents to try when `kind` cannot work on the open project.
@@ -905,7 +894,7 @@ impl Services {
     pub fn library_previews_ready(&self) -> bool {
         self.library_previews.ready()
             && self.part_check.as_ref().is_none_or(|c| c.result.is_some())
-            && self.save_mix.as_ref().is_none_or(|mix| mix.ready())
+            && self.save_look.as_ref().is_none_or(SaveLook::ready)
     }
 
     fn check_parts(&mut self, ws: &Workspace, project: &Project) {
@@ -932,415 +921,99 @@ impl Services {
         })
     }
 
-    pub fn open_manage_skills(&mut self) {
-        self.manage_skills = true;
-    }
-
-    pub fn manage_skills_window(
-        &mut self,
-        ctx: &egui::Context,
-        ws: &Workspace,
-        project: Option<&Project>,
-    ) -> Option<(String, PathBuf)> {
-        if std::env::var_os("VEECUT_STUDIO_SKILLS").is_some() {
-            self.manage_skills = true;
-        }
-        if !self.manage_skills {
-            return None;
-        }
-        let mut apply = None;
-        let mut close = false;
-        let modal = crate::kit::modal(ctx, "manage_skills").show(ctx, |ui| {
-            ui.set_width(480.0);
-            ui.label(egui::RichText::new("Manage skills").text_style(title()));
-            let max_height = (ctx.content_rect().height() - 120.0).max(180.0);
-            egui::ScrollArea::vertical()
-                .max_height(max_height)
-                .show(ui, |ui| {
-                    apply = self.manage_skills_ui(ui, ws, project);
-                });
-            ui.separator();
-            close = ui.button("Close").clicked();
-        });
-        if close || modal.should_close() || apply.is_some() {
-            self.manage_skills = false;
-        }
-        apply
-    }
-
-    fn manage_skills_ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        ws: &Workspace,
-        project: Option<&Project>,
-    ) -> Option<(String, PathBuf)> {
-        let mut apply = None;
-        let mut job = None;
-        let mut open_error = None;
-        ui.horizontal(|ui| {
-            ui.heading("Installed");
-            if self.skills_busy {
-                crate::theme::busy(ui);
-                ui.label("Checking skills…");
-            } else if ui
-                .button("Refresh installed")
-                .on_hover_text(
-                    "Read local skills again, including mixes saved by an agent. No downloads.",
-                )
-                .clicked()
-            {
-                job = Some(SkillJob::Refresh);
-            }
-        });
-        if self.my_skills.is_empty() {
-            ui.label("No skills installed yet.");
-        } else {
-            let style_rows: Vec<usize> = self
-                .my_skills
-                .iter()
-                .enumerate()
-                .filter(|(_, skill)| skill.has_look)
-                .map(|(index, _)| index)
-                .collect();
-            let agent_rows: Vec<usize> = self
-                .my_skills
-                .iter()
-                .enumerate()
-                .filter(|(_, skill)| !skill.has_look)
-                .map(|(index, _)| index)
-                .collect();
-            if style_rows.is_empty() {
-                ui.label("No styles installed yet.");
-            }
-            for index in style_rows {
-                self.installed_skill_row(ui, index, project, &mut apply, &mut job, &mut open_error);
-            }
-            egui::CollapsingHeader::new("For agents")
-                .default_open(false)
-                .show(ui, |ui| {
-                    if agent_rows.is_empty() {
-                        ui.label("No agent skills installed.");
-                    }
-                    for index in agent_rows {
-                        self.installed_skill_row(
-                            ui,
-                            index,
-                            project,
-                            &mut apply,
-                            &mut job,
-                            &mut open_error,
-                        );
-                    }
-                });
-        }
-        if let Some(install) = self.style_catalog_ui(ui, ws) {
-            job = Some(install);
-        }
-        ui.separator();
-        ui.heading("Add a skill");
-        ui.add(
-            egui::TextEdit::singleline(&mut self.add_source)
-                .hint_text("Folder, .zip, GitHub owner/repo, Google Drive or https link")
-                .desired_width(f32::INFINITY),
-        );
-        ui.horizontal_wrapped(|ui| {
-            let ready = !self.skills_busy && !self.add_source.trim().is_empty();
-            if ui.add_enabled(ready, egui::Button::new("Add")).clicked() {
-                job = Some(SkillJob::Add(self.add_source.trim().to_string()));
-                self.add_source.clear();
-            }
-            if ui.button("Choose folder...").clicked() {
-                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                    self.add_source = folder.display().to_string();
-                }
-            }
-            if ui.button("Choose zip...").clicked() {
-                if let Some(file) = rfd::FileDialog::new()
-                    .add_filter("Skill archive", &["zip", "tgz", "gz"])
-                    .pick_file()
-                {
-                    self.add_source = file.display().to_string();
-                }
-            }
-        });
-        ui.small("Skills are copied here and inspected, never run. Scripts inside stay inert.");
-        ui.separator();
-        ui.heading("Make your own");
-        ui.add(
-            egui::TextEdit::singleline(&mut self.own_name)
-                .hint_text("Name, for example my-style")
-                .desired_width(f32::INFINITY),
-        );
-        ui.add(
-            egui::TextEdit::singleline(&mut self.own_description)
-                .hint_text("When to use it")
-                .desired_width(f32::INFINITY),
-        );
-        let named = !self.skills_busy && !self.own_name.trim().is_empty();
-        ui.horizontal_wrapped(|ui| {
-            let description = if self.own_description.trim().is_empty() {
-                "My VeeCut style".to_string()
-            } else {
-                self.own_description.trim().to_string()
-            };
-            let mut make = |look: Option<LookPack>| {
-                job = Some(SkillJob::New {
-                    name: self.own_name.trim().to_string(),
-                    description: description.clone(),
-                    look,
-                });
-                self.own_name.clear();
-                self.own_description.clear();
-            };
-            if ui
-                .add_enabled(
-                    named && project.is_some(),
-                    egui::Button::new("Save this project's style as a skill"),
-                )
-                .clicked()
-            {
-                make(project.map(look::capture));
-            }
-            if ui
-                .add_enabled(named, egui::Button::new("Start blank"))
-                .clicked()
-            {
-                make(None);
-            }
-        });
-        ui.separator();
-        ui.heading("Video skills catalog");
-        ui.label("VeeCut never runs a skill's scripts, but your coding agent may. Install only sources you trust.");
-        if ui
-            .add_enabled(!self.skills_busy, egui::Button::new("Sync now"))
-            .clicked()
-        {
-            job = Some(SkillJob::Sync);
-        }
-        if let Some(catalog) = &self.catalog {
-            ui.small(format!(
-                "Last sync: {}",
-                catalog.fetched_at.format("%Y-%m-%d %H:%M UTC")
-            ));
-        }
-        ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search skills"));
-        if let Some(catalog) = &self.catalog {
-            egui::ComboBox::from_id_salt("skill_category")
-                .icon(crate::kit::caret)
-                .selected_text(self.category.as_deref().unwrap_or("All categories"))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.category, None, "All categories");
-                    for category in &catalog.categories {
-                        ui.selectable_value(
-                            &mut self.category,
-                            Some(category.id.clone()),
-                            &category.title,
-                        );
-                    }
-                });
-            ui.separator();
-            ui.strong("Recommended for this video");
-            let kind = project.map_or_else(VideoKind::default, |project| project.kind);
-            for entry in skills::recommended(catalog, kind, 3) {
-                if let Some(next) = skill_entry(
-                    ui,
-                    entry,
-                    self.installed.contains(&entry.repo),
-                    self.skills_busy,
-                ) {
-                    job = Some(next);
-                }
-            }
-            ui.separator();
-            ui.strong("Catalog");
-            for entry in skills::search(catalog, &self.query, self.category.as_deref()) {
-                if let Some(next) = skill_entry(
-                    ui,
-                    entry,
-                    self.installed.contains(&entry.repo),
-                    self.skills_busy,
-                ) {
-                    job = Some(next);
-                }
-            }
-        } else {
-            ui.label("No catalog yet. Sync to load available skills.");
-        }
-        if let Some(error) = open_error {
-            self.notice = Some((error, true));
-        }
-        if let Some(job) = job {
-            self.skill_job(ws, job);
-        }
-        apply
-    }
-
-    fn installed_skill_row(
-        &mut self,
-        ui: &mut egui::Ui,
-        index: usize,
-        project: Option<&Project>,
-        apply: &mut Option<(String, PathBuf)>,
-        job: &mut Option<SkillJob>,
-        open_error: &mut Option<String>,
-    ) {
-        let name = self.my_skills[index].name.clone();
-        let description = self.my_skills[index].description.clone();
-        let origin = self.my_skills[index].origin.clone();
-        let notes = self.my_skills[index].notes.clone();
-        let dir = self.my_skills[index].dir.clone();
-        let has_look = self.my_skills[index].has_look;
-        ui.group(|ui| {
-            // Every card as wide as the list, so the cards line up.
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                if has_look {
-                    ui.strong(style_title(&name)).on_hover_text(&name);
-                    if let Some(card) = self.style_cards.get(&name) {
-                        ui.small(if card.is_mix() { "Mix" } else { "Style" });
-                        card.show_unavailable(ui);
-                    } else {
-                        ui.colored_label(WARN, "Style could not be loaded. Check for details.");
-                    }
-                } else {
-                    ui.strong(&name);
-                }
-                ui.small(origin_line(&origin));
-            });
-            if !description.is_empty() {
-                ui.label(&description);
-            }
-            for note in &notes {
-                if note.contains("path:") {
-                    continue;
-                }
-                if note.starts_with("No licence file") {
-                    ui.colored_label(WARN, note);
-                } else {
-                    ui.small(note);
-                }
-            }
-            ui.add_enabled_ui(!self.skills_busy, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if project.is_some()
-                        && self
-                            .style_cards
-                            .get(&name)
-                            .is_some_and(StyleCard::available)
-                        && ui
-                            .button("Apply style")
-                            .on_hover_text("Restyle this project. Undo takes it back.")
-                            .clicked()
-                    {
-                        *apply = Some((name.clone(), dir.clone()));
-                    }
-                    if ui.button("Check").clicked() {
-                        *job = Some(SkillJob::Check(name.clone()));
-                    }
-                    if matches!(origin, skills::Origin::Added(_) | skills::Origin::Own)
-                        && ui.button("Remove").clicked()
-                    {
-                        *job = Some(SkillJob::Remove(name.clone()));
-                    }
-                    if ui.button("Open folder").clicked()
-                        && let Err(error) = open::that(&dir)
-                    {
-                        *open_error = Some(format!("Could not open that folder: {error}"));
-                    }
-                });
-            });
-            if let Some(report) = self.checks.get(&name) {
-                ui.small(report);
-            }
-        });
-    }
-
     pub(crate) fn skill_job(&mut self, ws: &Workspace, job: SkillJob) {
         if self.skills_busy {
             if matches!(job, SkillJob::Refresh) {
                 self.refresh_due = true;
             } else {
-                self.notice = Some((
-                    "Wait for the current skill job to finish, then try again.".into(),
-                    false,
-                ));
+                self.notice = Some(("Wait for the skill before this one.".into(), false));
             }
             return;
         }
         self.skills_busy = true;
+        self.skills_window.begin(&job);
         let root = ws.root.clone();
         let tx = self.tx.clone();
         thread::spawn(move || {
             let ws = Workspace { root };
             let sync = matches!(job, SkillJob::Sync);
+            let mut checked = None;
+            let added = |report: skills::InstallReport| {
+                let titles: Vec<_> = report.skills.iter().map(|name| style_title(name)).collect();
+                (format!("Added {}.", titles.join(", ")), report.skills)
+            };
+            let said = |words: String| (words, Vec::new());
             let result = match job {
-                SkillJob::Install(repo) => skills::install(&ws, &repo, false)
-                    .map(|report| format!("Installed {}.", report.skills.join(", "))),
-                SkillJob::Update(repo) => {
-                    skills::update(&ws, Some(repo.as_str())).and_then(|reports| {
-                        for report in reports {
-                            if let Some(error) = report.error {
-                                anyhow::bail!("{}: {error}", report.repo);
-                            }
-                        }
-                        Ok(format!("Updated {repo}."))
-                    })
+                SkillJob::Install { repo, trusted } => {
+                    skills::install(&ws, &repo, trusted).map(added)
                 }
-                SkillJob::Remove(name) => {
-                    skills::remove(&ws, &name).map(|()| format!("Removed {name}."))
+                SkillJob::Add(source) => skills::add(&ws, &source).map(added),
+                SkillJob::Update(name) => {
+                    let found = skills::update(&ws, Some(&name)).map(|reports| {
+                        let words = if reports.iter().any(|report| report.updated) {
+                            "This is the newest version now."
+                        } else {
+                            "You already have the newest version."
+                        };
+                        words.to_owned()
+                    });
+                    checked = Some((name, found.map_err(|error| format!("{error:#}"))));
+                    Ok(said(String::new()))
                 }
-                SkillJob::Add(source) => skills::add(&ws, &source).map(|report| {
-                    format!(
-                        "Added {}. Its scripts are never run.",
-                        report.skills.join(", ")
-                    )
-                }),
+                SkillJob::Remove(name) => skills::remove(&ws, &name)
+                    .map(|()| said(format!("Removed {}.", style_title(&name)))),
                 SkillJob::Check(name) => {
-                    let report = skills::check(&ws, &name);
-                    let text = match &report {
-                        Ok(report) => check_text(report),
-                        Err(error) => format!("Problem: {error:#}"),
-                    };
-                    let _ = tx.send(Event::Checked(name.clone(), text));
-                    report.map(|_| format!("Checked {name}."))
+                    let found = skills_window::check(&ws, &name);
+                    checked = Some((name, found));
+                    Ok(said(String::new()))
                 }
                 SkillJob::New {
                     name,
                     description,
                     look,
                 } => {
-                    let mix = look.as_ref().is_some_and(|p| p.parts_only);
-                    skills::new_skill(&ws, &name, &description, look).map(|_| {
-                        if mix {
-                            format!("Saved {name}. Try it in Styles on any project in this workspace.")
-                        } else {
-                            format!("Created skill {name}. Edit its SKILL.md and veecut.toml in Open folder.")
-                        }
-                    })
+                    let title = look
+                        .as_ref()
+                        .and_then(|look| look.pack.as_ref()?.name.clone())
+                        .unwrap_or_else(|| style_title(&name));
+                    skills::new_skill(&ws, &name, &description, look)
+                        .map(|_| (format!("Saved {title}. Find it in Looks."), vec![name]))
                 }
-                SkillJob::Sync => skills::sync().map(|_| "Catalog synced.".to_string()),
-                SkillJob::Refresh => Ok(String::new()),
+                SkillJob::Sync => skills::sync().map(|_| Default::default()),
+                SkillJob::Refresh => Ok(Default::default()),
             }
             .map_err(|error| format!("{error:#}"));
             let scan = send_installed(&tx, &ws);
             if sync {
                 send_catalog(&tx);
             }
+            // After the list, which drops what was found out about a skill that changed.
+            if let Some((name, found)) = checked {
+                let _ = tx.send(Event::Checked(name, found));
+            }
             let _ = tx.send(Event::SkillsDone(
-                result.and_then(|message| scan.map(|()| message)),
+                result.and_then(|done| scan.map(|()| done)),
             ));
             crate::wake();
         });
     }
 }
 
-/// Jobs requested in Manage skills.
+/// What the Skills window and the cards in Looks ask for. One runs at a time, off the UI thread.
 pub(crate) enum SkillJob {
+    /// Read the list of skills to find again, from the internet.
     Sync,
+    /// Read the installed skills again.
     Refresh,
-    Install(String),
+    /// A GitHub repository. `trusted`: also one that is not marked safe, because the person said so.
+    Install {
+        repo: String,
+        trusted: bool,
+    },
+    /// The newest version of an installed skill, by its name.
     Update(String),
     Remove(String),
+    /// A folder, an archive or a link.
     Add(String),
     Check(String),
     New {
@@ -1348,56 +1021,6 @@ pub(crate) enum SkillJob {
         description: String,
         look: Option<LookPack>,
     },
-}
-
-fn check_text(report: &skills::CheckReport) -> String {
-    let mut lines = vec![if report.has_look {
-        "Style is valid.".to_string()
-    } else {
-        "Instructions for agents (no style).".to_string()
-    }];
-    if !report.kinds.is_empty() {
-        let kinds: Vec<&str> = report.kinds.iter().map(|kind| kind.label()).collect();
-        lines.push(format!("Suits: {}", kinds.join(", ")));
-    }
-    if !report.fonts.is_empty() {
-        lines.push(format!("Fonts: {}", report.fonts.join(", ")));
-    }
-    lines.extend(report.notes.iter().cloned());
-    lines.join("\n")
-}
-
-fn origin_line(origin: &skills::Origin) -> String {
-    match origin {
-        skills::Origin::BuiltIn => "Built in".into(),
-        skills::Origin::Catalog(repo) => format!("Catalog: {repo}"),
-        skills::Origin::Added(source) => added_from(source),
-        skills::Origin::Own => "Your skill".into(),
-    }
-}
-
-fn added_from(source: &str) -> String {
-    if let Some(path) = source.strip_prefix("path:") {
-        match Path::new(path)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .filter(|name| !name.is_empty())
-        {
-            Some(name) => format!("Added from {name}"),
-            None => "Added from a folder".into(),
-        }
-    } else if source.starts_with("url:")
-        || source.starts_with("http://")
-        || source.starts_with("https://")
-    {
-        "Added from a link".into()
-    } else if source.starts_with("veecut:") {
-        "Added from VeeCut".into()
-    } else if source.contains('/') || source.contains('\\') {
-        "Added from a folder".into()
-    } else {
-        format!("Added from {source}")
-    }
 }
 
 fn send_installed(tx: &mpsc::Sender<Event>, ws: &Workspace) -> Result<(), String> {
@@ -1457,41 +1080,6 @@ fn custom_model_id(text: &str) -> Result<String, &'static str> {
     } else {
         Ok(id.to_string())
     }
-}
-
-fn skill_entry(
-    ui: &mut egui::Ui,
-    entry: &skills::Entry,
-    installed: bool,
-    busy: bool,
-) -> Option<SkillJob> {
-    let mut job = None;
-    ui.group(|ui| {
-        ui.set_width(ui.available_width());
-        ui.hyperlink_to(&entry.repo, &entry.url);
-        ui.small(format!(
-            "{} stars · {} · {}",
-            entry.stars,
-            entry.security,
-            if entry.tested { "Tested" } else { "Untested" }
-        ));
-        ui.label(&entry.description);
-        ui.add_enabled_ui(!busy, |ui| {
-            ui.horizontal(|ui| {
-                if installed {
-                    if ui.button("Update").clicked() {
-                        job = Some(SkillJob::Update(entry.repo.clone()));
-                    }
-                    if ui.button("Remove").clicked() {
-                        job = Some(SkillJob::Remove(entry.repo.clone()));
-                    }
-                } else if ui.button("Install").clicked() {
-                    job = Some(SkillJob::Install(entry.repo.clone()));
-                }
-            });
-        });
-    });
-    job
 }
 
 impl Services {
@@ -1561,6 +1149,20 @@ impl Services {
         });
     }
 
+    /// The form of Media > Generate.
+    pub fn generate_form(
+        &mut self,
+        ui: &mut egui::Ui,
+        ws: &Workspace,
+        project: &Project,
+        dir: &Path,
+        file: &Path,
+    ) -> Option<GenerateAction> {
+        let previews = &mut self.library_previews;
+        let paint: &mut Paint<'_> = &mut |ui, area, path: &Path| previews.path(ui, area, ws, path);
+        self.generate.show(ui, project, dir, file, paint)
+    }
+
     pub fn generate_action(
         &mut self,
         action: GenerateAction,
@@ -1570,9 +1172,10 @@ impl Services {
         at: f64,
         ctx: &egui::Context,
     ) {
-        if let GenerateAction::Account(action) = action {
-            self.account_action(action, ctx);
-            return;
+        match action {
+            GenerateAction::Account(action) => return self.account_action(action, ctx),
+            GenerateAction::Connections => return self.open_connections(Some(Card::Higgsfield)),
+            _ => {}
         }
         if self.generate.busy() || self.generate.checking {
             return;
@@ -1648,7 +1251,10 @@ impl Services {
                     return;
                 }
                 let limits = self.generate.limits.clone();
-                let stop = self.generate.begin("Generating", true);
+                let stop = self.generate.begin(MAKING, true);
+                if let Some(work) = &mut self.generate.work {
+                    work.job.clone_from(&resume);
+                }
                 self.generate.quote.clear();
                 self.generate_worker(ctx, move |tx, ctx| {
                     let result = (|| {
@@ -1713,8 +1319,8 @@ impl Services {
                     )
                 });
             }
-            // Handled above, where a running job does not stop it.
-            GenerateAction::Account(_) => {}
+            // Handled above, where a running job does not stop them.
+            GenerateAction::Account(_) | GenerateAction::Connections => {}
         }
     }
 
@@ -1817,6 +1423,8 @@ impl Services {
                     Err(e) => state.error = Some(e),
                 }
                 match limits {
+                    // The person is changing them.
+                    Ok(_) if state.limits_changed => {}
                     Ok(limits) => state.limits = limits,
                     Err(e) => state.error = Some(e),
                 }
@@ -1866,10 +1474,9 @@ impl Services {
                             *done = true;
                         }
                     }
-                    Ok(generate::Outcome::Running { job_id }) => {
-                        state.message = Some(format!(
-                            "Still running: {job_id}. Check again below to resume."
-                        ))
+                    Ok(generate::Outcome::Running { .. }) => {
+                        let words = "Not ready yet. Press it under Recent to look again.";
+                        state.message = Some(words.into());
                     }
                     Err(error) => state.error = Some(error),
                 }
@@ -1889,10 +1496,7 @@ impl Services {
             GenerateEvent::Limits(result) => {
                 state.work = None;
                 match result {
-                    Ok(limits) => {
-                        state.limits = limits;
-                        state.message = Some("Credit limits saved.".into());
-                    }
+                    Ok(limits) => state.limits = limits,
                     Err(error) => state.error = Some(error),
                 }
             }
@@ -2170,20 +1774,6 @@ mod tests {
                 .any(|skill| skill.name == "local-news")
         );
         assert!(services.look_skills().any(|skill| skill.name == "other"));
-    }
-
-    #[test]
-    fn added_skills_do_not_show_raw_paths() {
-        let line = added_from("path:/private/tmp/pack");
-        assert_eq!(line, "Added from pack");
-        assert!(!line.contains("path:"));
-        assert!(!line.contains("/private"));
-        assert_eq!(
-            added_from("url:https://example.com/pack.zip"),
-            "Added from a link"
-        );
-        assert_eq!(origin_line(&skills::Origin::BuiltIn), "Built in");
-        assert_eq!(origin_line(&skills::Origin::Own), "Your skill");
     }
 
     #[test]

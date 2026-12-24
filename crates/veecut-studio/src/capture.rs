@@ -671,9 +671,12 @@ impl Studio {
             }
             "mix" => {
                 self.browse.tab = Tab::Looks;
-                let doc = self.document.as_ref().context("Save mix needs a project")?;
+                let doc = self
+                    .document
+                    .as_ref()
+                    .context("Save this look needs a project")?;
                 let shot = doc.style_shot(self.epoch, self.playhead);
-                self.services.open_mix(&self.workspace, &shot);
+                self.services.open_save_look(&self.workspace, &shot);
             }
             "review" => {
                 self.open_export();

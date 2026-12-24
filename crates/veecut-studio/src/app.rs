@@ -94,6 +94,7 @@ use document::{Document, mtime};
 use export::Export;
 use side_panel::PanelSize;
 use toasts::{Notices, StatusKind};
+pub(crate) use welcome::ago;
 use welcome::{Job, ProjectCard, Readiness, Start, Thumbnail, project_cards};
 
 // Unpinned auto-edit records stay off the timeline and survive ripple cuts: review notes for a
@@ -1052,11 +1053,9 @@ impl eframe::App for Studio {
         }
         self.toasts(&ctx);
         self.apply(inspector::finish_frame(&ctx));
-        if let Some((name, path)) = self.services.manage_skills_window(
-            &ctx,
-            &self.workspace,
-            self.document.as_ref().map(|doc| &doc.project),
-        ) {
+        let shot = self.document.as_ref();
+        let shot = shot.map(|doc| doc.style_shot(self.epoch, self.playhead));
+        if let Some((name, path)) = self.services.skills_window(&ctx, &self.workspace, shot) {
             self.configure_style(name, path);
         }
         if self.services.connections_window(&ctx, &self.workspace) {

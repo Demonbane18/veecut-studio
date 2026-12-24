@@ -267,6 +267,16 @@ impl Sheet {
                     .paint(ui.painter(), rect.center(), ink);
             });
         });
+        let line = "A list of things without pictures";
+        kit::Entry::new("To press", line)
+            .icon(Icon::ROBOT)
+            .chosen(true)
+            .show(ui, |_| {});
+        kit::Entry::new("With a button", line).show(ui, |ui| ui.button("Add"));
+        kit::cells(ui, 2, 2, 40.0, gap, None, |ui, index| {
+            let (icon, word) = [(Icon::TEXT_T, "Text"), (Icon::MUSIC_NOTES, "Music")][index];
+            kit::tick(ui, icon, word, &mut (index == 0));
+        });
         kit::empty(
             ui,
             Icon::STICKER,

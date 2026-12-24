@@ -255,7 +255,7 @@ impl Studio {
                     ui.close();
                 }
                 if ui.button((Icon::PUZZLE_PIECE, "Skills")).clicked() {
-                    self.services.open_manage_skills();
+                    self.services.open_skills();
                     ui.close();
                 }
             });

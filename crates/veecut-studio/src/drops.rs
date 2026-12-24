@@ -460,7 +460,7 @@ impl Studio {
                 // person applies a style there.
                 self.services
                     .skill_job(&self.workspace, SkillJob::Add(path.display().to_string()));
-                self.services.open_manage_skills();
+                self.services.open_skills();
             }
             Plan::Give(files) => self.start.give(files),
             Plan::AddFolder(path) => self.import_from(ctx, path),

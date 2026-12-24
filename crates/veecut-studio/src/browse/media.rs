@@ -249,8 +249,7 @@ impl Studio {
         let Some(doc) = &self.document else { return };
         let action = self
             .services
-            .generate
-            .show(ui, &doc.project, doc.dir(), &doc.path)
+            .generate_form(ui, &self.workspace, &doc.project, doc.dir(), &doc.path)
             .or_else(|| self.services.generate.automatic_action());
         match action {
             Some(crate::generate_panel::Action::Frame) => self.services.generate_frame(

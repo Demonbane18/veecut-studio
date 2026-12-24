@@ -695,7 +695,7 @@ impl Studio {
 }
 
 /// Such as "5 min ago" or "yesterday".
-pub(super) fn ago(elapsed: Duration) -> String {
+pub(crate) fn ago(elapsed: Duration) -> String {
     let minutes = elapsed.as_secs() / 60;
     let hours = minutes / 60;
     let days = hours / 24;

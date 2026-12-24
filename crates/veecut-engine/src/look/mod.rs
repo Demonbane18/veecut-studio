@@ -25,8 +25,9 @@ use serde_json::{Value, json};
 
 use crate::ops::{self, Op};
 use crate::project::{
-    AppliedStyle, Asset, AssetKind, AssetRole, Canvas, Clip, Item, ItemBody, KenBurns, Point,
-    Project, Text, TextStyle, Track, TrackKind, Transition, VideoKind,
+    Anim, AppliedStyle, Asset, AssetKind, AssetRole, Canvas, Caption, Clip, Item, ItemBody,
+    KenBurns, LoopAnim, Point, Project, Text, TextPreset, TextStyle, Track, TrackKind, Transition,
+    VideoKind, Word,
 };
 use crate::recipes::ExplainerMotion;
 #[cfg(test)]
@@ -211,6 +212,64 @@ pub fn thumbnail_project(
     let mut preview = project.clone();
     ops::apply_all(&mut preview, &ops)?;
     Ok(preview)
+}
+
+/// A look on a drawn picture with a title and a caption, `size` pixels large: to show what it
+/// does where there is no edit to show it on.
+pub fn sample(
+    ws: &Workspace,
+    skill_dir: &Path,
+    pack: &LookPack,
+    size: (u32, u32),
+) -> Result<tiny_skia::Pixmap> {
+    let dir = tempfile::tempdir()?;
+    let picture = dir.path().join("person.png");
+    crate::render::person(size).save_png(&picture)?;
+    let canvas = Canvas::new(size.0 * 4, size.1 * 4);
+    let mut project = Project::new("Sample", VideoKind::Explainer, canvas);
+    project.assets.push(Asset {
+        id: "person".into(),
+        path: picture,
+        kind: AssetKind::Image,
+        role: AssetRole::Image,
+        duration: 0.0,
+        width: size.0,
+        height: size.1,
+        fps: 0.0,
+        has_audio: false,
+    });
+    let mut add = |kind, id: &str, body| {
+        let mut tracks = project.tracks.iter_mut();
+        let track = tracks.find(|track| track.kind == kind);
+        let track = track.expect("a standard track");
+        track.items.push(Item::new(id, 0.0, 4.0, body));
+    };
+    let clip = Clip::new("person", 0.0);
+    add(TrackKind::Main, "clip", ItemBody::Clip(clip));
+    let hook = Text {
+        text: "Wait for it".into(),
+        preset: TextPreset::Hook,
+        style: TextStyle::default(),
+        position: None,
+        anim_in: Anim::default(),
+        anim_out: Anim::default(),
+        anim_loop: LoopAnim::default(),
+        anim_secs: None,
+    };
+    add(TrackKind::Text, "text", ItemBody::Text(hook));
+    let words = ["This", "is", "your", "video"].into_iter().enumerate();
+    let words = words.map(|(index, text)| Word {
+        text: text.into(),
+        start: index as f64 * 0.4,
+        end: (index + 1) as f64 * 0.4,
+        emphasis: index == 2,
+    });
+    let caption = Caption {
+        words: words.collect(),
+    };
+    add(TrackKind::Captions, "caption", ItemBody::Caption(caption));
+    let project = thumbnail_project(ws, &project, dir.path(), skill_dir, pack, None)?;
+    crate::render::render_frame(&project, dir.path(), 1.1, size.0, size.1)
 }
 
 fn plan(

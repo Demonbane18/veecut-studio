@@ -259,9 +259,9 @@ impl Services {
         }
     }
 
-    /// Connections or Manage skills covers the editor and takes the keyboard.
+    /// Connections or Skills covers the editor and takes the keyboard.
     pub(crate) fn window_open(&self) -> bool {
-        self.connections.open || self.manage_skills
+        self.connections.open || self.skills_window.open
     }
 
     /// For documentation captures: the window has faded in and scrolled to its card, and nothing in

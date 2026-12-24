@@ -46,6 +46,7 @@ pub fn all(peak_db: f32) -> Vec<Made> {
         creature_breath(true),
         creature_breath(false),
         twig_snap(),
+        calm(),
     ]);
     let target = 10f64.powf(peak_db as f64 / 20.0);
     for m in &mut out {
@@ -772,6 +773,87 @@ fn chiptune() -> Made {
         }
     }
     made("chiptune", Sound::Chiptune, 0.0, buf, 0.0)
+}
+
+/// Eight bars at 84 BPM (22.86 s) that loop without a seam: F, G, Em and Am sevenths held as soft
+/// sines for two bars each, a round bass under them and quiet plucks over them. No drums and
+/// nothing above 1.5 kHz to speak of, so it stays out of the way of a voice.
+fn calm() -> Made {
+    const BPM: f64 = 84.0;
+    const BARS: usize = 8;
+    // Bass note, then the chord above it.
+    const CHORDS: [(i32, [i32; 4]); 4] = [
+        (41, [53, 57, 60, 64]),
+        (43, [55, 59, 62, 65]),
+        (40, [52, 55, 59, 62]),
+        (45, [57, 60, 64, 67]),
+    ];
+    /// Chord tone per eighth note, an octave up; the fifth and the last rest.
+    const PLUCKS: [Option<usize>; 16] = [
+        Some(0),
+        Some(2),
+        Some(1),
+        Some(3),
+        None,
+        Some(2),
+        Some(3),
+        Some(1),
+        Some(0),
+        Some(3),
+        Some(2),
+        Some(1),
+        None,
+        Some(3),
+        Some(2),
+        None,
+    ];
+    let n = (BARS as f64 * 4.0 * 60.0 / BPM * SR).round() as usize;
+    let eighth = n as f64 / (BARS * 8) as f64;
+    let chord = n / CHORDS.len();
+    let mut buf = vec![0.0f64; n];
+    let swell = |t: f64, len: f64, attack: f64, release: f64| {
+        let ramp = |x: f64| 0.5 - 0.5 * (PI * x.clamp(0.0, 1.0)).cos();
+        ramp(t / attack) * ramp((len - t) / release)
+    };
+    for (c, (bass, tones)) in CHORDS.iter().enumerate() {
+        let at = c * chord;
+        // Each chord fades into the next one, so the bed never drops.
+        let len = chord as f64 / SR + 1.6;
+        for (k, tone) in tones.iter().enumerate() {
+            // Two slightly mistuned voices beat slowly against each other.
+            for (drift, gain) in [(1.0 - 0.0011, 0.5), (1.0 + 0.0011, 0.5)] {
+                let f = TAU * hz(*tone) * drift;
+                put(&mut buf, at, (len * SR) as usize, |i| {
+                    let t = i as f64 / SR;
+                    let wave =
+                        (f * t).sin() + 0.18 * (2.0 * f * t).sin() + 0.05 * (3.0 * f * t).sin();
+                    0.16 * gain * wave * swell(t, len, 1.4, 1.6) * (1.0 - 0.08 * k as f64)
+                });
+            }
+        }
+        for beat in [0.0, 6.0, 8.0, 14.0] {
+            let len = 1.5;
+            let f = TAU * hz(*bass);
+            let start = at + (beat * eighth) as usize;
+            put(&mut buf, start, (len * SR) as usize, |i| {
+                let t = i as f64 / SR;
+                let wave = (f * t).sin() + 0.25 * (2.0 * f * t).sin();
+                0.2 * wave * swell(t, len, 0.03, 0.9) * (-t / 0.9).exp()
+            });
+        }
+        for (j, pluck) in PLUCKS.iter().enumerate() {
+            let Some(tone) = pluck else { continue };
+            let len = 1.1;
+            let f = TAU * hz(tones[*tone] + 12);
+            let start = at + (j as f64 * eighth) as usize;
+            put(&mut buf, start, (len * SR) as usize, |i| {
+                let t = i as f64 / SR;
+                let wave = (f * t).sin() + 0.2 * (2.0 * f * t).sin() * (-t / 0.08).exp();
+                0.09 * wave * swell(t, len, 0.012, 0.4) * (-t / 0.35).exp()
+            });
+        }
+    }
+    made("calm", Sound::Calm, 0.0, buf, 0.0)
 }
 
 /// 0.25 s: two square blips, B5 (988 Hz) for 70 ms then E6 (1319 Hz) ringing out. The hit is the

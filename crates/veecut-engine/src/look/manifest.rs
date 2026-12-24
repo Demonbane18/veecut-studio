@@ -68,6 +68,7 @@ pub const CAPS: &[&str] = &[
     "kit.breath_in",
     "kit.breath_out",
     "kit.twig_snap",
+    "kit.calm",
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

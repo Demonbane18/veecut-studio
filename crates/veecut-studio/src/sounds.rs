@@ -153,9 +153,7 @@ impl Studio {
         let mut seen = HashSet::new();
         for sound in kit {
             // Loops are music, and one of the four clicks stands for all.
-            if matches!(sound.sound, Sound::Chiptune | Sound::ForestNight)
-                || !seen.insert(sound.sound)
-            {
+            if sound.sound.is_bed() || !seen.insert(sound.sound) {
                 continue;
             }
             ui.horizontal(|ui| {

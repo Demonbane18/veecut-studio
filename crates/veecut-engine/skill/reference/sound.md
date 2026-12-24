@@ -24,6 +24,7 @@ VeeCut has its own sound-effects kit, made in code. The roles, the timing after 
 | `blip` | 45 ms | short square pip for a small cut or pop | not placed; used by the arcade look |
 | `tonal_pop` | 0.22 s | short rising tone for a card entrance | not placed; used by Graphite |
 | `shimmer` | 1.3 s | bright pulsing accent for a word | not placed; used by Graphite |
+| `calm` | 22.9 s, eight bars at 84 BPM | seamless warm chords with soft plucks | the music of `veecut do add_music` when the user has none |
 | `forest_night` | 24 s | seamless wind and distant insect loop | not placed; used by Eyeshine |
 | `heart_thud` | 0.35 s | low heartbeat | not placed; used by Eyeshine |
 | `breath_in` | 1.8 s | close inhale | not placed; used by Eyeshine |

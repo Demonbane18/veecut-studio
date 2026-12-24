@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::fsutil;
 use crate::media;
+use crate::ops::{self, Op};
 use crate::project::{Access, Asset, AssetRole, Canvas, PROJECT_FILE, Project, VideoKind};
 use crate::style::{RULES_HEADER, Style};
 
@@ -26,7 +27,7 @@ const VIDEO_EXTENSIONS: [&str; 8] = ["mp4", "mov", "m4v", "mkv", "webm", "avi", 
 
 const GITIGNORE: &str = "inbox/\noutbox/\nprojects/*/.cache/\nprojects/*/.project.lock\n.env\nmy-sounds/\nfootage/\n.veecut/find/\n.veecut/skills.lock\n.veecut/agent-config/\n.veecut/higgsfield-jobs.json\n.veecut/higgsfield-jobs.lock\n.veecut/higgsfield-download.lock\n";
 
-const ENV_TEMPLATE: &str = "# Optional keys for VeeCut. This file is never committed or shown.\n# Free Groq key for fast transcription: https://console.groq.com/keys\n# GROQ_API_KEY=\n# Raises GitHub's rate limit for skill installs.\n# GITHUB_TOKEN=\n# Free Pexels key: adds Pexels photos and videos to `veecut find`. https://www.pexels.com/api/\n# PEXELS_API_KEY=\n";
+const ENV_TEMPLATE: &str = "# Optional keys for VeeCut. This file is never committed or shown.\n# Free Groq key for fast transcription: https://console.groq.com/keys\n# GROQ_API_KEY=\n# Raises GitHub's rate limit for skill installs.\n# GITHUB_TOKEN=\n# Free Pexels key: adds Pexels photos and videos to `veecut find`. https://www.pexels.com/api/\n# PEXELS_API_KEY=\n# Your own keys for voices that run at Google or ElevenLabs. They get your script and may charge you.\n# GEMINI_VOICE_KEY=\n# ELEVENLABS_API_KEY=\n";
 
 /// A VeeCut workspace folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -482,6 +483,40 @@ impl Workspace {
         if let Some(source) = source {
             project.sources.insert(id.clone(), source);
         }
+        Ok(id)
+    }
+
+    /// The asset of `file` in the project, added through the Editor API when it is new.
+    pub(crate) fn asset_for(
+        &self,
+        project: &mut Project,
+        project_dir: &Path,
+        file: &Path,
+        role: AssetRole,
+    ) -> Result<String> {
+        let file = fs::canonicalize(file).with_context(|| format!("reading {}", file.display()))?;
+        let known = project
+            .assets
+            .iter()
+            .find(|a| fs::canonicalize(project_dir.join(&a.path)).ok().as_ref() == Some(&file));
+        if let Some(asset) = known {
+            return Ok(asset.id.clone());
+        }
+        let mut staged = project.clone();
+        let id = self.add_asset(&mut staged, project_dir, &file, role)?;
+        ops::apply_all(
+            project,
+            &[
+                Op::Set {
+                    path: "/assets".into(),
+                    value: serde_json::to_value(&staged.assets)?,
+                },
+                Op::Set {
+                    path: "/sources".into(),
+                    value: serde_json::to_value(&staged.sources)?,
+                },
+            ],
+        )?;
         Ok(id)
     }
 

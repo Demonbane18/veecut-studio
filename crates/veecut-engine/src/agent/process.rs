@@ -21,7 +21,9 @@ use windows_sys::Win32::{
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
             SetInformationJobObject, TerminateJobObject,
         },
-        Threading::{CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
+        Threading::{
+            CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+        },
     },
 };
 
@@ -212,20 +214,6 @@ pub(super) fn launch(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // The agent starts in a group that Stop can kill as a whole: a process group of its own on
-    // Unix, a job object on Windows (the agent starts suspended and joins it before it runs).
-    // ponytail: on Unix a helper that makes its own group or session escapes Stop; the upgrade
-    // is walking the process tree before the kill.
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_SUSPENDED);
-    }
     // ponytail: eight queued replies bound a stalled agent's memory use; a full queue fails
     // the attempt. Add flow control if an agent needs more concurrent client requests.
     let (input, receiver) = opening
@@ -239,17 +227,9 @@ pub(super) fn launch(
         if tree.stopped {
             return Ok(Outcome::Stopped);
         }
-        let mut child = command
-            .spawn()
+        let (child, group) = spawn_group(&mut command, false)
             .with_context(|| format!("starting {}", program.display()))?;
-        match Group::adopt(&child) {
-            Ok(group) => tree.group = Some(group),
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error).context("grouping the agent's processes");
-            }
-        }
+        tree.group = Some(group);
         tree.input = input;
         tree.cancel = None;
         child
@@ -360,18 +340,49 @@ fn forward(stream: impl Read + Send + 'static, source: Stream, tx: mpsc::SyncSen
     });
 }
 
-/// Everything one agent starts, so that Stop and a normal exit can end it all.
+/// Starts `command` in a group that [`Group::kill`] ends as a whole: a process group of its own on
+/// Unix, a job object on Windows (the program starts suspended and joins it before it runs).
+/// `hidden` keeps Windows from opening a console window for it.
+// ponytail: on Unix a helper that makes its own group or session escapes the kill; the upgrade
+// is walking the process tree before it.
+pub(crate) fn spawn_group(command: &mut Command, hidden: bool) -> io::Result<(Child, Group)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let _ = hidden;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let window = if hidden { CREATE_NO_WINDOW } else { 0 };
+        command.creation_flags(CREATE_SUSPENDED | window);
+    }
+    let mut child = command.spawn()?;
+    match Group::adopt(&child) {
+        Ok(group) => Ok((child, group)),
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(error)
+        }
+    }
+}
+
+/// Everything one program starts, so that Stop and a normal exit can end it all.
 #[cfg(unix)]
-struct Group(libc::pid_t);
+pub(crate) struct Group(libc::pid_t);
 
 #[cfg(unix)]
 impl Group {
-    /// The agent leads a process group of its own (see `launch`), which its pid names.
+    /// The program leads a process group of its own (see `spawn_group`), which its pid names.
     fn adopt(child: &Child) -> io::Result<Self> {
         Ok(Group(child.id() as libc::pid_t))
     }
 
-    fn kill(&self) {
+    /// Ends the whole group. Once nothing in it is left and the program was waited for, its number
+    /// can belong to another process.
+    pub(crate) fn kill(&self) {
         // SAFETY: kill(2) takes plain integers. The negative pid names the process group; it
         // outlives a leader that exited first, and `wait_for_exit` keeps the leader unreaped
         // until this ran, so the number cannot belong to another process by now.
@@ -401,7 +412,7 @@ fn wait_for_exit(child: &mut Child) {
 
 /// A job object that kills every process in it when it is terminated or its last handle closes.
 #[cfg(windows)]
-struct Group(HANDLE);
+pub(crate) struct Group(HANDLE);
 
 // SAFETY: a job handle can be used from any thread.
 #[cfg(windows)]
@@ -409,7 +420,7 @@ unsafe impl Send for Group {}
 
 #[cfg(windows)]
 impl Group {
-    /// Puts `child`, which `launch` started suspended, in a new job and lets it run, so it
+    /// Puts `child`, which `spawn_group` started suspended, in a new job and lets it run, so it
     /// cannot start a helper before it belongs to the job.
     fn adopt(child: &Child) -> io::Result<Self> {
         use std::os::windows::io::AsRawHandle;
@@ -438,7 +449,7 @@ impl Group {
         }
     }
 
-    fn kill(&self) {
+    pub(crate) fn kill(&self) {
         // SAFETY: the handle is a job object owned by `self`.
         unsafe {
             TerminateJobObject(self.0, 1);

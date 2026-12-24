@@ -539,8 +539,34 @@ fn mute_main(p: &mut Project) -> Result<()> {
     Ok(())
 }
 
+/// The cuts in a narration. One that VeeCut spoke from a script stays whole: it has no mistakes,
+/// and its pauses are meant.
+pub(super) fn narration_cuts(
+    job: &Job,
+    dir: &Path,
+    p: &Project,
+    transcript: &Transcript,
+) -> Result<analyze::CutPlan> {
+    if job.req.script.is_some() {
+        let voice = p
+            .asset(&transcript.asset)
+            .context("the narration is gone")?;
+        return Ok(analyze::CutPlan {
+            keep: vec![(0.0, voice.duration)],
+            removed: Vec::new(),
+        });
+    }
+    let samples = pcm(p, dir, &transcript.asset)?;
+    Ok(analyze::plan_cuts(
+        transcript,
+        &samples,
+        SAMPLE_RATE,
+        &job.cut_settings(),
+    ))
+}
+
 /// The voice as back-to-back clips on a "Voice" audio track, matching the main track's cuts.
-fn lay_voice(p: &mut Project, voice: &str, keeps: &[(f64, f64)]) -> Result<()> {
+pub(super) fn lay_voice(p: &mut Project, voice: &str, keeps: &[(f64, f64)]) -> Result<()> {
     let track = audio_track(p, "voice", "Voice")?;
     let mut t = 0.0;
     for &(a, b) in keeps.iter().filter(|(a, b)| b - a > 0.1) {
@@ -706,8 +732,7 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
         visual_ids.push(job.ws.add_asset(&mut p, &dir, v, AssetRole::Source)?);
     }
     let transcript = job.transcript(&dir, &p, &voice_id, progress)?;
-    let samples = pcm(&p, &dir, &voice_id)?;
-    let plan = analyze::plan_cuts(&transcript, &samples, SAMPLE_RATE, &job.cut_settings());
+    let plan = narration_cuts(job, &dir, &p, &transcript)?;
     note_reviews(job, &plan.removed);
     lay_voice(&mut p, &voice_id, &plan.keep)?;
     let total = plan
@@ -824,7 +849,9 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
             .review
             .extend(add_explainer_headings(&mut p, &transcript, copy)?);
     }
-    cut_summary(job, &plan.removed, transcript.duration, total);
+    if job.req.script.is_none() {
+        cut_summary(job, &plan.removed, transcript.duration, total);
+    }
     add_captions(job, &mut p, &transcript)?;
     music_bed(job, &dir, &mut p, true)?;
     text_sfx(job, &dir, &mut p)?;

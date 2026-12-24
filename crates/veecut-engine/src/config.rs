@@ -26,6 +26,7 @@ pub struct Config {
     pub skills: SkillsConfig,
     pub agent: AgentConfig,
     pub transcribe: TranscribeConfig,
+    pub speak: SpeakConfig,
     pub studio: StudioConfig,
     pub higgsfield: HiggsfieldConfig,
 }
@@ -206,6 +207,15 @@ impl Default for TranscribeConfig {
             local_model: "large-v3-turbo".into(),
         }
     }
+}
+
+/// Voice-over defaults.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpeakConfig {
+    /// `[speak] voice = "Ximena"`: the voice for every script in a language it speaks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
 }
 
 /// Studio's own settings.
@@ -397,12 +407,16 @@ pub(crate) fn dotenv_is_ours(root: &Path) -> bool {
 }
 
 /// The provider keys `load_dotenv` reads and `save_key` writes.
-const DOTENV_KEYS: [&str; 5] = [
+const DOTENV_KEYS: [&str; 7] = [
     "GROQ_API_KEY",
     "PEXELS_API_KEY",
     "PIXABAY_API_KEY",
     "FREESOUND_API_KEY",
     "GITHUB_TOKEN",
+    // Not GEMINI_API_KEY: Gemini CLI reads that name from the workspace `.env` and would then bill
+    // its own work to it.
+    "GEMINI_VOICE_KEY",
+    "ELEVENLABS_API_KEY",
 ];
 
 struct Key {
@@ -956,6 +970,8 @@ UNCLOSED="oops
         "PIXABAY_API_KEY",
         "FREESOUND_API_KEY",
         "GITHUB_TOKEN",
+        "GEMINI_VOICE_KEY",
+        "ELEVENLABS_API_KEY",
     ];
     const DOTENV_PROCESS_KEYS: &[&str] = &[
         "VEECUT_HIGGSFIELD",

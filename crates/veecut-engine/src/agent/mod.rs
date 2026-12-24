@@ -35,7 +35,7 @@ pub use decode::{Output, PlanItem, PlanState, StepKind};
 pub use everywhere::{Commands, EntryState, Everywhere};
 pub use models::{EffortChoice, ModelChoice, ModelCost, efforts, known_models, models};
 pub use process::Stop;
-pub(crate) use process::find_program;
+pub(crate) use process::{Group, find_program, spawn_group};
 use process::{Spawn, agent_command, launch};
 pub use prompt::{NoteAnnotation, NoteSection, SelectedItem, format_timecode, studio_prompt};
 use protocol::{Decoder, Protocol, acp::Setup};

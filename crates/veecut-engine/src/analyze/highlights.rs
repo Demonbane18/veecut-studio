@@ -404,7 +404,10 @@ pub fn about(transcript: &Transcript, topic: &str) -> Result<Vec<(f64, f64)>> {
     }
     let mut said = Vec::new();
     for phrase in phrases {
-        let found = transcript.find_in_recording(phrase)?;
+        let mut found = transcript.find_in_recording(phrase)?;
+        if found.is_empty() {
+            found = transcript.near_in_recording(phrase);
+        }
         said.extend(found.iter().map(|m| (m.source_start, m.source_end)));
     }
     if said.is_empty() {

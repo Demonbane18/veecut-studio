@@ -489,15 +489,20 @@ impl Transcript {
         found
     }
 
-    /// Every place `phrase` is said in the recording itself, whatever an edit keeps of it, or the
-    /// nearest words when nobody says it like that. All times are those of the recording.
+    /// Every place `phrase` is said in the recording itself, whatever an edit keeps of it. All
+    /// times are those of the recording.
     pub fn find_in_recording(&self, phrase: &str) -> Result<Vec<PhraseMatch>> {
         let index = self.recorded();
-        let mut found = self.describe(index.matching(phrase)?.map(|(_, win)| win));
-        if found.is_empty() {
-            found = self.describe(index.near(phrase).into_iter().map(|(_, win)| win));
-        }
+        let found = self.describe(index.matching(phrase)?.map(|(_, win)| win));
         Ok(found.into_iter().map(|m| m.0).collect())
+    }
+
+    /// The words of the recording nearest to `phrase`, as [`Transcript::near_phrase`] has them for
+    /// an edit.
+    pub fn near_in_recording(&self, phrase: &str) -> Vec<PhraseMatch> {
+        let index = self.recorded();
+        let found = self.describe(index.near(phrase).into_iter().map(|(_, win)| win));
+        found.into_iter().map(|m| m.0).collect()
     }
 
     fn describe<'a>(

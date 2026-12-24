@@ -75,15 +75,18 @@ From [vincentsch/explainroo](https://github.com/vincentsch/explainroo/blob/e9523
 
 ## Common notes
 
+Try `veecut do "THE NOTE"` first, in the user's own words. The rows below are what it understands, or what to do when it says it cannot.
+
 | Note | Fix |
 | --- | --- |
-| "Wrong picture here" | Find the clip at that time in `veecut status --json` and `patch` its `asset` to the right one, with `"src_in":0` for a video |
+| "Wrong picture here" | Find the clip at that time in `veecut status --json` and `patch` its `asset` to the right one, with `"src_in":0` for a video. |
+| "One picture per sentence" | `veecut status` names pictures that lie over others; `delete` those. Missing ones come from the user, in the order of the story |
 | "Hold this image longer" | That adds a pause to the narration. Split the voice where the image ends, `{"op":"split","at":18.0,"track":"voice"}`, then trim the image clip's end later, `{"op":"trim","item":"clip-4","end":19.5}`. Everything after it, the rest of the voice included, moves along. Check with `veecut frames`. |
 | "Zoom in more on the images" | `patch` the image clips: `{"ken_burns":{"from_scale":1.0,"to_scale":1.2}}` |
-| "Add a heading here" | `{"op":"add_text","text":"Step 2: *compare*","start":18.0,"duration":3.0,"preset":"card"}` |
+| "Add a heading here" | `veecut do add_title text="Step 2: compare" at=0:18` |
 | "Show the number big" | `{"op":"add_text","text":"₱12,000","start":24.0,"duration":2.5,"preset":"counter"}` |
-| "Cut this sentence" | `veecut transcript-search "SENTENCE" --json`, then `veecut cut-phrase "SENTENCE"`. If it repeats, ask which match and pass `--occurrence N`. Voice and pictures ripple together. |
-| "Captions too big" | `{"op":"set","path":"/captions/size","value":0.045}` |
+| "Cut this sentence" | `veecut cut-phrase "SENTENCE"`. If it repeats, ask which match and pass `--occurrence N`. Voice and pictures ripple together. |
+| "Captions too big" | `veecut do "make the captions smaller"` |
 
 More in `reference/editor-api.md`, relative to the loaded `SKILL.md` directory, never the workspace root.
 

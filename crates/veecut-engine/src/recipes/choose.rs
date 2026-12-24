@@ -566,6 +566,13 @@ enum Wants {
     Pictures,
 }
 
+/// The folder all of these files are in, when they are too many to name.
+fn folder<'a>(files: &[&'a PathBuf]) -> Option<&'a Path> {
+    let folder = files.first()?.parent()?;
+    let same = files.iter().all(|file| file.parent() == Some(folder));
+    (files.len() > 6 && same).then_some(folder)
+}
+
 /// How to give what is missing: with files that wait in the inbox when there are some.
 fn need(ws: &Workspace, req: &EditRequest, wants: Wants) -> Need {
     let used: Vec<&PathBuf> = (req.sources.iter().chain(&req.broll))
@@ -591,7 +598,7 @@ fn need(ws: &Workspace, req: &EditRequest, wants: Wants) -> Need {
         let inside = path.strip_prefix(&ws.root).unwrap_or(path);
         inside.to_string_lossy().replace('\\', "/")
     };
-    let seen = || free(AssetKind::Video).chain(free(AssetKind::Image)).take(6);
+    let seen = || free(AssetKind::Video).chain(free(AssetKind::Image));
     let (what, flag, files, made_up): (_, _, Vec<String>, &[&str]) = match wants {
         Wants::Recording => (
             "a recording of someone talking",
@@ -608,7 +615,10 @@ fn need(ws: &Workspace, req: &EditRequest, wants: Wants) -> Need {
         Wants::Footage => (
             "videos or pictures",
             None,
-            seen().map(shown).collect(),
+            match folder(&seen().collect::<Vec<_>>()).filter(|folder| **folder != *ws.inbox()) {
+                Some(folder) => vec![shown(&folder.to_path_buf())],
+                None => seen().map(shown).collect(),
+            },
             &["clip1.mp4", "clip2.mp4"],
         ),
         Wants::Copy => (
@@ -959,6 +969,13 @@ mod tests {
             vlog.needs[1].give,
             ["inbox/beach_trip/a.png", "inbox/beach_trip/b.png"]
         );
+        // Too many to name are given with their folder, and none is left out.
+        for n in 0..8 {
+            let more = trip.join(format!("more {n}.png"));
+            std::fs::copy(trip.join("a.png"), more).unwrap();
+        }
+        let vlog = missing(&EditRequest::new(VideoKind::Vlog));
+        assert_eq!(vlog.needs[1].give, ["inbox/beach_trip"]);
         let film = missing(&EditRequest::new(VideoKind::Documentary));
         assert_eq!(film.needs.len(), 2, "{film}");
         assert!(film.needs[0].what.starts_with("a recording"));

@@ -10,9 +10,9 @@ use anyhow::{Context, Result, bail};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::captions;
 use crate::ops::{Applied, Op, apply};
 use crate::project::Project;
+use crate::voices::{self, Voice};
 
 mod near;
 
@@ -322,9 +322,10 @@ fn foreign_between(p: &Project, asset: &str, from: f64, to: f64) -> bool {
 impl Transcript {
     /// Visit every playback of a source word, without rounding times or copying text.
     /// The callback receives the clip index, source word index and the clipped timeline interval.
+    /// A word that goes on in another clip, in another speed or after a freeze, is one word.
     pub(crate) fn visit_words(
         &self,
-        spans: &[captions::Span],
+        spans: &[Voice],
         mut visit: impl FnMut(usize, usize, f64, f64),
     ) {
         // Long edits have thousands of clips. Seek into ordered transcripts, but keep
@@ -346,14 +347,31 @@ impl Transcript {
                 if !(mid >= s.src_in && mid < s.src_out) {
                     continue;
                 }
-                let start = at(w.start);
-                visit(si, index, start, at(w.end).max(start));
+                let part = |other: &Voice, t: f64| {
+                    let t = other.start + (t - other.src_in) / other.speed;
+                    t.clamp(other.start, other.end)
+                };
+                let start = Some(s)
+                    .filter(|s| w.start < s.src_in - EPS)
+                    .and_then(|s| {
+                        let before = spans.iter().filter(|before| before.goes_on_in(s));
+                        before.max_by(|a, b| a.end.total_cmp(&b.end))
+                    })
+                    .map_or(at(w.start), |before| part(before, w.start));
+                let end = Some(s)
+                    .filter(|s| w.end > s.src_out + EPS)
+                    .and_then(|s| {
+                        let after = spans.iter().filter(|after| s.goes_on_in(after));
+                        after.min_by(|a, b| a.start.total_cmp(&b.start))
+                    })
+                    .map_or(at(w.end), |after| part(after, w.end));
+                visit(si, index, start, end.max(start));
             }
         }
     }
 
     fn raw_placed(&self, project: &Project) -> Vec<Raw> {
-        let mut spans = captions::spans(project, &self.asset);
+        let mut spans = voices::of(project, &self.asset);
         spans.sort_by(|a, b| a.start.total_cmp(&b.start));
         let main = &project.main().items;
         let has_other_footage = main

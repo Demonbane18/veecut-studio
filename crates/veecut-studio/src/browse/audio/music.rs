@@ -27,12 +27,19 @@ const LOOPS: [Loop; 5] = [
     Loop::Kit(Sound::ForestNight),
 ];
 
+/// What a loop of the kit is called.
+pub(super) fn loop_name(sound: Sound) -> &'static str {
+    match sound {
+        Sound::ForestNight => "Night forest",
+        _ => "Arcade",
+    }
+}
+
 impl Loop {
     fn name(self) -> &'static str {
         match self {
             Self::Bed(bed) => bed.label(),
-            Self::Kit(Sound::ForestNight) => "Night forest",
-            Self::Kit(_) => "Arcade",
+            Self::Kit(sound) => loop_name(sound),
         }
     }
 
@@ -42,15 +49,6 @@ impl Loop {
             Self::Kit(Sound::ForestNight) => "wind and crickets for a dark story",
             Self::Kit(_) => "a game, a list, something playful",
         }
-    }
-
-    /// The loop a file of a project was made by.
-    fn of(file: &str) -> Option<Self> {
-        LOOPS.into_iter().find(|known| match known {
-            Self::Bed(bed) => file.starts_with(&format!("music-{}-", bed.slug())),
-            Self::Kit(Sound::ForestNight) => file.starts_with("forest-night"),
-            Self::Kit(_) => file.starts_with("chiptune"),
-        })
     }
 }
 
@@ -90,7 +88,16 @@ impl Music {
 
     pub(super) fn ready(&self) -> bool {
         let loops = self.loops.as_ref().is_some_and(|job| job.result.is_some());
-        self.finder.ready() && (loops || self.finder.open()) && self.shelf.job.is_none()
+        let listed = loops || self.finder.open() && !self.finder.empty_handed();
+        self.finder.ready() && listed && self.shelf_ready()
+    }
+
+    pub(super) fn shelf_ready(&self) -> bool {
+        self.shelf.job.is_none()
+    }
+
+    pub(super) fn levels(&mut self, file: &Path) -> &[f32] {
+        self.shelf.about(file).0
     }
 }
 
@@ -149,27 +156,6 @@ impl Shelf {
     }
 }
 
-/// What people call the song `asset`.
-fn song_name(project: &Project, asset: &Asset) -> String {
-    if let Some(title) = project.sources.get(&asset.id).map(|s| s.title.trim())
-        && !title.is_empty()
-    {
-        return title.to_owned();
-    }
-    let file = filename(&asset.path);
-    match Loop::of(&file) {
-        Some(known) => known.name().to_owned(),
-        None => stem(&asset.path),
-    }
-}
-
-fn stem(path: &Path) -> String {
-    path.file_stem()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned()
-}
-
 impl Studio {
     pub(super) fn music_ui(&mut self, ui: &mut egui::Ui) {
         let finder = &mut self.browse.audio.music.finder;
@@ -180,6 +166,11 @@ impl Studio {
             if found {
                 if let Some(song) = self.found_ui(ui, Part::Music) {
                     self.add_found_music(song);
+                }
+                // A search that brought nothing leaves what needs no internet.
+                if self.browse.audio.music.finder.empty_handed() {
+                    self.own_music(ui);
+                    self.loops_ui(ui);
                 }
                 return;
             }
@@ -203,7 +194,7 @@ impl Studio {
         title(ui, "In this edit");
         let (id, file) = (asset.id.clone(), doc.project.asset_path(doc.dir(), asset));
         let audio = &self.browse.audio;
-        let row = kit::SoundRow::new(&song_name(&doc.project, asset))
+        let row = kit::SoundRow::new(&sound_name(&doc.project, asset))
             .note(&length(asset.duration))
             .wave(self.waveforms.get(&id).map_or(&[], Vec::as_slice))
             .heard(heard(&audio.player, &id, asset.duration))
@@ -258,13 +249,12 @@ impl Studio {
         let playing = recipes::music(&doc.project).map(|asset| asset.id.as_str());
         let mut songs: Vec<(String, PathBuf)> = Vec::new();
         for asset in &doc.project.assets {
-            let file = filename(&asset.path);
             if asset.role == AssetRole::Music
                 && Some(asset.id.as_str()) != playing
-                && Loop::of(&file).is_none()
+                && own_sound(&asset.path).is_none()
             {
                 let path = doc.project.asset_path(doc.dir(), asset);
-                songs.push((song_name(&doc.project, asset), path));
+                songs.push((sound_name(&doc.project, asset), path));
             }
         }
         let known: HashSet<String> = songs.iter().map(|(_, path)| filename(path)).collect();

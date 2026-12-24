@@ -41,6 +41,18 @@ impl Finder {
         self.search.is_none()
     }
 
+    /// A search is over and there is nothing to choose from.
+    pub fn empty_handed(&self) -> bool {
+        self.search.is_none() && self.open() && self.found.is_empty()
+    }
+
+    #[cfg(test)]
+    pub fn found_nothing(&mut self, query: &str) {
+        self.query = query.into();
+        self.searched = query.into();
+        self.missed = vec!["openverse did not answer".into()];
+    }
+
     /// The search field. Enter asks the web; emptied, the lists are back.
     pub fn field(&mut self, ui: &mut egui::Ui, id: &'static str, hint: &str) {
         let field = kit::search(ui, egui::Id::unique(id), &mut self.query, hint);

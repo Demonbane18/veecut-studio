@@ -160,6 +160,8 @@ pub(crate) fn command(missing: &[Missing]) -> Result<Option<Command>> {
     };
     let mut command = Command::new(program);
     command.arg(ARGUMENT).arg(serde_json::to_string(missing)?);
+    // macOS keeps freed memory for later otherwise: 800 MB for an hour of sound instead of 120.
+    command.env("MallocLargeCache", "0");
     Ok(Some(command))
 }
 

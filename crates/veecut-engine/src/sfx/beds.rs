@@ -858,4 +858,54 @@ mod tests {
         let asset = project.asset(&music[0].clip().unwrap().asset).unwrap();
         assert!(asset.path.to_string_lossy().contains("plucks"));
     }
+
+    /// Somebody who talks quietly into a phone is not drowned by the music.
+    #[test]
+    fn music_stays_under_a_quiet_voice() {
+        if crate::media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(dir.path()).unwrap();
+        for voice_db in [-16, -30, -44] {
+            let folder = ws.root.join(format!("projects/talk{voice_db}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            let talk = folder.join("talk.wav");
+            crate::media::run(crate::media::ffmpeg_command().unwrap().args([
+                "-f",
+                "lavfi",
+                "-i",
+                "anoisesrc=a=1:c=pink:r=48000:d=8",
+                "-af",
+                &format!("loudnorm=I=-16:TP=-1,volume={}dB", voice_db + 16),
+                "-ar",
+                "48000",
+                talk.to_str().unwrap(),
+            ]))
+            .unwrap();
+            let mut project = Project::new("talk", VideoKind::Vlog, Canvas::vertical());
+            let voice = ws
+                .add_asset(&mut project, &folder, &talk, AssetRole::Voice)
+                .unwrap();
+            let clip = Item::new("a", 0.0, 8.0, ItemBody::Clip(Clip::new(voice, 0.0)));
+            let sounds = project.tracks.iter_mut().find(|t| t.id == "sfx").unwrap();
+            sounds.items.push(clip);
+            let mix = |project: &Project| {
+                let wav = folder.join("mix.wav");
+                crate::render::mix_audio(project, &folder, &wav, Some((2.0, 6.0)), false).unwrap();
+                crate::media::pcm(&wav, 48_000, 2, None).unwrap()
+            };
+            let alone = mix(&project);
+            lay_bed(&ws, &mut project, &folder, Bed::Beat).unwrap();
+            let both = mix(&project);
+            let level =
+                |x: &mut dyn Iterator<Item = f32>| 10.0 * x.map(|s| s * s).sum::<f32>().log10();
+            let music = level(&mut both.iter().zip(&alone).map(|(both, voice)| both - voice));
+            let under = level(&mut alone.iter().copied()) - music;
+            assert!(
+                (5.0..28.0).contains(&under),
+                "{voice_db} dB: {under} dB under"
+            );
+        }
+    }
 }

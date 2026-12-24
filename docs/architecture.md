@@ -1206,6 +1206,7 @@ pub fn check_with(path: &Path, loudness: Option<Loudness>) -> Result<QaReport>; 
 pub fn listen(ws: &Workspace, dir: &Path, project: &Project, cancel: &generate::Stop, progress: &mut dyn FnMut(&str)) -> Result<Vec<Transcript>>;
 pub fn heard(dir: &Path, project: &Project) -> Result<Vec<Transcript>>; // the saved words captions come from
 // Music under the whole edit the way recipes lay it: repeated, faded, ducked when someone speaks.
+// It gets 11 dB down, or more when that leaves it less than 14 dB under a quiet voice.
 pub fn music(project: &Project) -> Option<&Asset>;
 pub fn set_music(ws: &Workspace, project: &mut Project, dir: &Path, file: &Path) -> Result<()>;
 pub fn remove_music(project: &mut Project) -> Result<()>;

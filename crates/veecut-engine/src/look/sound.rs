@@ -479,7 +479,8 @@ pub(super) fn cue_ops(
     Ok(())
 }
 
-fn voice_level(project: &Project, project_dir: &Path) -> f32 {
+/// How loud the first speech is, in LUFS.
+pub(crate) fn voice_level(project: &Project, project_dir: &Path) -> f32 {
     // ponytail: measure the first audible source/voice excerpt, not a second full timeline mix.
     project
         .tracks

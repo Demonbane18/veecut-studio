@@ -458,6 +458,21 @@ fn read(clips: &[Aud]) -> Result<Command> {
     Ok(cmd)
 }
 
+/// Speech louder than this takes the music down.
+const DUCK_FROM: f32 = 0.02;
+
+fn duck_ratio(duck_db: f32) -> f32 {
+    (duck_db / 2.0).clamp(1.5, 20.0)
+}
+
+/// By how many dB speech of `voice` LUFS takes the music down: little when it is quiet.
+pub(crate) fn ducked_by(voice: f32, duck_db: f32) -> f32 {
+    if duck_db <= 0.1 {
+        return 0.0;
+    }
+    (voice - 20.0 * DUCK_FROM.log10()).max(0.0) * (1.0 - 1.0 / duck_ratio(duck_db))
+}
+
 fn graph(clips: &[Aud], dur: f64, audio: &AudioMix, out: &str) -> String {
     let mut parts = Vec::new();
     let on = |bus| -> Vec<usize> { (0..clips.len()).filter(|&i| clips[i].bus == bus).collect() };
@@ -489,9 +504,9 @@ fn graph(clips: &[Aud], dur: f64, audio: &AudioMix, out: &str) -> String {
             // Fixed 1,024-sample frames into the side-chain compressor: fed whatever frames
             // the threads delivered, it differed by up to 0.07 from one run to the next.
             parts.push(format!("{v}asetnsamples=n=1024:p=0,asplit=2[vout][sc]"));
-            let ratio = (audio.duck_db as f64 / 2.0).clamp(1.5, 20.0);
+            let ratio = duck_ratio(audio.duck_db);
             parts.push(format!(
-                "{d}asetnsamples=n=1024:p=0[dbed];[dbed][sc]sidechaincompress=threshold=0.02:ratio={ratio:.2}:attack=15:release=280:makeup=1[dout]"
+                "{d}asetnsamples=n=1024:p=0[dbed];[dbed][sc]sidechaincompress=threshold={DUCK_FROM}:ratio={ratio:.2}:attack=15:release=280:makeup=1[dout]"
             ));
             tails.push("[vout]".into());
             tails.push("[dout]".into());

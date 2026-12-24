@@ -25,6 +25,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Speech with **Clean up voice** on came 25 ms after the picture. It is on the picture now.
 - The last moment of a clip with a changed speed is no longer silent.
 - The sound of an edit with a crossfade over music could end early.
+- Music under somebody who speaks quietly was louder than the voice. It stays below it now when you add it.
 - An edit handed to DaVinci Resolve or Final Cut Pro no longer plays the sound of clips over the main track, which is silent in VeeCut.
 
 ## [0.3.1](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.1) - 2026-12-24

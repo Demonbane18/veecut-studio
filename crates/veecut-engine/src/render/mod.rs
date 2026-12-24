@@ -29,6 +29,7 @@ use compose::{Grade, Scratch};
 use decode::DecoderPool;
 pub use decode::canvas_rect;
 
+pub(crate) use audio::ducked_by;
 pub use audio::{PreviewMix, mix_audio, preview_mix};
 
 /// Encode speed. Draft is a fast preview file; Final is the delivered file.

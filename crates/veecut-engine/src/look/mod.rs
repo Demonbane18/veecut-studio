@@ -53,6 +53,7 @@ pub use mix::MixCapture;
 pub use sound::{Refs as SoundRefs, SoundCue};
 
 use sound::sound_ops;
+pub(crate) use sound::voice_level;
 
 /// Independently applicable style sections, in the order used by `LookPack::sections`.
 pub const SECTION_NAMES: [&str; 9] = [

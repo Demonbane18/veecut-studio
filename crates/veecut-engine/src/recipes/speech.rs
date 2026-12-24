@@ -1305,7 +1305,7 @@ pub(super) fn lay_explainer_visuals(
 mod tests {
     use super::*;
     use crate::ops::apply;
-    use crate::project::{Asset, Canvas, ItemBody};
+    use crate::project::{Asset, Canvas, ItemBody, SCENERY};
     use crate::transcript::TranscriptWord;
 
     #[test]
@@ -1619,16 +1619,11 @@ mod tests {
     }
 
     #[test]
-    fn explainer_caption_picture_uses_nonblack_background_and_large_centered_words() {
+    fn words_without_pictures_are_large_in_the_middle_of_a_moving_background() {
         let mut p = explainer_project(1.0);
         p.captions.mode = CaptionMode::Off;
-        explainer_picture_style(&mut p, false);
-        let bg = p.canvas.background;
-        let luma = 0.2126 * bg.r as f64 + 0.7152 * bg.g as f64 + 0.0722 * bg.b as f64;
-        assert!(
-            luma > 255.0 * 0.1,
-            "background must clear QA's black threshold"
-        );
+        explainer_picture_style(&mut p, &spoken(), 10.0, false).unwrap();
+        assert!(p.track(SCENERY).unwrap().locked);
         assert_eq!(p.captions.position, 0.5);
         assert!(p.captions.size >= 0.08);
         assert_eq!(p.captions.max_words, 1);
@@ -1640,10 +1635,10 @@ mod tests {
         let mut p = explainer_project(1.0);
         p.canvas = Canvas::landscape();
         p.captions.position = 0.25;
-        explainer_picture_style(&mut p, true);
+        explainer_picture_style(&mut p, &spoken(), 10.0, true).unwrap();
         assert_eq!(p.captions.position, 0.8);
         p.captions.position = 0.65;
-        explainer_picture_style(&mut p, true);
+        explainer_picture_style(&mut p, &spoken(), 10.0, true).unwrap();
         assert_eq!(
             p.captions.position, 0.65,
             "keep already safe style position"

@@ -244,6 +244,13 @@ mod tests {
                 let contrast = 1.05 / (luma(rgb(color)) + 0.05);
                 assert!(contrast >= 3.0, "{topic:?} {color:06X}: {contrast:.1}");
             }
+            // The far disc is most of the picture. Darker than this, a check takes it for a hole.
+            for color in [colors[1].0, colors[1].1].map(rgb) {
+                let light = 0.2126 * f32::from(color.r)
+                    + 0.7152 * f32::from(color.g)
+                    + 0.0722 * f32::from(color.b);
+                assert!(light > 25.5, "{topic:?}: {light}");
+            }
         }
     }
 }

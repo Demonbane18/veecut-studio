@@ -32,6 +32,15 @@ const TABS: &[(Tab, Icon, &str)] = &[
     // Stickers (STICKER) goes here.
 ];
 
+impl Tab {
+    /// The tab with this word under its icon.
+    pub fn named(word: &str) -> Option<Self> {
+        let mut tabs = TABS.iter();
+        let (tab, ..) = tabs.find(|(_, _, name)| name.eq_ignore_ascii_case(word))?;
+        Some(*tab)
+    }
+}
+
 /// What the browser shows. Each tab keeps its own state.
 #[derive(Default)]
 pub(super) struct Browse {

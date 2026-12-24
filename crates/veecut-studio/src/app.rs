@@ -20,9 +20,7 @@ use veecut_engine::{
 };
 
 use crate::{
-    StudioOptions,
-    capture::{self, Capture},
-    inspector,
+    StudioOptions, inspector,
     notes::{self, Draft, Notes},
     playback::{self, Playback},
     services::{Card, Services, StyleTrial},
@@ -38,6 +36,8 @@ mod bars;
 mod browse;
 #[path = "caption_review.rs"]
 mod caption_review;
+#[path = "capture.rs"]
+pub(crate) mod capture;
 #[path = "closing.rs"]
 mod closing;
 #[path = "compare.rs"]
@@ -46,9 +46,8 @@ mod compare;
 mod document;
 #[path = "documentary.rs"]
 mod documentary;
-// The capture hook names a drop zone.
 #[path = "drops.rs"]
-pub(crate) mod drops;
+mod drops;
 #[path = "export.rs"]
 mod export;
 #[path = "export_history.rs"]
@@ -89,6 +88,7 @@ mod welcome;
 use ask::note_field;
 use bars::Menus;
 use browse::{Browse, Tab, captions, looks, media};
+use capture::Capture;
 use document::{Document, mtime};
 use export::Export;
 use side_panel::PanelSize;
@@ -359,201 +359,7 @@ impl Studio {
         studio.capture =
             Capture::from_env(studio.document.as_ref().map(|doc| doc.project.duration()))?;
         if studio.capture.is_some() {
-            studio.safe_guide = std::env::var("VEECUT_STUDIO_SAFE_AREA").as_deref() == Ok("1");
-            if let Ok(kind) = std::env::var("VEECUT_STUDIO_NEW_KIND") {
-                anyhow::ensure!(
-                    studio.document.is_none(),
-                    "VEECUT_STUDIO_NEW_KIND needs Studio without a project"
-                );
-                studio.new_kind = VideoKind::from_slug(&kind)
-                    .context("VEECUT_STUDIO_NEW_KIND must be a video kind such as explainer")?;
-            }
-            match std::env::var("VEECUT_STUDIO_TAB").as_deref() {
-                Ok("footage") => studio.browse.media.part = media::Part::Footage,
-                Ok("sources") => studio.browse.media.part = media::Part::Rights,
-                Ok("generate") => {
-                    studio.browse.media.part = media::Part::Generate;
-                    studio.services.generate.capture = Some(capture::GenerateShot::from_env()?);
-                    studio.services.generate.prompt = std::env::var("VEECUT_STUDIO_QUERY")
-                        .unwrap_or_else(|_| {
-                            "A quiet forest at sunrise, soft mist between the trees".into()
-                        });
-                }
-                Ok("audio") => studio.browse.tab = Tab::Audio,
-                Ok("sounds") => {
-                    studio.browse.tab = Tab::Audio;
-                    studio.browse.audio.part = browse::audio::Part::Sounds;
-                }
-                Ok("text") => studio.browse.tab = Tab::Text,
-                Ok("captions") => studio.browse.tab = Tab::Captions,
-                Ok("words") => {
-                    studio.browse.tab = Tab::Captions;
-                    studio.browse.captions.part = captions::Part::Words;
-                }
-                Ok("speech") => {
-                    studio.browse.tab = Tab::Captions;
-                    studio.browse.captions.part = captions::Part::Lines;
-                    studio.browse.captions.speech.query =
-                        std::env::var("VEECUT_STUDIO_QUERY").unwrap_or_default();
-                }
-                Ok("look") => {
-                    studio.browse.tab = Tab::Looks;
-                    studio.browse.looks.part = looks::Part::Look;
-                }
-                Ok(tab @ ("styles" | "skills" | "mixes")) => {
-                    studio.browse.tab = Tab::Looks;
-                    if tab == "mixes" {
-                        studio.browse.looks.part = looks::Part::Mixes;
-                    }
-                    let query = std::env::var("VEECUT_STUDIO_QUERY").unwrap_or_default();
-                    if let Ok(part) = std::env::var("VEECUT_STUDIO_PART") {
-                        let section = look::SECTION_NAMES
-                            .into_iter()
-                            .find(|&name| name == part)
-                            .context(
-                            "VEECUT_STUDIO_PART must be a style section, such as captions or music",
-                        )?;
-                        anyhow::ensure!(
-                            tab == "styles",
-                            "VEECUT_STUDIO_PART requires the styles tab"
-                        );
-                        studio.services.browse_part(Some(section), query);
-                    } else if tab == "mixes" || !query.is_empty() {
-                        studio.services.set_style_search(query, tab == "mixes");
-                    }
-                }
-                Ok("ask" | "agent") => {
-                    studio.services.prompt =
-                        std::env::var("VEECUT_STUDIO_QUERY").unwrap_or_default();
-                    studio.ask.show();
-                }
-                Ok("preview") => studio.expanded_preview = true,
-                Ok("media") => {
-                    studio.browse.media.filter.query =
-                        std::env::var("VEECUT_STUDIO_QUERY").unwrap_or_default();
-                }
-                Ok("guide") => studio.menus.steps = true,
-                _ => {}
-            }
-            if let Ok(item) = std::env::var("VEECUT_STUDIO_SELECT") {
-                studio.selection.insert(item);
-            }
-            match std::env::var("VEECUT_STUDIO_PICTURE").as_deref() {
-                Ok("point") => studio.picture.point = true,
-                Ok("drag") => studio.picture.demo = true,
-                _ => {}
-            }
-            if let Ok(at) = std::env::var("VEECUT_STUDIO_AT") {
-                let at: f64 = at.parse().context("VEECUT_STUDIO_AT must be seconds")?;
-                anyhow::ensure!(
-                    at.is_finite() && at >= 0.0,
-                    "VEECUT_STUDIO_AT must be finite and nonnegative"
-                );
-                studio.seek(at);
-                if studio.browse.captions.lines(studio.browse.tab)
-                    && let Some(doc) = &studio.document
-                {
-                    studio.browse.captions.speech.select_at(doc, at);
-                }
-            }
-            if studio.browse.media.part == media::Part::Footage {
-                if std::env::var_os("VEECUT_STUDIO_SOURCES").is_some() {
-                    studio.footage.show_sources();
-                } else {
-                    studio.footage.search(
-                        std::env::var("VEECUT_STUDIO_QUERY").unwrap_or_else(|_| "moon".into()),
-                    );
-                }
-            }
-            if let Ok(dialog) = std::env::var("VEECUT_STUDIO_DIALOG") {
-                anyhow::ensure!(
-                    studio.document.is_some() || dialog == "connections",
-                    "A dialog capture needs an open project"
-                );
-                match dialog.as_str() {
-                    "connections" => {
-                        let card = std::env::var("VEECUT_STUDIO_CONNECT").ok().map(|name| {
-                            Card::from_name(&name).with_context(|| {
-                                format!("VEECUT_STUDIO_CONNECT names no agent or service: {name}")
-                            })
-                        });
-                        studio.services.open_connections(card.transpose()?);
-                    }
-                    "rebuild" => {
-                        studio.browse.tab = Tab::Captions;
-                        studio.review_captions()?;
-                    }
-                    "exports" => studio.open_export_history(),
-                    "handoff" => {
-                        studio.open_export();
-                        let out = studio.workspace.outbox().join("handoff.fcpxml");
-                        studio.save_hand_off(&out);
-                    }
-                    "versions" => studio.open_versions(),
-                    "shortcuts" => studio.shortcuts_open = true,
-                    "quit" => {
-                        studio.export.running = true;
-                        studio.closing = Some(closing::Closing::Working(closing::Work::Export));
-                    }
-                    "export" | "section" | "section-note" => {
-                        studio.open_export();
-                        if let Ok(aspect) = std::env::var("VEECUT_STUDIO_EXPORT_ASPECT") {
-                            let size = Canvas::from_aspect(&aspect).context(
-                                "VEECUT_STUDIO_EXPORT_ASPECT must be 9:16, 16:9, 4:5 or 1:1",
-                            )?;
-                            studio.export.preset = Some([size.width, size.height]);
-                        }
-                        if dialog != "export" {
-                            anyhow::ensure!(
-                                studio.open_section(),
-                                "Testing a section needs at least two frames"
-                            );
-                            if dialog == "section-note" {
-                                studio.ask_section().map_err(anyhow::Error::msg)?;
-                            }
-                        }
-                    }
-                    "mix" => {
-                        studio.browse.tab = Tab::Looks;
-                        let doc = studio
-                            .document
-                            .as_ref()
-                            .context("Save mix needs a project")?;
-                        studio.services.open_mix(
-                            &studio.workspace,
-                            &doc.style_shot(studio.epoch, studio.playhead),
-                        );
-                    }
-                    "review" => {
-                        studio.open_export();
-                        studio.review_export();
-                    }
-                    "failed" => {
-                        let mut notes = studio.notes.unfinished_edits();
-                        let note = notes.next_back().context("No request failed")?;
-                        studio.ask.failed = Some(note.id);
-                    }
-                    "compare" => {
-                        let note = studio
-                            .notes
-                            .rows
-                            .iter()
-                            .rev()
-                            .find(|note| note.can_compare())
-                            .context("Compare needs a note with saved edits")?;
-                        studio.note_action(notes::Action::Compare(note.id));
-                    }
-                    _ => anyhow::bail!(
-                        "VEECUT_STUDIO_DIALOG must be connections, export, section, section-note, exports, handoff, versions, shortcuts, quit, rebuild, review, failed, mix or compare"
-                    ),
-                }
-            }
-            if let Ok(message) = std::env::var("VEECUT_STUDIO_ERROR") {
-                studio.notice(message);
-            }
-            if let Some(folder) = std::env::var_os("VEECUT_STUDIO_RELINK") {
-                studio.relink_from(folder.into());
-            }
+            studio.set_scene()?;
         }
         Ok(studio)
     }
@@ -1285,7 +1091,7 @@ impl eframe::App for Studio {
     }
 
     /// A drop capture plays the system's part through the same input a real drop arrives in.
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         if self.capture.is_some() || self.flow.is_some() {
             capture::isolate_input(raw_input);
         }
@@ -1295,7 +1101,7 @@ impl eframe::App for Studio {
             .and_then(Capture::drop_zone)
             .and_then(|zone| self.drop_aim(zone));
         if let Some(capture) = &mut self.capture {
-            capture.feed(raw_input, aim);
+            capture.feed(ctx, raw_input, aim);
         }
     }
 
@@ -1414,7 +1220,7 @@ impl eframe::App for Studio {
                 settled,
             ) {
                 Ok(capture::Action::Play) => self.toggle_play(&ctx),
-                Ok(capture::Action::ShowAgent) => self.open_ask(&ctx),
+                Ok(capture::Action::Ask) => self.open_ask(&ctx),
                 Ok(capture::Action::Close) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Ok(capture::Action::None) => {}
                 Err(error) => {

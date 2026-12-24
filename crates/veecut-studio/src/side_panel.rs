@@ -45,6 +45,7 @@ impl Studio {
             .show(ui, |ui| {
                 // A child, so that a row too wide for the card cannot push it over the player.
                 let room = ui.available_rect_before_wrap();
+                ui.advance_cursor_after_rect(room);
                 let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(room));
                 if self.selection.len() > 1 {
                     self.group_panel(ui);

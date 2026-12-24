@@ -6,7 +6,7 @@ VeeCut makes the first cut and lets you edit by hand without any agent. Connect 
 
 Nothing is connected until you choose it. Until then VeeCut starts no agent, not even to check it.
 
-In Studio, open **Connections** in the status bar or on the welcome screen. Press **Connect** on a card, read what the agent gets, what it may do and what it costs, then agree. If something is missing or signed out, the card says what to do.
+In Studio, open **Connections** in Settings or on the welcome screen. Press **Connect** on a card, read what the agent gets, what it may do and what it costs, then agree. If something is missing or signed out, the card says what to do.
 
 In a terminal:
 
@@ -18,7 +18,7 @@ veecut disconnect claude   # stop using one; its own sign-in stays
 
 `veecut connect NAME` checks that agent and runs its own sign-in in your terminal when it is signed out. `--login` runs the sign-in again. VeeCut never runs an installer.
 
-Your notes go to the first agent you connected, until you choose another in the Agent tab or on its card.
+Your notes go to the first agent you connected, until you choose another in the prompt box or on its card.
 
 ## What an agent gets and may do
 
@@ -103,7 +103,7 @@ Ctrl+C stops the agent and its inherited helpers. No project change is rolled ba
 
 ### A second agent when the first can't run
 
-List fallback agents in `~/.veecut/config.toml`, or tick connected ones under "If it can't run" in Studio's Agent tab:
+List fallback agents in `~/.veecut/config.toml`, or tick connected ones under "If it can't run" behind the agent's name in Studio's prompt box:
 
 ```toml
 [agent]

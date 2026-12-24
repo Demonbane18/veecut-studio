@@ -758,8 +758,9 @@ pub struct Config { .. }    // Config::load(), save(); skills, agent commands an
 // default_agent() is None until there is one.
 // [agent] fallback = ["codex", "opencode"]; Config.agent.fallback_for(first) is the chain: known names in order, without `first`, no repeats.
 // [higgsfield] connected = true lets Studio start the Higgsfield CLI.
-// [studio] guide = false hides Studio's guide (Config.studio.guide, default true).
-// [studio] text_size = "small" | "medium" | "large" (TextSize::zoom: 1.0, 1.15, 1.3); the status bar's Text size choice saves it.
+// [studio] guide = false keeps Studio's First steps from opening by itself (Config.studio.guide, default true).
+// [studio] reduce_motion = true | false overrides the system's setting (Config.studio.reduce_motion).
+// [studio] text_size = "small" | "medium" | "large" (TextSize::zoom: 1.0, 1.15, 1.3); Settings in the top bar saves it.
 pub fn load_dotenv(root: &Path); // provider-key allowlist only; inherited values win; other keys warn by name
 pub fn provider_key(name: &str) -> Option<String>; // a key saved this run, else the environment's, else .env's
 pub fn given_key(name: &str) -> Option<String>; // the same, but None for a key that is only in the environment
@@ -930,10 +931,10 @@ check has a ticket, so an answer that comes after Cancel, Disconnect or a newer 
 nothing. Sign in replaces `connect.command` (macOS) or `connect.cmd` (Windows) in `~/.veecut/` with
 a new file and opens it, which runs `veecut connect <agent>` in a terminal; on Linux it copies the
 command. The agent is checked when the window regains focus after that. Model discovery starts only
-for the agent whose Agent tab or model picker is shown, once until its next check. Built-in choices
+for the agent whose model picker is shown, once until its next check. Built-in choices
 remain available while discovery runs. An agent's check and its discovery wait for each other
 because both may run `opencode models` or `agy models`; duplicate discovery requests share the
-pending result. Picking an agent in the Agent tab and "Send notes to it" on its card both save
+pending result. Picking an agent in the prompt box and "Send notes to it" on its card both save
 `[agent] default`; the fallback row, which lists connected agents, saves `[agent] fallback`.
 
 Codex discovery reads `codex debug models` through the bounded command runner. Only
@@ -1459,37 +1460,51 @@ the capture's `config.toml`, selects a readiness check, a prompt-only quote, or 
 recorded job. The quote prompt comes from `VEECUT_STUDIO_QUERY`. These hooks never create a job or
 start sign-in; fixture states and finished jobs use `VEECUT_HIGGSFIELD` with a fake CLI. Captures
 wait for the check, quote or import before saving. The form scrolls above a pinned
-price-and-confirmation footer, with room reserved for the price and confirmation. The left panel
-resizes from 280 to 420 points; tabs stay on one row. Imported Higgsfield results switch to Files,
-select and reveal their card, and name the added file and provider in the status bar.
+price-and-confirmation footer, with room reserved for the price and confirmation. Imported Higgsfield results switch to Files,
+select and reveal their card, and name the added file and provider in a message.
 
 ### Studio shell and the first edit
 
 `app.rs` holds the `Studio` struct, `new`, `poll`, the clipboard and the frame loop. Each cluster of
-`impl Studio` is a child module declared with `#[path]`: `welcome.rs` (welcome screen, new edit,
-readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, save and reload),
-`export.rs`, `note_flow.rs`, `library.rs` (left panel), `speech.rs` (spoken lines), `side_panel.rs`
-(right panel), `bars.rs` (top bar, status bar, error banner), `preview.rs`, `picture.rs` (clicks
-and drags on the picture), `drops.rs`, `shortcuts.rs`, `documentary.rs`, `footage_panel.rs`, `closing.rs` (quitting and unsaved edits),
-`versions.rs`, `listening.rs` (Add captions), `sounds.rs` (music and the sound kit), `handoff.rs`
-and `flow.rs`. `services.rs` holds what runs outside the edit (`Services`: agents, skills,
-Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its own children.
+`impl Studio` is a child module declared with `#[path]`, and the state of a part is a struct in that
+part's own file. The window is four cards: `browse/` (left: `media`, `audio`, `text`, `captions`,
+`looks`, one file a tab), `preview.rs` with `picture.rs` and the prompt box `ask.rs` (middle),
+`side_panel.rs` with `inspector/` (right) and `tools.rs` with `timeline.rs` (bottom). `bars.rs` is
+the top bar with its menus and `toasts.rs` the messages over the picture. The rest are
+`welcome.rs` (welcome screen, new edit, readiness, Auto-edit), `guide.rs` (First steps),
+`document.rs` (the open project, undo, save and reload), `export.rs`, `note_flow.rs`, `speech.rs`
+(spoken lines), `drops.rs`, `shortcuts.rs`, `documentary.rs`, `footage_panel.rs`, `closing.rs`
+(quitting and unsaved edits), `versions.rs`, `listening.rs` (Add captions), `sounds.rs` (music and
+the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flow.rs`.
+`services.rs` holds what runs outside the edit (`Services`: agents, skills, Generate) with
+`agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its own children.
 
+- **Look.** `theme.rs` has the colours, type and spacing, `icons.rs` the Phosphor icons as two small
+  fonts that `scripts/icons.py` makes, and `kit.rs` every part a panel is built from: tools, rows,
+  cards, menus, dialogs, messages. A panel uses these and egui's own widgets, never its own fill or
+  outline. Every control has a name for screen readers, also when only an icon shows, and tests find
+  it by that name (`testing.rs`). `cargo run -p veecut-studio --example kit` draws all of it.
+- **Commands.** `shortcuts::Command` is the one list of what a key does. The toolbar (`tools.rs`), the
+  menus and the tooltips read their keys from it.
+- **Inspector.** `inspector/mod.rs` picks the form for what is selected; each form edits a clone of
+  its value, and the difference becomes one `Op::Patch`. `fields.rs` has its rows and keeps a drag or
+  a typed value as a draft until it ends, so that it is one undo step. Drawing a form never changes
+  a value.
 - **Quitting.** Every way out saves, including Quit in the menu or the Dock, which reach only
   `on_exit`, and an inspector field still being typed. Closing the window asks first while an
   export, an Auto-edit, Add captions or an agent runs. Captures and the scripted first edit are
   never asked.
-- **Versions.** The save state in the top bar opens it. Lists the project's `.history` snapshots, newest first, with their age and
+- **Versions.** The menu of the project's name opens it. Lists the project's `.history` snapshots, newest first, with their age and
   contents; going back is one undo step. Undo itself stops at this session's edits, because an
   Auto-edit's first snapshots are an empty project and a half-built one.
 - **When it breaks.** `diagnostics.rs` writes each panic to `~/.veecut/logs`: `crash-` for the
-  window, `worker-` for a thread. The next start mentions a crash once. Shortcuts has Copy details
-  for a bug report: version, system, ffmpeg path, connected agents by name, last error and newest
+  window, `worker-` for a thread. The next start mentions a crash once. Report a problem
+  in the help menu copies the details and opens the page for them: version, system, ffmpeg path, connected agents by name, last error and newest
   log, with the home folder shortened to `~`. Nothing is sent. The newest five logs of each kind stay.
 
 - **Connections** (`connections.rs`). A modal with one card for each agent and service, opened from
-  the status bar, the Agent tab, the guide, Generate, Footage's Sources, New edit's picture row and
-  the welcome screen. Nothing is chosen, checked or started for the person, and no warning colour
+  Settings, the agent's chip, the prompt box, First steps, Generate, Footage's Sources, New edit's
+  picture row and the welcome screen. Nothing is chosen, checked or started for the person, and no warning colour
   shows, until they connect something. A card says whose account it uses. Connect opens its terms:
   what it gets, what it may do, what it costs. Only the button under them checks an agent
   (`agent::detect` for that one), asks Higgsfield, or asks a key's service
@@ -1505,12 +1520,9 @@ Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its o
   `VEECUT_STUDIO_DIALOG=connections` captures the window, over a project or, with
   `VEECUT_STUDIO_NEW_KIND`, the welcome screen, and `VEECUT_STUDIO_CONNECT=<name>` the terms on one
   card; neither connects anything.
-- **Top bar.** One 48-point row whose controls are all 26 points tall: Projects, the name (it gives
-  way first), the save state in a slot of fixed width, Shape, Undo and Redo as icons, then Ask agent
-  and Export at the right. It fits a 960-point window at Large text. Ask agent, Cmd/Ctrl+K and the
-  guide's example all call `open_agent`: the Agent tab with the cursor in its note field. The button
-  also names the moment a note is pinned to, the agent that is working and for how long, or that the
-  agent stopped. Whether an agent is connected or ready never shows there.
+- **Top bar.** One 46-point row: home, the name with its menu (it gives way first), the saved sign,
+  then what waits for a look, help, settings, the connected agent and Export. `bars::tests` and
+  `tools::fits` keep every row whole in a 960-point window at Large text.
 - **Project cards** open on click; right-click offers Open, Make a copy (`copy_project`, the
   copy is marked New), Copy for older editors when `style_parts` has entries,
   Show in folder, and a name field with Rename (a `/name` set through
@@ -1525,7 +1537,7 @@ Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its o
   Auto-edit is wide. Each kind uses one noun for its source file (recording, narration, or music).
   The chosen file is probed off the UI thread. A file missing the stream that kind needs is refused
   beside the button, before it is pressed; a sound-only file offers Use as narration when another
-  kind can take that audio. After a drop, the status line names the chosen file and says to press
+  kind can take that audio. After a drop, a message names the chosen file and says to press
   Auto-edit. Choosing a recording by any route (drop, picker, sample or Your files) scrolls
   Auto-edit, its hint and Edit by hand into view at once, one time per file, so a small window never
   hides the next step. Choosing a style never changes the kind. Manage skills and Connections sit
@@ -1539,37 +1551,33 @@ Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its o
   `edit_project`) on success, so drafts made by the CLI, MCP or an agent carry them too; a second
   call skips lines already stored. They are part of the draft, not an undo step. A run that makes
   several projects returns to the list with them marked New.
-- **Guide.** The first tab of the right panel: six steps (add a recording, first cut, play the
+- **First steps.** A popover of the help button with six steps (add a recording, first cut, play the
   draft, review, ask for a change, export). `guide::done` derives each from what Studio already
-  knows; Review counts only after the draft has played three seconds. The current step and its
-  button come first ("Step 3 of 6: Play the draft"), every step with its check box sits under a
-  closed All steps fold. The guide and status bar share the live step heading. During playback the
-  button says Pause. Reaching the end of a short audition does not count as watching the whole edit.
-  Progress belongs to the open project, not the previous one. "Hide the guide" sits beside the
-  heading and saves `[studio] guide = false`; the status bar then offers "Show guide". The Ask step
-  is called optional. Without an agent it offers Choose an agent (opens Connections), and always
-  Pick a look (opens Styles) and Skip, so a person without an agent can finish it by applying a
-  style or editing a block by hand; any undoable change completes the step.
-- **Agent tab.** With no agent connected it says what one does and offers Choose an agent, marked
-  Optional; earlier notes stay below. Otherwise the note field and Send are pinned to the bottom of
-  the panel and the rest scrolls above. Agent, model, effort and fallback fold under one header that
-  names the current choice, and list only connected agents. One line above Send says which agent
-  takes the next note (`next_route`), and the reason Send is off is visible text with Open
-  Connections, at that agent's card; a disabled Send is unfilled. With no notes yet, three example
-  prompts fill the field when clicked. A finished note lists what its ops changed (from the before
-  and after snapshots) with Compare. Finished run details fold away.
-- **Errors** stay in a banner above the status bar, in full, until dismissed.
-- **Missing media.** When an asset's file is gone, a banner above the status bar names it and
-  offers Look in a folder (and Choose the file when only one is missing); matches found are
+  knows; Review counts only after the draft has played three seconds. The next step has its button.
+  It opens by itself for a project Auto-edit just made while `[studio] guide` is on. Reaching the end
+  of a short audition does not count as watching the whole edit. Progress belongs to the open
+  project, not the previous one. Any undoable change completes the Ask step, and Skip does too, so a
+  person without an agent can finish.
+- **Prompt box.** `ask.rs`, under the picture. At rest one line; focused it grows upward over the
+  picture and the player's controls give way. Enter sends, Shift+Enter starts a line, Escape or a
+  click elsewhere closes it and keeps the draft. Its row above the field shows the run (step, time,
+  Stop), then the result (Undo, Compare, reply), or why a request cannot go out with the button that
+  solves it. Earlier requests and the agent's model and effort are popovers of the box. `open_ask`
+  is the one way in for Cmd/Ctrl+K, a selection, a circled spot and First steps.
+- **Messages.** `toasts.rs` draws them over the lower left of the player. One goes after six seconds,
+  an error stays in full until it is closed.
+- **Missing media.** When an asset's file is gone, a message names it and
+  offers Look in a folder (and Choose when only one is missing); matches found are
   relinked as one undo step and their waveforms read again. The check reruns every two seconds,
   so media moved or restored outside Studio shows up; a file that comes back is drawn and its
   waveform read. Waveform and playback errors for a missing file are not repeated as errors,
   and the preview says "No preview while media is missing." `VEECUT_STUDIO_RELINK=<folder>`
   runs Look in a folder for a capture.
 - **Timeline and inspector.** A main clip is labelled with the first caption words under it;
-  the file name is in the tooltip, and `*emphasis*` marks are stripped from labels. The preview
-  clock is `m:ss.hh`; leaving it without typing does not move the playhead. Narrow previews
-  put the clock on its own line. Fit follows the window and text size until a manual zoom.
+  the file name is in the tooltip, and `*emphasis*` marks are stripped from labels. The clock
+  takes hundredths; leaving it without typing does not move the playhead. A narrow player hides the
+  shape menu, then Point; both are elsewhere too. The topmost layer is the topmost row, and a track
+  with nothing on it shows only while something is dragged. Fit follows the window and text size until a manual zoom.
   Pinch and Cmd/Ctrl+wheel (egui's `zoom_delta`, so lines and pixels count alike) zoom around the
   pointer; the zoom keys, buttons and Fit ease around the playhead, or the middle of the view
   when it is out of sight. A seek that lands out of view pans there, playback turns the page
@@ -1578,15 +1586,14 @@ Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its o
   letting go does ("0:02.84 (-0.52 s)", "Starts at 0:04.25", "Clip 3 of 5") and draws a line
   across every track where an edge snapped. Escape cancels the drag before it does anything else.
 - **Widgets.** `theme::Widgets` is egui's style provider for buttons (eframe's `experimental`
-  feature makes that API public): hover, press and keyboard focus look different on ordinary and
-  `theme::primary` buttons, and small buttons are at least 24 points tall. A `.fill()` on a button
-  would override those states.
+  feature makes that API public): hover, press, chosen and keyboard focus look different, and small
+  buttons are at least 24 points tall. A `.fill()` on a button would override those states.
 - **How an edit lands.** `landing.rs` compares the edit before and after a change. Items glide
   by timeline time from where they were drawn to where they are, so a cut closes from where the
   footage was; clicks always go by where they are. An edit made here takes `STANDARD`; one from
   an agent or another program (`reload_external`) takes `LARGE` and leaves marks: a green bar on
   what it changed and a tick with the seconds where it took time out of the main track. Items
-  that only moved along with a cut are not marked. The status bar says what changed, with Show
+  that only moved along with a cut are not marked. The prompt box says what changed, with Show
   (seek to the first change) and, for a finished note, the agent's name and Undo. Marks and
   message stay until the next edit made here, an undo or a new note. The playhead keeps the
   moment of the footage it was on, and playback goes on from there.
@@ -1596,7 +1603,7 @@ Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its o
   to the front: `NSWorkspace` on macOS, `SPI_GETCLIENTAREAANIMATION` on Windows, and on Linux the
   desktop portal's `reduced-motion` or GNOME's `enable-animations`. `theme::set_motion` turns it
   into `animation_time = 0`, which egui's own fades follow, and every move then jumps to where it
-  ends. Captures always run that way. There is no setting in Studio.
+  ends. Captures always run that way. Reduce motion in Settings overrides the system.
 - **Redraws.** Idle, the window draws twice a second, the rate at which it looks for edits made
   outside Studio; a worker calls `crate::wake` after sending it something. Jobs without that
   (`Studio::working`) are polled ten times a second, which is also how fast `theme::busy` steps.
@@ -1618,7 +1625,7 @@ Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its o
   Safe area (G) is a session-only overlay. Both viewers map `graphics::safe_area` to the
   fitted picture, outside the renderer and note hit testing. `VEECUT_STUDIO_SAFE_AREA=1`
   turns it on for captures.
-  Circling a spot returns to the editor with the Agent tab open. `VEECUT_STUDIO_TAB=preview`
+  Circling a spot returns to the editor with the prompt box open. `VEECUT_STUDIO_TAB=preview`
   captures the expanded view. The timeline toolbar
   does not repeat it. Clicking a caption block (without dragging) moves the playhead into it. A
   caption is one text line, with word timings under a closed Word timing fold. Caption size is
@@ -1635,7 +1642,7 @@ Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its o
   clip under the playhead. Track mute and hide buttons are at least 28 by 24 points. With an
   item selected, its controls come first and the auto-edit receipt follows folded; with nothing
   selected the receipt is open above the project settings. With several items selected it shows
-  only their number and Delete, Duplicate and Ask agent. Pressing one of them keeps the group;
+  only their number and Duplicate, Delete and Ask. Pressing one of them keeps the group;
   letting go leaves that one selected. Dragging one moves all of them by the same time in one undo
   step, except main clips, which sit back to back, and the earliest stops at the start of the edit.
 - **Pictures on the timeline.** `strips.rs` reads each video and still once with
@@ -1647,8 +1654,8 @@ Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its o
 - **Spoken language.** A choice under More options on the welcome screen and beside Add captions. It is
   `language` in `my-style.toml`, so every later edit in the workspace uses it.
 - **On the picture.** A click pauses a playing picture. Paused, it selects the smallest item under
-  the pointer and opens the Inspector, or selects the main clip under the playhead when nothing
-  smaller is there. It never opens the Agent tab or takes the typing focus. Every still comes with
+  the pointer, whose form the inspector shows, or selects the main clip under the playhead when nothing
+  smaller is there. It never opens the prompt box or takes the typing focus. Every still comes with
   the box of each item on it (`render_review_frame`, and `render_draft_frame` during a slow drag);
   `Picture::boxes` is replaced with the picture, and a playing picture has none, so a click cannot
   land on an older frame's boxes. Hovering outlines the item, and the selected one stays outlined.
@@ -1686,10 +1693,10 @@ Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its o
   a confirmed `CutRange` or an unsent Ask agent draft, Studio reloads outside edits
   and checks the transcript contents again. One cut is one document undo step. The
   draft pins just the recording clips and names the exact timeline interval.
-- **Camera and cuts.** `inspector.rs` and `camera.rs` use the Files thumbnail worker and
+- **Camera and cuts.** `inspector/camera.rs` uses the Files thumbnail worker and
   `render::math::cover_crop` to show the base crop, before punch-ins. Clicking the source
   moves the focus and translates explicit camera endpoints by the clamped crop offset.
-  Fit whole shot resets the clip's zooms and Ken Burns move and switches to Contain.
+  Show all resets the clip's zooms and Ken Burns move and switches to Contain.
   Camera presets use the existing `ken_burns` fields, easing and source-space focus.
   Reverse mirrors the retained trim phase. Transition lengths are edited in frames and
   stored in seconds. A main crossfade fits half the shorter neighbor, and Whip needs a
@@ -1758,8 +1765,9 @@ Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its o
   worker runs `qa::check` on the file and the dialog shows what it found ("File checks passed",
   with any open edit review notes named beside it). After a successful export the dialog leads
   with Open video, Show in folder and Done; the form for another export is folded under Export
-  another version. The result stays until the next export or another project; "Video exported.
-  Show" in the status bar reopens it. While it runs, the status bar names the stage and its percent. The form follows the project dimensions unless the user
+  another version. The result stays until the next export or another project; Show
+  beside "Video exported." reopens it. While it runs, the row of the prompt box names the stage and its
+  percent. The form follows the project dimensions unless the user
   picks a destination. As in `render --aspect`, both preview and export change the logical
   canvas of a private snapshot, preserving fps and background. Match project clears the override.
   The preview starts at the playhead and scrubs independently. Only one frame is requested
@@ -1799,7 +1807,7 @@ Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its o
   project's guide. A flagged footage row links to its source page and
   licence. The Generate tab shows Higgsfield's balance in one line, with plan, today's spend,
   Sign out and Check again folded under Account.
-- **Text size.** Small, Medium or Large in the status bar sets egui's zoom factor at once and
+- **Text size.** Small, Medium or Large in Settings sets egui's zoom factor at once and
   saves `[studio] text_size`; controls at rest have a 3.4:1 outline (`theme::FIELD_LINE`).
 - **Startup** loads the skills catalog independently of agent checks, so the welcome screen, editor
   and styles do not wait for agent sign-in probes. `config.toml` is read before the first frame, so
@@ -1947,7 +1955,7 @@ the manifest describe the style itself.
   A section with no target gets no new source. Clearing a generated section clears its
   source. Other edits leave the history alone. Changing packs on disk does not replay
   them on the timeline. The map is a record of application, not a lock on later manual edits.
-- Studio's Styles tab checks recorded sources on a worker and offers Check again.
+- Looks > Styles in Studio checks recorded sources on a worker and offers Check again.
   It discards answers for replaced checks. CLI and MCP `status` report `base_style`
   and `style_parts` with `current`, `changed`, `missing` or `unchecked` state. Checks
   hash a contributing folder once per request, even when parts reference different
@@ -2008,7 +2016,7 @@ the manifest describe the style itself.
 | Third-party | Installed explicitly with `veecut skills add SOURCE`. Never embedded or included in the first-party style index. The importer reports licence notes and does not run scripts. |
 
 Studio lists uninstalled first-party add-ons in Styles and Manage skills, with a preview image
-when available. The Styles tab keeps search and category controls above the scroll area.
+when available. It keeps search and category controls above the scroll area.
 For this video includes unrestricted mixes as well as styles matching the project kind.
 Saved mixes selects `parts_only` cards. Cmd/Ctrl+F in Styles focuses this field. Up and Down
 select a result, Enter previews it, Escape clears the query. Studio caches filtered and sorted

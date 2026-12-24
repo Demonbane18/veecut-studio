@@ -299,7 +299,11 @@ impl Studio {
             self.ask.failed = Some(id);
         } else if let Some(note) = self.notes.get(id) {
             let changes = note.changes().unwrap_or_else(|| "Nothing changed".into());
-            let detail = format!("{agent} · {changes}");
+            // The steps beside it say what kind of cost that is.
+            let cost = outcome
+                .cost
+                .map_or(String::new(), |cost| format!(", ${cost:.2}"));
+            let detail = format!("{agent}{cost} · {changes}");
             self.post_change(note.marker.note.clone(), detail, Some(id));
         }
     }

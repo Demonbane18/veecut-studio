@@ -1,62 +1,9 @@
 //! Drives the interface without a window and finds its parts by their names, as a screen reader
 //! does, so that a test can press an icon that shows no words.
 
-use eframe::egui::{
-    self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Role, Ui, Vec2,
-    accesskit::{Node, NodeId},
-};
+use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Ui, Vec2};
 
-/// Something on screen: what it is called, what it is, and where.
-#[derive(Clone, Debug)]
-pub(crate) struct Part {
-    pub name: String,
-    pub role: Role,
-    pub rect: Rect,
-    pub enabled: bool,
-    pub focusable: bool,
-}
-
-/// Everything named or pressable in a frame drawn after `ctx.enable_accesskit()`.
-pub(crate) fn parts(output: &egui::FullOutput) -> Vec<Part> {
-    let Some(tree) = &output.platform_output.accesskit_update else {
-        return vec![];
-    };
-    let words = |node: &Node| {
-        let own = node
-            .label()
-            .or((node.role() == Role::Label).then(|| node.value()).flatten());
-        own.map(str::to_owned)
-    };
-    let named = |id: &NodeId| {
-        let (_, node) = tree.nodes.iter().find(|(other, _)| other == id)?;
-        words(node)
-    };
-    tree.nodes
-        .iter()
-        .filter_map(|(_, node)| {
-            let bounds = node.bounds()?;
-            let name = words(node).or_else(|| node.labelled_by().iter().find_map(named));
-            Some(Part {
-                name: name.unwrap_or_default(),
-                role: node.role(),
-                rect: Rect::from_min_max(
-                    egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
-                    egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
-                ),
-                enabled: !node.is_disabled(),
-                focusable: node.supports_action(egui::accesskit::Action::Focus),
-            })
-        })
-        .collect()
-}
-
-/// The last part called `name`: what a click there would reach. A part that acts comes before
-/// words that only say the same.
-pub(crate) fn find<'a>(parts: &'a [Part], name: &str) -> Option<&'a Part> {
-    let mut called = parts.iter().rev().filter(|part| part.name == name);
-    let last = called.clone().next();
-    called.find(|part| part.focusable).or(last)
-}
+pub(crate) use crate::app::capture::{Part, find, parts};
 
 /// Asserts that all of `names` are on screen, from left to right, none over another.
 pub(crate) fn assert_row(parts: &[Part], names: &[&str], screen: Rect) {

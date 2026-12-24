@@ -30,6 +30,7 @@ pub(crate) struct Tool<'a> {
     keys: String,
     on: Option<bool>,
     side: f32,
+    picture: Option<egui::Image<'static>>,
 }
 
 /// A tool of a toolbar. `ui.add_enabled(fits, …)` dims one that does not fit the selection.
@@ -40,6 +41,7 @@ pub(crate) fn tool(icon: Icon, name: &str) -> Tool<'_> {
         keys: String::new(),
         on: None,
         side: ROW,
+        picture: None,
     }
 }
 
@@ -59,6 +61,12 @@ impl Tool<'_> {
         self
     }
 
+    /// Shows a picture in place of its icon.
+    pub fn picture(mut self, picture: egui::Image<'static>) -> Self {
+        self.picture = Some(picture);
+        self
+    }
+
     /// A switch, lit while it is on.
     pub fn on(mut self, on: bool) -> Self {
         self.on = Some(on);
@@ -74,10 +82,16 @@ impl Widget for Tool<'_> {
         } else {
             self.icon
         };
-        let button = Button::selectable(lit, icon)
-            .min_size(Vec2::splat(self.side))
-            .with_class(theme::TOOL);
-        let response = ui.add(button);
+        let button = match &self.picture {
+            Some(_) => Button::selectable(lit, ""),
+            None => Button::selectable(lit, icon),
+        };
+        let button = button.min_size(Vec2::splat(self.side));
+        let response = ui.add(button.with_class(theme::TOOL));
+        if let Some(picture) = self.picture {
+            let size = picture.size().unwrap_or(Vec2::splat(self.side));
+            picture.paint_at(ui, Rect::from_center_size(response.rect.center(), size));
+        }
         response.widget_info(|| match self.on {
             Some(on) => WidgetInfo::selected(Role::Button, ui.is_enabled(), on, self.name),
             None => WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.name),
@@ -785,9 +799,13 @@ pub(crate) const TILE: f32 = 1.2;
 pub(crate) fn tiles(ui: &mut Ui, count: usize, card: impl FnMut(&mut Ui, usize)) {
     const GAP: f32 = 6.0;
     let room = ui.available_width();
-    let columns = (((room + GAP) / (60.0 + GAP)) as usize).clamp(2, 8);
-    let width = (room - GAP * (columns as f32 - 1.0)) / columns as f32;
-    let height = (width / TILE).round() + LABEL;
+    let mut columns = (((room + GAP) / (60.0 + GAP)) as usize).clamp(2, 8);
+    let width = |columns: usize| (room - GAP * (columns as f32 - 1.0)) / columns as f32;
+    // A last one closes up with the others rather than stand alone in a second row.
+    if count == columns + 1 && width(count) >= 46.0 {
+        columns = count;
+    }
+    let height = (width(columns) / TILE).round() + LABEL;
     cells(ui, count, columns, height, Vec2::splat(GAP), None, card);
 }
 

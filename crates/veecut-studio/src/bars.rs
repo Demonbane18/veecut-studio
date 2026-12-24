@@ -68,7 +68,8 @@ impl Studio {
 
     /// Home, the project's name with its menu, and whether it is saved.
     fn project_name(&mut self, ui: &mut egui::Ui) {
-        let home = kit::tool(Icon::HOUSE, "Projects");
+        let mark = crate::brand::mark(ui, 20.0);
+        let home = kit::tool(Icon::HOUSE, "Projects").picture(mark);
         let home = ui
             .add_enabled(!self.services.agent_busy, home)
             .on_disabled_hover_text("Stop the agent first.");

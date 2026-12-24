@@ -60,6 +60,7 @@ pub const CAPS: &[&str] = &[
     "fx.mosaic",
     "fx.vignette",
     "fx.sharpen",
+    "fx.smooth_skin",
     "text.marker",
     "text.meter",
     "grade.soft_mono",

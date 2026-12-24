@@ -25,9 +25,9 @@ use serde_json::{Value, json};
 
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, AppliedStyle, Asset, AssetKind, AssetRole, Canvas, Caption, Clip, Item, ItemBody,
-    KenBurns, LoopAnim, Point, Project, Text, TextPreset, TextStyle, Track, TrackKind, Transition,
-    VideoKind, Word,
+    Anim, AppliedStyle, Asset, AssetKind, AssetRole, Canvas, Caption, Clip, Effect, Fx, Item,
+    ItemBody, KenBurns, LoopAnim, Point, Project, Text, TextPreset, TextStyle, Track, TrackKind,
+    Transition, VideoKind, Word,
 };
 use crate::recipes::ExplainerMotion;
 #[cfg(test)]
@@ -68,6 +68,39 @@ pub const SECTION_NAMES: [&str; 9] = [
     "music",
     "sfx",
 ];
+
+/// How strong [`Fx::SmoothSkin`] is on `item`, 0 to 1. None without it.
+pub fn skin(item: &Item) -> Option<f32> {
+    let skin = item.effects.iter().find(|e| e.fx == Fx::SmoothSkin);
+    skin.map(|effect| effect.amount)
+}
+
+/// The change that sets it to `amount`, or takes it off at 0. Empty when it is like that already.
+pub fn set_skin(item: &Item, amount: f32) -> Vec<Op> {
+    if skin(item).unwrap_or(0.0) == amount {
+        return Vec::new();
+    }
+    let mut effects = item.effects.clone();
+    effects.retain(|e| e.fx != Fx::SmoothSkin);
+    if amount > 0.0 {
+        // Before the others, so film grain stays grain.
+        effects.insert(
+            0,
+            Effect {
+                fx: Fx::SmoothSkin,
+                amount: amount.min(1.0),
+                size: 0.0,
+                speed: 0.0,
+                color: None,
+                seed: 0,
+            },
+        );
+    }
+    vec![Op::Patch {
+        item: item.id.clone(),
+        patch: json!({ "effects": effects }),
+    }]
+}
 
 /// Editor API ops with default pack inputs. Does not change `project`.
 pub fn ops_for(

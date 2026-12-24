@@ -195,6 +195,7 @@ Any item can have a `group`: items with the same name move, duplicate and delete
 | `mosaic` | Square blocks; `size` sets the block (up to `0.2`, default `0.03`). |
 | `vignette` | Darkens the corners. |
 | `sharpen` | Makes edges crisper. |
+| `smooth_skin` | Evens out blotches, pimples and shine on skin and leaves pores, eyes, lips, hair and the rest alone. `amount` `0.5` is natural. Put it on the clip, before other effects. |
 
 ### add_text
 

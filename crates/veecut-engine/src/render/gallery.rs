@@ -11,9 +11,9 @@ use tiny_skia::{
 
 use crate::graphics::Graphics;
 use crate::project::{
-    Adjust, Anim, Animate, Asset, AssetKind, AssetRole, Canvas, Clip, Color, Effect, Filter,
-    FilterLook, Fx, Item, ItemBody, LoopAnim, ParamField, Point, Project, Rect, Text, TextPreset,
-    TextStyle, TrackKind, Transition, TransitionKind, VideoKind,
+    Adjust, Anim, Animate, Asset, AssetKind, AssetRole, Canvas, Clip, Color, Effect, FaceSample,
+    Filter, FilterLook, Fx, Item, ItemBody, LoopAnim, ParamField, Point, Project, Rect, Text,
+    TextPreset, TextStyle, TrackKind, Transition, TransitionKind, VideoKind,
 };
 
 use super::compose::{Grade, Scratch, render_at};
@@ -36,13 +36,16 @@ pub enum Sample {
     Filter(FilterLook),
 }
 
+/// The person, or the person's own frame; the place a transition goes to; a face with pimples.
+const PICTURES: [&str; 3] = ["one", "two", "skin"];
+
 /// Draws the cards. Fonts and buffers stay loaded between them, so keep one on a worker thread.
 pub struct Gallery {
     size: (u32, u32),
-    /// Holds both pictures, for the decoder to read.
+    /// Holds the pictures, for the decoder to read.
     pictures: tempfile::TempDir,
-    /// Their sizes.
-    sizes: [(u32, u32); 2],
+    /// The sizes of [`PICTURES`].
+    sizes: [(u32, u32); 3],
     /// Whether the first one is the person's own.
     own: bool,
     pool: DecoderPool,
@@ -74,10 +77,12 @@ impl Gallery {
             None => person(size).save_png(one)?,
         }
         evening(size).save_png(pictures.path().join("two.png"))?;
+        let close = (size.0 * 3, size.1 * 3);
+        pimples(close).save_png(pictures.path().join("skin.png"))?;
         Ok(Gallery {
             size,
             pictures,
-            sizes: [own.map_or(size, |own| own.dimensions()), size],
+            sizes: [own.map_or(size, |own| own.dimensions()), size, close],
             own: own.is_some(),
             pool: DecoderPool::new(false),
             scratch: Scratch::new(),
@@ -154,7 +159,7 @@ impl Gallery {
         let mut p = Project::new("gallery", VideoKind::default(), Canvas::new(w, h));
         p.canvas.fps = Self::FRAMES as f64 / Self::SECONDS;
         p.canvas.background = Color::BLACK;
-        for (name, (width, height)) in ["one", "two"].into_iter().zip(self.sizes) {
+        for (name, (width, height)) in PICTURES.into_iter().zip(self.sizes) {
             p.assets.push(Asset {
                 id: name.into(),
                 path: self.pictures.path().join(name).with_extension("png"),
@@ -211,12 +216,39 @@ impl Gallery {
             Sample::Effect(fx) => {
                 // The drawn face is the same on both sides, so mirroring it shows nothing.
                 let even = *fx == Fx::Mirror && !self.own;
-                let picture = clip(if even { "two" } else { "one" });
+                let mut picture = clip(if even { "two" } else { "one" });
+                let mut part = Adjust::default();
+                if *fx == Fx::SmoothSkin {
+                    // Too fine to see on a small picture of a whole person, so this is a face, and
+                    // half of it stays as it was.
+                    picture = clip("skin");
+                    // From the forehead to below the mouth of the person who is drawn there.
+                    let head = |side: u32| 0.21 * w.min(h) as f32 / side as f32;
+                    let face = FaceSample {
+                        t: 0.0,
+                        x: 0.5 - 0.65 * head(w),
+                        y: 0.42 - 0.45 * head(h),
+                        w: 1.3 * head(w),
+                        h: 1.3 * head(h),
+                    };
+                    p.faces.insert("skin".into(), vec![face]);
+                    picture.crop = Some(Rect {
+                        x: 0.28,
+                        y: 0.21,
+                        w: 0.44,
+                        h: 0.44,
+                    });
+                    part.frame = Some(Rect {
+                        x: 0.5,
+                        w: 0.5,
+                        ..Rect::FULL
+                    });
+                }
                 add(
                     TrackKind::Main,
                     Item::new("c", 0.0, whole, ItemBody::Clip(picture)),
                 );
-                let mut item = Item::new("fx", 0.0, whole, ItemBody::Adjust(Adjust::default()));
+                let mut item = Item::new("fx", 0.0, whole, ItemBody::Adjust(part));
                 item.effects.push(sampled(*fx, h));
                 add(TrackKind::Overlay, item);
             }
@@ -486,6 +518,32 @@ pub(crate) fn person(size: (u32, u32)) -> Pixmap {
     s.0
 }
 
+/// The same person with pimples, in the same places on both sides of the face.
+fn pimples(size: (u32, u32)) -> Pixmap {
+    let mut s = Sketch(person(size));
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    let (x, y, r) = (w * 0.5, h * 0.42, w.min(h) * 0.21);
+    for (across, down) in [
+        (0.15, -0.14),
+        (0.64, -0.10),
+        (0.53, 0.20),
+        (0.70, 0.18),
+        (0.16, 0.26),
+        (0.40, 0.31),
+        (0.61, 0.38),
+        (0.48, 0.55),
+        (0.34, 0.76),
+        (0.14, 0.82),
+    ] {
+        for side in [-1.0, 1.0] {
+            let place = (x + side * across * r, y + down * r);
+            s.oval(place.0, place.1, 0.075 * r, 0.075 * r, 0xC8503C28);
+            s.oval(place.0, place.1, 0.045 * r, 0.045 * r, 0xB4402E40);
+        }
+    }
+    s.0
+}
+
 /// A boat on the sea at sunset: warm light, a dark foreground and a clean horizon.
 fn evening(size: (u32, u32)) -> Pixmap {
     let mut s = Sketch::new(size);
@@ -575,9 +633,12 @@ mod tests {
         for &fx in Fx::ALL {
             let card = gallery.render(&Sample::Effect(fx)).unwrap();
             assert_eq!(card.len(), Gallery::FRAMES);
-            let bare = if fx == Fx::Mirror { &card[0] } else { &plain };
+            let own_picture = matches!(fx, Fx::Mirror | Fx::SmoothSkin);
+            let bare = if own_picture { &card[0] } else { &plain };
             let changed = far(&card[Gallery::STILL], bare);
-            assert!(changed > 0.3, "{fx:?} shows nothing: {changed}");
+            // Pimples are small, and only half of them go.
+            let least = if fx == Fx::SmoothSkin { 0.05 } else { 0.3 };
+            assert!(changed > least, "{fx:?} shows nothing: {changed}");
         }
         for &kind in TransitionKind::ALL {
             let card = gallery.render(&Sample::Transition(kind)).unwrap();

@@ -14,6 +14,7 @@ pub(crate) mod grade_lut;
 pub(crate) mod hdr;
 pub(crate) mod layer;
 pub mod math;
+mod skin;
 mod transitions;
 
 use std::io::Write;

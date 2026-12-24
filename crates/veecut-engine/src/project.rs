@@ -1114,6 +1114,9 @@ pub enum Fx {
     Vignette,
     /// Makes edges crisper.
     Sharpen,
+    /// Evens out skin: blotches, pimples and shine get weaker, while pores, eyes, lips, hair and
+    /// everything that is not skin stay as they are. Half strength is the usual.
+    SmoothSkin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1177,6 +1180,7 @@ impl Fx {
         Self::Mosaic,
         Self::Vignette,
         Self::Sharpen,
+        Self::SmoothSkin,
     ];
 
     pub fn label(self) -> &'static str {
@@ -1205,6 +1209,7 @@ impl Fx {
             Self::Mosaic => "Mosaic",
             Self::Vignette => "Vignette",
             Self::Sharpen => "Sharpen",
+            Self::SmoothSkin => "Smooth skin",
         }
     }
 
@@ -1241,6 +1246,7 @@ impl Fx {
         const BEAT: Param = Param::number(Speed, "Speed", 10.0, 2.0);
         const SPREAD: Param = Param::number(Size, "Size", 0.05, 0.01);
         const BLOCK: Param = Param::number(Size, "Size", 0.2, 0.03);
+        const SKIN: Param = Param::number(Amount, "Strength", 1.0, 0.5);
 
         match self {
             Self::Blur => &[STRENGTH, RADIUS],
@@ -1264,6 +1270,7 @@ impl Fx {
             Self::Pulse => &[STRENGTH, BEAT],
             Self::Neon => &[STRENGTH, SPREAD, COLOR],
             Self::Mosaic => &[STRENGTH, BLOCK],
+            Self::SmoothSkin => &[SKIN],
         }
     }
 }

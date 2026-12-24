@@ -48,7 +48,7 @@ fn source(p: &Project, t: f64) -> Option<(String, f64)> {
 }
 
 /// Every caption word is on screen when the recording says it.
-fn on_the_words(desk: &Desk, p: &Project) {
+pub(super) fn on_the_words(desk: &Desk, p: &Project) {
     let heard = desk.words();
     let shown = shown(p);
     assert!(!shown.is_empty());
@@ -82,7 +82,7 @@ fn spoken(desk: &Desk, p: &Project) -> String {
     words.join(" ")
 }
 
-fn texts(p: &Project, preset: TextPreset) -> Vec<&Item> {
+pub(super) fn texts(p: &Project, preset: TextPreset) -> Vec<&Item> {
     p.tracks
         .iter()
         .flat_map(|t| &t.items)
@@ -97,7 +97,7 @@ fn overlap(a: Rect, b: Rect) -> f32 {
 }
 
 /// Nothing `item` shows lies on the speaker's face.
-fn off_the_face(p: &Project, item: &Item) {
+pub(super) fn off_the_face(p: &Project, item: &Item) {
     let size = (p.canvas.width, p.canvas.height);
     let place = match &item.body {
         ItemBody::Clip(clip) => clip.frame.expect("a frame"),
@@ -910,7 +910,7 @@ fn bad_inputs_are_named_and_change_nothing() {
         ("make_shorter length=0.2", "5 to 3600"),
         ("slow_motion speed=3", "0.9"),
         ("speed_up from=90 to=95", "0:28"),
-        ("add_title", "text"),
+        ("change_text", "text"),
         ("add_title text=Late at=5:00", "past the end"),
         ("name_tag role=Chef", "name"),
         ("picture_here", "file"),

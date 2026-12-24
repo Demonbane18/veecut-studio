@@ -484,7 +484,8 @@ them composes the same bytes as before.
 - Colour is one 33-point table per tune and filter (`grade_lut.rs`), read with tetrahedral
   interpolation; a `.cube` file is copied point for point when nothing else is mixed in. Only the
   picture is coloured, not the bars beside it. Sharpening is a pass of its own. The project's
-  filter goes over the whole frame after its look, before the vignette.
+  filter goes over the whole frame after its look, before the vignette. Stickers, shapes, texts and
+  logos that lie over all footage are drawn after it (`draw_over`), so they keep their colours.
 - A main clip with a backdrop, motion, effects, an animation, a key or a shape is composed as a
   whole frame (`draw_composed`): backdrop, then the picture. A crossfade mixes two such frames, and
   a fade takes the whole one to black. A clip that is held still for a transition is drawn on its
@@ -860,7 +861,9 @@ pub fn measure(scene: &Scene, stop: &Stop) -> Result<()>;   // decodes; loudness
 pub fn suggest(scene: &Scene, limit: usize) -> Vec<Suggestion>;      // pure; saved words and loudness only
 pub fn understand(text: &str, scene: &Scene) -> Vec<Match>;          // empty = not fully understood
 pub fn understand_with(text: &str, given: &Inputs, scene: &Scene) -> Result<Vec<Match>>; // and inputs beside it
-pub fn nearest(text: &str, scene: &Scene, limit: usize) -> Vec<&'static Action>;
+pub fn closest(text: &str, scene: &Scene, limit: usize) -> Closest;  // why not, what to say, actions
+pub fn download_first(steps: &[Match], scene: &Scene) -> Vec<Download>;   // speech, cut-out or voice model
+pub fn agree(steps: &mut [Match]);                          // the person said yes to that download
 pub fn run(id: &str, inputs: &Inputs, scene: &Scene, progress, stop: &Stop) -> Result<Done>;
 pub fn run_all(steps: &[Match], scene: &Scene, progress, stop: &Stop) -> Result<Done>;
 // For an editor that works on the words themselves (`spoken.rs`):
@@ -882,8 +885,13 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
   so the words of the edit before stay beside the new ones and Undo finds them
   (`recipes::heard`, not `transcript.json`, says which are whose). A dry run, a failed save or Stop
   leaves a person's corrected words alone. An edit that no recipe made has no first draft.
-- `download_first` says how much a request has to download before it can listen. Studio asks, and
-  `veecut do --dry-run` stops with the size unless `--download` is there.
+- `download_first` names every model a request needs and does not have yet, with its size: the speech
+  model, the cut-out model, a voice. Studio asks once for all of them, and `veecut do --dry-run`
+  stops with the size unless `--download` is there. `agree` writes the yes into the steps.
+- `added.rs` changes or takes off what is in the edit already: `remove`, `change_text` and `move`.
+  They mean the thing that is selected, then the one at the playhead, then the only one there is. When
+  several could be meant they name them and change nothing. `parts.rs` cuts out or keeps a part by
+  its times.
 - `add_music` lays a file, the first of `my-sounds/music/` or one of the five `sfx::Bed`s, the same way as the Audio
   tab, and names the music that made room for it. `punch_ins` replaces only zooms VeeCut made itself.
 - Inputs are text (`BTreeMap<String, String>`) checked against the action's `InputKind` first.
@@ -914,6 +922,15 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
   spoken text) and needs a use for all of them. One word without a use and the request goes to an
   agent, so it does too little rather than the wrong thing. `actions/tests/*.txt` hold the requests
   it is measured on.
+- Words that go on the picture stay as they were typed, with their signs and capitals. "At the start",
+  "at the end" and a time behind them are the place, unless the words are in quotes.
+- `limits.rs` takes out the parts that only protect the rest ("but keep it quiet", "don't cover her
+  face"), when the action keeps to them anyway. Anything else that limits a request refuses it.
+- `near.rs` answers a refusal. `GAPS` says why, for wishes that come up often. `Closest::say` holds
+  words that work in this edit, read by `understand` before they are offered, and `actions` the
+  nearest ones; one that does the opposite is left out. `like` is an example with a name of ours in
+  it, for a terminal and MCP: a button for it would put that name in somebody's video. `command` is
+  what does it outside of the actions, such as `veecut undo`.
 - `mood` then looks at the small words: a question ("do we need music?") and a remark ("the music is
   ok now", "gusto ko yung music", "tinanggal ko na") run nothing. What is wrong with an edit ("the
   music is too loud") does ask for its repair.
@@ -2225,15 +2242,17 @@ children.
   - `ask/mind.rs` owns one worker thread. It measures the edit once per revision
     (`actions::measure`), then answers with next steps (`suggest`) and with what the typed words
     mean (`understand`). Only the newest question waits. Names of things ("clip 1") become words the
-    engine knows before it reads them.
+    engine knows before it reads them. Words that fit nothing get the closest it has (`Near`).
   - Enter waits for that answer, then `note_flow::decide` picks the way: every part understood and
     no marked section goes to `actions::run_all`, anything else to the connected agent, and without
-    one the row offers the part VeeCut can do. Nothing is asked of an agent, and nothing is
-    downloaded, without that Enter or a yes in the row.
-  - `ask/list.rs` is the list over the field: next steps, all actions after "/", what to point at
-    after "@", and the grey words Tab takes. It lies over the picture and has two to four rows, so that
-    more than half of the picture stays in sight. The examples for an agent only fill the field. A test
-    holds them to requests `understand` does not match.
+    one the row offers the part VeeCut can do, or the closest edits as buttons beside "Connect an
+    agent". Nothing is asked of an agent, and nothing is downloaded, without that Enter or a yes in
+    the row.
+  - `ask/list.rs` is the list over the field: the closest edits when nothing fits, next steps, all
+    actions after "/", what to point at after "@", and the grey words Tab takes. It lies over the
+    picture and has two to four rows, so that more than half of the picture stays in sight. The
+    examples for an agent only fill the field. A test holds them to requests `understand` does not
+    match.
   - Words that nothing fits say so in the row 0.6 s after the last key (`note_flow::say_who`), when no
     agent is connected. It never sends them.
   - `ask/row.rs` is the row above the field: the run with Stop, then `Says` (a result, a failure or
@@ -3157,8 +3176,9 @@ and the quoted `credits` the person accepted; `wait_seconds` defaults to 120 and
 through 600. `add_to_project`
 imports the result and optional `at` places it on B-roll. All generation tools confine start
 media to the workspace. `do` takes `request` (plain words) or `action`, either with `inputs`, plus `at`,
-`dry_run` and `download` (the person agreed to the download it named); a request it does not fully understand is an error that names the three closest actions
-and changes nothing. `actions` returns the suggestions with real numbers, then the actions for this
+`dry_run` and `download` (the person agreed to the download it named); a request it does not fully
+understand is an error that says why and what to send instead, or names the closest actions, and
+changes nothing. `actions` returns the suggestions with real numbers, then the actions for this
 kind of video. `prompts/list` and `prompts/get` offer ten starting requests. No MCP tool installs, adds, updates or removes a skill: outside content
 stays a human action. `skills_new` with `from_project: true` accepts `only` as a
 nonempty array of unique section names. Creation reports `parts_only` and `sections`.

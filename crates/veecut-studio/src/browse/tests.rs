@@ -234,6 +234,7 @@ fn an_effect_goes_on_the_selected_title_and_off_again() {
     let mut rig = rig();
     rig.studio.seek(1.0);
     open(&mut rig, "Text");
+    open(&mut rig, "Basic");
     // Neon comes with its glow.
     for (card, effects) in [("Title", 0), ("Neon", 1)] {
         if card == "Neon" {
@@ -285,6 +286,7 @@ fn a_new_title_begins_over_the_head_of_somebody_who_talks() {
     };
     assert!(rig.studio.apply(vec![faces]));
     open(&mut rig, "Text");
+    open(&mut rig, "Basic");
     let mut height = |at: f64| {
         rig.studio.seek(at);
         rig.click("Title", false);

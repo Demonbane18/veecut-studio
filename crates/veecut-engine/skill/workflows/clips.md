@@ -22,10 +22,10 @@ Leave out `--hook` here: it would put the same title on every clip. Fix titles o
 ## What the recipe does
 
 - Transcribes the long video once and plans its cuts once.
-- Finds the strongest self-contained moments of 20 to 60 s. A moment starts and ends on a sentence and scores higher for a strong first sentence (a question, a number, a bold claim, talking to "you"), for the video's topic words, for lively delivery and for ending on a full sentence. Openings like "and" or "it" score lower.
-- Makes one vertical project and one draft per moment, best first, with tight cuts, a face crop, 1.15x punch-ins (no shot past 2.8 s) and captions. The opening hook uses a complete short sentence from that moment; if none fits, it is omitted with a review item.
+- Finds the strongest self-contained moments of 20 to 60 s. A moment opens on a sentence that needs nothing before it, or on the question with its answer, and ends where the thought ends. It scores higher for a strong first sentence (a question, a number, a bold claim, talking to "you"), for one topic, for the video's topic words and for lively delivery. With fewer such moments than asked for there are fewer clips, and the summary says so.
+- Makes one vertical project and one draft per moment, best first, with tight cuts, a face crop, 1.15x punch-ins (no shot past 2.8 s) and captions. The opening hook is a complete short sentence from that moment that makes sense alone, or its question; if none fits, it is omitted with a review item.
 - Adds a ducked music bed only from `--music` or when the style sound is `sfx_music`, and sound effects on text unless the style is `voice_only`.
-- The summary lists each clip with its length, score and why it scored, for example "opens with a question; topic words: pricing, clients".
+- The summary lists each clip with its length, score and why it scored, for example "opens with a question; about the topic".
 
 ## Working with several projects
 

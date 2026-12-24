@@ -55,6 +55,8 @@ From Herk Edit Kit's playbook (MIT), adapted to long form:
 | "Blur my background", "i-blur ang likod ko" | `veecut do "blur the background"`, or `veecut do blur_background strength=strong from=0:05 to=0:10`. It works over cuts, says first how long it takes, and another strength is instant. `strength=off` takes it off. |
 | "Smooth my skin", "pakinisin ang balat ko" | `veecut do "smooth my skin"`. `veecut do smooth_skin strength=light`, `medium`, `strong` or `off` sets how much, and `clips=this` keeps it to one clip. |
 | "Remove my background", "put this behind me" | `veecut do remove_background file=PICTURE`, or `color=#FFFFFF` |
+| "I said that twice", "cut the parts I repeat" | `veecut do cut_retakes`. It also finds an answer given again in other words, keeps the second take and says how much shorter the video is. `which=all` takes the uncertain ones too; read both in `veecut transcript` first. |
+| "Chapters for YouTube" | VeeCut has no names for them, so write them: find where a new question or topic starts in `veecut transcript`, and list `0:00 Name`, one a line, at least three, each 10 s or longer, for the description. Do it last, after the final cuts. |
 | "Chapter cards" | `add_text` with preset `card` or `counter` at each section start (find times in `veecut transcript`) |
 | "No captions on YouTube" | `veecut captions --mode off`, and offer `veecut transcript --srt` for a subtitle file instead |
 | "Cut this section" | Read its wording with `veecut transcript --json`, then `veecut transcript-search "SECTION WORDS" --json` and `veecut cut-phrase "SECTION WORDS"`. If it repeats, ask which match and pass `--occurrence N`. |

@@ -370,16 +370,22 @@ pub(super) fn hide(edit: &mut Edit) -> Result<Report> {
 }
 
 pub(super) fn punch_ins(edit: &mut Edit) -> Result<Report> {
-    if !super::cuts::on_camera(&edit.p) {
-        bail!("Zooms need someone talking to the camera.");
-    }
-    let said = edit.said()?;
-    edit.find_faces()?;
     let stronger = match edit.values.choice("strength") {
         "soft" => 0.55,
         "strong" => 1.6,
         _ => 1.0,
     };
+    if ["at", "phrase"]
+        .iter()
+        .any(|id| edit.values.given(id).is_some())
+    {
+        return zoom_in(edit, stronger);
+    }
+    if !super::cuts::on_camera(&edit.p) {
+        bail!("Zooms need someone talking to the camera.");
+    }
+    let said = edit.said()?;
+    edit.find_faces()?;
     let mut camera = Camera::for_kind(edit.p.kind);
     // The zooms people made stay. Those VeeCut put there make room for the new ones.
     let own: std::collections::BTreeMap<String, Vec<Zoom>> = (edit.p.main().items.iter())
@@ -471,6 +477,56 @@ pub(super) fn punch_ins(edit: &mut Edit) -> Result<Report> {
     Ok((format!("Added {}", count(n, "zoom")), Some(detail)))
 }
 
+/// One zoom at one moment, toward whoever is there. Another one in its place makes room for it.
+fn zoom_in(edit: &mut Edit, stronger: f32) -> Result<Report> {
+    let (from, to) = when(edit, 2.5)?;
+    edit.find_faces()?;
+    let shown = edit.p.main_at(from).map(|(_, item)| item.clone());
+    let Some(item) = shown.filter(|item| item.clip().is_some()) else {
+        bail!("Nothing is on screen at {}.", super::clock(from));
+    };
+    let mut zoom = Zoom {
+        at: from - item.start,
+        duration: to.min(item.end()) - from,
+        scale: 1.0 + 0.3 * stronger,
+        focus: None,
+        ease: 0.3,
+    };
+    let mut aimed = edit.p.clone();
+    let clip = aimed
+        .main_mut()
+        .items
+        .iter_mut()
+        .find(|other| other.id == item.id);
+    if let Some(clip) = clip.and_then(Item::clip_mut) {
+        let face = edit.p.faces.get(&clip.asset);
+        clip.focus = clip
+            .focus
+            .or(face.and_then(|track| crate::analyze::focus(track)));
+        clip.zooms = vec![zoom.clone()];
+    }
+    recipes::aim_clips_at_faces(&mut aimed);
+    let clip = aimed.item(&item.id).and_then(Item::clip);
+    zoom.focus = clip.and_then(|clip| clip.zooms[0].focus);
+    let apart = |o: &&Zoom| o.at + o.duration <= zoom.at || o.at >= zoom.at + zoom.duration;
+    let zooms = &item.clip().expect("just checked").zooms;
+    let mut zooms: Vec<&Zoom> = zooms.iter().filter(apart).chain([&zoom]).collect();
+    zooms.sort_by(|a, b| a.at.total_cmp(&b.at));
+    let op = Op::Patch {
+        item: item.id.clone(),
+        patch: json!({ "zooms": zooms }),
+    };
+    ops::apply(&mut edit.p, &op)?;
+    reframe(edit)?;
+    edit.look_at = Some(from + 0.6);
+    edit.changed.push(item.id);
+    let lasts = super::seconds(zoom.duration);
+    Ok((
+        format!("Zoomed in at {}", super::clock(from)),
+        Some(format!("for {lasts}")),
+    ))
+}
+
 /// Whether VeeCut made this zoom: it jumps in at the face, by an amount that `strength` gives, or
 /// by the part of it that [`reframe`] left for a caption. `scale` is the usual one.
 fn punched(zoom: &Zoom, scale: f32, faces: bool) -> bool {
@@ -491,6 +547,15 @@ pub(super) fn reframe(edit: &mut Edit) -> Result<()> {
 
 /// The black bars of the cinematic look: one box whose thick edges are the bars.
 const BARS: &str = "cinema-bars";
+
+pub(super) fn has_bars(p: &Project) -> bool {
+    p.item(BARS).is_some()
+}
+
+pub(super) fn remove_bars(p: &mut Project) -> Result<()> {
+    ops::apply(p, &Op::Delete { item: BARS.into() })?;
+    Ok(())
+}
 
 pub(super) fn cinematic(edit: &mut Edit) -> Result<Report> {
     let (contrast, saturation, vignette) = match edit.values.choice("strength") {

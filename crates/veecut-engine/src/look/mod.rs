@@ -1952,6 +1952,21 @@ text = "HP"
         );
     }
 
+    #[test]
+    fn every_built_in_look_can_be_shown_without_an_edit() {
+        let temp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(temp.path()).unwrap();
+        let mut shown = Vec::new();
+        for name in ["arcade", "editorial", "graphite", "skylight"] {
+            let dir = ws.skill_dirs()[0].join(format!("veecut-{name}"));
+            let picture = sample(&ws, &dir, &load(&dir).unwrap(), (128, 160));
+            let picture = picture.unwrap_or_else(|error| panic!("{name}: {error:#}"));
+            assert_eq!((picture.width(), picture.height()), (128, 160));
+            assert!(!shown.contains(&picture.data().to_vec()), "{name}");
+            shown.push(picture.data().to_vec());
+        }
+    }
+
     fn synthetic_speech() -> Project {
         use crate::project::{Caption, Word};
         let mut project = Project::new("style fixture", VideoKind::Explainer, Canvas::landscape());

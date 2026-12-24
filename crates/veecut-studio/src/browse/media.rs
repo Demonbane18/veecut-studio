@@ -682,15 +682,18 @@ esac
             log.lines().filter(|line| line.starts_with(what)).count()
         };
 
-        wait_for(&mut rig, "Shape");
-        let price = |rig: &Rig| {
-            let mut parts = rig.parts.iter();
-            parts
-                .find(|part| part.name == "See the price")
-                .unwrap()
-                .enabled
+        let start = Instant::now();
+        let known = |rig: &Rig| {
+            let form = &rig.studio.services.generate;
+            !form.params.is_empty() && !form.busy()
         };
-        assert!(!price(&rig), "there is nothing to price yet");
+        while !known(&rig) {
+            rig.frame(vec![]);
+            assert!(start.elapsed() < Duration::from_secs(20), "no model");
+        }
+        rig.frame(vec![]);
+        let price = crate::testing::find(&rig.parts, "See the price");
+        assert!(!price.unwrap().enabled, "there is nothing to price yet");
         rig.click("What to make", false);
         rig.frame(vec![egui::Event::Text("A paper boat".into())]);
         wait_for(&mut rig, "See the price");

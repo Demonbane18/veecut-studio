@@ -299,6 +299,8 @@ pub(crate) fn segments<T: Copy + PartialEq>(
             // As tall as its words also under one another, where the layout would take all the
             // height that is left.
             ui.set_max_height(ui.text_style_height(&TextStyle::Button) + 6.0);
+            // And no wider, also at the right end of a row.
+            ui.set_max_width(words + 2.0 * pad * all.len() as f32);
             // Left to right also at the right end of a row.
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;

@@ -754,7 +754,8 @@ impl Services {
         }
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let more = ui.add(kit::icon_button(Icon::DOTS_THREE, "More"));
+                let more = format!("More for {title}");
+                let more = ui.add(kit::icon_button(Icon::DOTS_THREE, &more));
                 kit::menu(&more, |ui| menu(ui, skill, busy, act));
                 let rest = ui.available_size_before_wrap();
                 let (rect, name) = ui.allocate_exact_size(rest, Sense::hover());
@@ -1186,7 +1187,9 @@ fn menu(ui: &mut egui::Ui, skill: &InstalledSkill, busy: bool, act: &mut Option<
 
 fn fact(ui: &mut egui::Ui, name: &str, value: &str) {
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+        // Lines of small words, not a row of controls.
+        ui.spacing_mut().interact_size.y = 0.0;
+        ui.spacing_mut().item_spacing = vec2(6.0, 2.0);
         ui.small(RichText::new(name).color(theme::TEXT_MUTED));
         ui.small(value);
     });
@@ -1325,6 +1328,7 @@ mod tests {
             fs::create_dir_all(home.join(&path).parent().unwrap()).unwrap();
             fs::write(home.join(path), text).unwrap();
         }
+        skills.click("Link or file to add");
         skills.add(home.join("news-look").to_str().unwrap());
         assert!(skills.sees("News Look") && skills.sees("Big words for news-look."));
 
@@ -1384,7 +1388,7 @@ mod tests {
         skills.settle();
         skills.click("Mine");
         for answer in ["Keep", "Remove"] {
-            skills.click("More");
+            skills.click("More for Mine");
             skills.click("Remove");
             assert!(skills.sees("Remove Mine?"));
             assert!(dir.is_dir(), "nothing goes before the answer");
@@ -1395,7 +1399,7 @@ mod tests {
         assert!(!skills.sees("Mine"));
         // VeeCut's own cannot go.
         skills.click("Arcade");
-        skills.click("More");
+        skills.click("More for Arcade");
         assert!(skills.sees("Check") && !skills.sees("Remove"));
     }
 

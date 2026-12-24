@@ -92,7 +92,6 @@ pub(super) fn plain(message: &str) -> String {
         // "op 1 (patch)", "add_item", "text-1"
         let op = part.strip_prefix("op ").unwrap_or_default();
         op.starts_with(|c: char| c.is_ascii_digit())
-            || part.contains('`')
             || CODE.iter().any(|sign| part.contains(sign))
             || part.split_whitespace().any(|word| {
                 let word = word.trim_matches(|c: char| c != '_' && !c.is_alphanumeric());
@@ -568,6 +567,7 @@ mod tests {
             "Could not save the project: No space left on device (os error 28)",
             "VeeCut needs ffmpeg 5.1 or newer: this one is 4.4.",
             "Split at 0:04.25.",
+            "Claude Code is not signed in. Run `claude` once, then try again.",
             "Your unsaved edit is in /Users/jp/Movies/text-1.json",
         ] {
             assert_eq!(plain(message), message);

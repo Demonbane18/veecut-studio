@@ -118,6 +118,7 @@ fn short(words: &str, most: usize) -> String {
 
 /// What an engine message says first, as a sentence without its trail of causes.
 fn reason(message: &str) -> String {
+    let message = toasts::plain(message);
     let first = message.lines().next().unwrap_or_default().trim();
     let mut letters = first.chars();
     letters

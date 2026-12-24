@@ -92,7 +92,7 @@ impl Studio {
                 {
                     ui.add(egui::Label::new(format!("Already done: {changes}")).wrap());
                 }
-                if let Some(message) = &note.message {
+                if let Some(message) = note.message.as_deref().map(toasts::plain) {
                     ui.add(egui::Label::new(egui::RichText::new(message).small()).wrap());
                 }
                 let who = match note.agent {

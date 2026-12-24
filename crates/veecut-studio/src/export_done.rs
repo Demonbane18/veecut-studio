@@ -292,7 +292,7 @@ impl Studio {
                 }
             }
             Some(Check::Done(Err(error))) => {
-                let words = format!("Could not check the file: {error}");
+                let words = toasts::plain(&format!("Could not check the file: {error}"));
                 kit::finding(ui, Tone::Warn, &words, |_| {});
             }
             None => {}

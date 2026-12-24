@@ -644,3 +644,172 @@ make it look like my other video | -
 make the music match the video | -
 how do I mirror the video? | -
 remove the black bars | -
+
+# Remarks and questions want nothing done
+the music is ok now | -
+is the music ok? | -
+hey is the music too loud? | -
+do we need music? | -
+does it need captions? | -
+do i need a hook? | -
+kailangan ba ng music? | -
+may captions na ba? | -
+music? | -
+gusto ko yung music | -
+gusto ko ang captions | -
+ok na yung music | -
+ang ganda ng captions | -
+ang pangit ng music | -
+ang cute ng sticker | -
+I like the pauses | -
+i love the captions | -
+nice captions | -
+the pauses are fine | -
+there's music already | -
+may music na | -
+we have captions already | -
+the music | -
+yung captions | -
+the music is loud | -
+the captions are small | -
+malakas yung music | -
+it's too grainy | -
+kinda dark | -
+this part is too fast | -
+i added music | -
+i muted the video | -
+it cut the pauses | -
+we cut the pauses | -
+tinanggal ko na yung music | -
+add captions, do we need music? | -
+di na kailangan ng captions | -
+music please | add_music
+can i have music | add_music
+i need captions | add_captions
+gusto ko ng music | add_music
+gusto ko may captions | add_captions
+sana may captions | add_captions
+kailangan ng music | add_music
+pwede bang lagyan ng music? | add_music
+gusto ko malaki yung captions | caption_size size=bigger
+gusto ko yung captions na dilaw | caption_style color=#FFE100
+the captions should be bigger | caption_size size=bigger
+the music is too loud | volume change=quieter of=music
+ang liit ng captions | caption_size size=bigger
+masyadong madilim yung video | colors change=brighter
+the picture is shaky | steady
+the background is noisy | clean_voice
+yung mga pause | cut_pauses
+ang hahaba ng pause | cut_pauses
+
+# Keep it, too short, over so long
+keep it | -
+I like it, keep it | -
+keep it like this | -
+keep the music | -
+is it too long? | -
+masyado bang mahaba? | -
+the video is too short | -
+it's short | -
+ang ikli naman | -
+maikli na | -
+masyadong maikli yung video | -
+keep it over 20 seconds | -
+make it at least 20 seconds | -
+make it longer than 20 seconds | -
+the video is 20 seconds long | -
+keep it under 20 seconds | make_shorter length=20
+keep it to 20 seconds | make_shorter length=20
+keep it short | make_shorter
+the video is way too long | make_shorter
+ang haba naman | make_shorter
+
+# Too many
+too many zooms | -
+ang daming zoom | -
+sobrang daming zoom | -
+masyadong maraming zoom | -
+zoom out | -
+zoom out a bit | -
+too zoomed in | -
+less zoom | -
+bawasan ang zoom | -
+remove the zooms | -
+too many captions | -
+too many transitions | -
+remove the jump cuts | -
+too many jump cuts | -
+ang daming jump cut | -
+too many cuts | -
+add jump cuts | cut_pauses pace=tight
+too many pauses | cut_pauses
+ang daming pauses | cut_pauses
+masyadong maraming pause | cut_pauses
+too many ums | cut_retakes
+
+# Cut to the music, trim the music
+cut it to the music | cut_to_beat
+cut the video to the song | cut_to_beat
+trim the clips to the beat | cut_to_beat
+trim the video to the song | -
+trim the video to match the song | -
+trim to the music | -
+cut it to the length of the music | -
+trim the music | -
+bawasan ang music | -
+gupitin ang music | -
+cut the music short | -
+cut the music to fit the video | -
+shorten the song | -
+clean up the captions | -
+clear captions please | -
+bawasan yung captions | -
+trim the silences and the music | -
+drop the music | remove_music
+putulin ang music | remove_music
+no more captions | remove_captions
+bawasan ang pauses | cut_pauses
+clean up the ums | cut_retakes
+
+# A place in the video is not what goes
+cut to where I say you leave long pauses | -
+trim to the part where I say long pauses | -
+cut up to where I say long pauses | -
+cut until I say long pauses | -
+cut from where I say long pauses to the end | -
+cut everything before I say long pauses | -
+cut to "long pauses" | -
+trim the video to "long pauses" | -
+i-cut hanggang sa sinabi kong long pauses | -
+putulin sa part na sinabi kong long pauses | -
+tanggalin lahat bago ko sinabi long pauses | -
+cut where I say long pauses | cut_phrase phrase=long pauses
+i want you to cut "long pauses" | cut_phrase phrase=long pauses
+
+# By so many percent, or to it
+slow down 0:05 to 0:08 by 20% | slow_motion from=5 speed=0.8 to=8
+slow down 0:05 to 0:08 by 20 percent | slow_motion from=5 speed=0.8 to=8
+slow down 0:05 to 0:08 by half | slow_motion from=5 speed=0.5 to=8
+slow down 0:05 to 0:08 to 20% | slow_motion from=5 speed=0.2 to=8
+slow down 0:05 to 0:08 to half | slow_motion from=5 speed=0.5 to=8
+slow down 0:05 to 0:08 at 20% | slow_motion from=5 speed=0.2 to=8
+play 0:05 to 0:08 20% slower | slow_motion from=5 speed=0.8 to=8
+play 0:05 to 0:08 at 80% speed | slow_motion from=5 speed=0.8 to=8
+bagalan ng 20% mula 0:05 hanggang 0:08 | slow_motion from=5 speed=0.8 to=8
+bagalan mo ng 30% ang 0:05 hanggang 0:08 | slow_motion from=5 speed=0.7 to=8
+speed up 0:05 to 0:08 by 20% | speed_up from=5 speed=1.2 to=8
+bilisan ng 50% mula 0:05 hanggang 0:08 | speed_up from=5 speed=1.5 to=8
+speed up 0:05 to 0:08 to 120% | speed_up from=5 speed=1.2 to=8
+speed up 0:05 to 0:08 by 200% | -
+lower the music by 20% | -
+make the captions 20% bigger | -
+make it shorter by 20% | -
+
+# One of many is not all of them
+delete this caption | -
+tanggalin itong caption | -
+cut this pause | -
+cut the pauses in this clip | -
+tanggalin yung pauses sa part na to | -
+add this song | add_music
+paikliin mo tong video | make_shorter

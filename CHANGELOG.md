@@ -80,7 +80,12 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - A script, lines or lyrics can no longer come from a hidden file such as `.env`, or through a link that leads out of the workspace.
 - `veecut say`, `music` and `render --audio` never replace a recording in `inbox/`, a sound in `my-sounds/` or a file an edit uses.
 - Commands that VeeCut suggests can be pasted whatever is in the name of a file.
-- Trying "start over" with `veecut do --dry-run` leaves your corrected transcripts alone.
+- Remarks and questions no longer change the edit: "the music is ok now" and "do we need music?" put another song in, and "I like the pauses" cut them. "Keep it", "too many zooms", "trim the music" and "cut to where I say …" no longer do the opposite of what you mean either.
+- "This clip" is the clip you selected, or the one at the playhead. "Cut the pauses in this clip" changed the whole video; what cannot be done to one clip now goes to your agent.
+- "Slow this down by 20%" plays at 80% of the speed, not at 20%.
+- "Add music" says which song it replaced, and "add punch-ins" keeps the zooms you made yourself.
+- "Start over" brings back the first draft after any change, also of a color or the sound, and Undo brings your edit back with the words you corrected in it. An edit you made by hand says that it has no first draft. Trying it with `veecut do --dry-run` changes nothing and says first when it would have to download something.
+- `veecut do "blur the background" from=0:16 to=0:26` works: inputs go with plain words as they go with an action, also over MCP.
 - A project from somebody else can no longer fill the disk with cleaned-up sound, or the memory with an endless font or color file.
 - Found music, sounds and pictures are downloaded only over an encrypted connection.
 - A Filipino voice works on a network with a proxy.

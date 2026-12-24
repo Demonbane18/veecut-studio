@@ -5,103 +5,109 @@ use anyhow::{Result, bail};
 use super::{Edit, Report, Scene, nothing};
 use crate::derive;
 use crate::ops::{self, Op};
-use crate::project::{AssetRole, Item, ItemBody, Project, TrackKind};
+use crate::project::{Asset, AssetRole, Item, ItemBody, Project, TrackKind, VideoKind};
 use crate::recipes::{self, count};
-use crate::sfx::{self, Bed, Sound};
+use crate::sfx::{self, Bed};
 
+/// Puts a song under the whole edit: the one asked for, the person's own, or music VeeCut plays
+/// itself. It takes the place of the music there, and the title says so.
 pub(super) fn add_music(edit: &mut Edit) -> Result<Report> {
     let dir = edit.scene.dir();
+    let was = edit.scene.project;
     let own = edit.file("file", AssetRole::Music)?;
-    if let (None, Some(bed)) = (&own, edit.values.given("bed").filter(|bed| *bed != "auto")) {
-        return play_bed(edit, bed.parse()?);
-    }
-    let file = match own.as_deref().and_then(|id| edit.p.asset(id)) {
-        Some(asset) => edit.p.asset_path(dir, asset),
-        None => match recipes::first_audio(&edit.scene.ws.root.join("my-sounds/music")) {
-            Some(own) => own,
-            None => {
-                sfx::kit(edit.scene.ws)?
-                    .into_iter()
-                    .find(|sound| sound.sound == Sound::Calm)
-                    .expect("the kit has every sound")
-                    .path
-            }
-        },
+    let bed = edit.values.given("bed").filter(|bed| *bed != "auto");
+    let song = match own.as_deref().and_then(|id| edit.p.asset(id)) {
+        Some(asset) => Some(edit.p.asset_path(dir, asset)),
+        None if bed.is_none() => recipes::first_audio(&edit.scene.ws.root.join("my-sounds/music")),
+        None => None,
     };
     let before: Vec<String> = edit.p.assets.iter().map(|asset| asset.id.clone()).collect();
-    recipes::set_music(edit.scene.ws, &mut edit.p, dir, &file)?;
-    if let Some(own) = own.filter(|own| {
-        edit.p
-            .asset(own)
-            .is_some_and(|a| a.role == AssetRole::Music)
-    }) {
-        play_asset(&mut edit.p, &before, &own)?;
+    match song {
+        Some(song) => recipes::set_music(edit.scene.ws, &mut edit.p, dir, &song)?,
+        None => {
+            let bed = bed.map_or_else(|| Ok(suits(edit.p.kind)), str::parse)?;
+            sfx::lay_bed(edit.scene.ws, &mut edit.p, dir, bed)?;
+        }
     }
-    // Every bed is an asset of its own; one nobody plays any more would only clutter Files.
-    let spare: Vec<usize> = edit
-        .p
-        .assets
-        .iter()
-        .enumerate()
-        .filter(|(_, asset)| {
-            edit.scene.project.asset(&asset.id).is_none() && !plays(&edit.p, &asset.id)
-        })
-        .map(|(i, _)| i)
-        .collect();
-    if !spare.is_empty() {
-        let kept: Vec<_> = edit
-            .p
-            .assets
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !spare.contains(i))
-            .map(|(_, asset)| asset)
-            .collect();
-        let value = serde_json::to_value(kept)?;
-        ops::apply(
-            &mut edit.p,
-            &Op::Set {
-                path: "/assets".into(),
-                value,
-            },
-        )?;
+    // Laying music brings its file in again. One that was in the project already keeps its asset.
+    let laid = recipes::music(&edit.p).map(|asset| asset.path.clone());
+    let known = edit.p.assets.iter().find(|asset| {
+        asset.role == AssetRole::Music
+            && before.contains(&asset.id)
+            && Some(&asset.path) == laid.as_ref()
+    });
+    if let Some(known) = known.map(|asset| asset.id.clone()) {
+        play_asset(&mut edit.p, &before, &known)?;
     }
-    let beds: Vec<&Item> = beds(&edit.p).collect();
-    let ducks = beds
-        .iter()
-        .any(|item| item.clip().is_some_and(|clip| clip.duck));
-    edit.changed = beds.iter().map(|item| item.id.clone()).collect();
-    edit.look_at = Some(0.0);
-    let name = file
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .replace(['_', '-'], " ");
-    Ok((
-        format!("Added music: {name}"),
-        Some(
-            if ducks {
-                "quieter while you talk"
-            } else {
-                "under the whole video"
-            }
-            .into(),
-        ),
-    ))
-}
-
-/// Music VeeCut plays itself, as long as the video.
-fn play_bed(edit: &mut Edit, bed: Bed) -> Result<Report> {
-    sfx::lay_bed(edit.scene.ws, &mut edit.p, edit.scene.dir(), bed)?;
-    if edit.p.tracks == edit.scene.project.tracks {
+    drop_spare(edit)?;
+    let same = |p: &Project| -> Vec<Item> {
+        let bare = |item: &Item| Item {
+            id: String::new(),
+            ..item.clone()
+        };
+        beds(p).map(bare).collect()
+    };
+    if same(&edit.p) == same(was) {
         return nothing("That music plays already.");
     }
+    let ducks = beds(&edit.p).any(|item| item.clip().is_some_and(|clip| clip.duck));
     edit.changed = beds(&edit.p).map(|item| item.id.clone()).collect();
     edit.look_at = Some(0.0);
-    Ok((
-        format!("Added music: {}", bed.label().to_lowercase()),
-        Some("under the whole video".into()),
-    ))
+    let now = song_name(&edit.p).unwrap_or_default();
+    let title = match song_name(was) {
+        Some(old) if old != now => format!("Changed the music from {old} to {now}"),
+        _ => format!("Added music: {now}"),
+    };
+    let detail = match ducks {
+        true => "quieter while you talk",
+        false => "under the whole video",
+    };
+    Ok((title, Some(detail.into())))
+}
+
+/// The music VeeCut plays that goes with a kind of video, see [`Bed::about`].
+fn suits(kind: VideoKind) -> Bed {
+    match kind {
+        VideoKind::Tutorial | VideoKind::Explainer => Bed::Plucks,
+        VideoKind::Vlog | VideoKind::Promo | VideoKind::MusicVideo => Bed::Beat,
+        _ => Bed::Pads,
+    }
+}
+
+/// What people call the music of an edit: the title of a song from the web, the name of music
+/// VeeCut plays, or the file.
+fn song_name(p: &Project) -> Option<String> {
+    let asset = recipes::music(p)?;
+    let title = p.sources.get(&asset.id).map(|source| source.title.trim());
+    if let Some(title) = title.filter(|title| !title.is_empty()) {
+        return Some(title.to_string());
+    }
+    let file = asset.path.file_stem()?.to_string_lossy();
+    let of = |bed: &Bed| file.starts_with(&format!("music-{}-", bed.slug()));
+    Some(match Bed::ALL.into_iter().find(of) {
+        Some(bed) => bed.label().to_lowercase(),
+        None => file.replace(['_', '-'], " "),
+    })
+}
+
+/// Takes the files out of the project that came in this run and that nothing plays.
+fn drop_spare(edit: &mut Edit) -> Result<()> {
+    let spare = |asset: &&Asset| {
+        edit.scene.project.asset(&asset.id).is_none() && !plays(&edit.p, &asset.id)
+    };
+    let kept: Vec<&Asset> = edit.p.assets.iter().filter(|asset| !spare(asset)).collect();
+    if kept.len() == edit.p.assets.len() {
+        return Ok(());
+    }
+    let value = serde_json::to_value(kept)?;
+    ops::apply(
+        &mut edit.p,
+        &Op::Set {
+            path: "/assets".into(),
+            value,
+        },
+    )?;
+    Ok(())
 }
 
 /// Points clips of assets that are not in `before` at `own`, the same file under its first id.

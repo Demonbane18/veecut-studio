@@ -94,7 +94,7 @@ fn speech(steps: &[Match], scene: &Scene) -> Option<u64> {
     let captions = !captions::shown(scene.project);
     let needs_words = |step: &Match| match step.action {
         "cut_pauses" | "cut_retakes" | "cut_phrase" | "make_shorter" | "speed_silence"
-        | "add_captions" | "add_broll" => true,
+        | "add_captions" | "add_broll" | "find_pictures" => true,
         "punch_ins" => !step.inputs.contains_key("at"),
         "add_hook" => !step.inputs.contains_key("text"),
         "caption_style" | "caption_size" => captions && !says(&step.inputs, "of", "titles"),

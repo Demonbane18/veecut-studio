@@ -2,8 +2,8 @@
 
 use super::said::Said;
 use super::{
-    Inputs, Scene, Suggestion, captions, chosen, cuts, frame, loudness, picture, quote, seconds,
-    sound, text,
+    Inputs, Scene, Suggestion, captions, chosen, cuts, frame, loudness, picture, pictures, quote,
+    seconds, sound, text,
 };
 use crate::project::{
     AssetRole, CaptionMode, CaptionStyle, Clip, Item, ItemBody, LookPreset, LoopAnim, Project,
@@ -208,12 +208,18 @@ pub fn suggest(scene: &Scene, limit: usize) -> Vec<Suggestion> {
     }
     if !has_music && kind != MusicVideo {
         let rank = match kind {
-            Explainer | Vlog | Promo => 86,
+            // A voice over a background sounds empty before anything else is wrong with it.
+            Explainer => 99,
+            Vlog | Promo => 86,
             TalkingHeadShort | Clips | Documentary => 72,
             _ => 38,
         };
         let detail = if talks { "quieter while you talk" } else { "" };
         list.add(rank, "add_music", "Add music", detail, &[]);
+    }
+    if talks && pictures::without_pictures(p) {
+        let where_from = "asks free picture sites for your words";
+        list.add(99, "find_pictures", "Find pictures", where_from, &[]);
     }
     let silent = sound::silent_moments(p).len();
     if silent > 0 {

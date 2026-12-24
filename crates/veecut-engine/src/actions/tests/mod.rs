@@ -149,3 +149,47 @@ mod requests;
 mod results;
 mod times;
 mod words;
+
+/// A voice with captions and nothing to look at.
+fn script() -> Desk {
+    let mut desk = desk();
+    desk.p.kind = VideoKind::Explainer;
+    let clip = desk.p.main().items[0].id.clone();
+    let voice = ops::free_track(
+        &mut desk.p,
+        crate::project::TrackKind::Audio,
+        "Voice",
+        0.0,
+        28.0,
+    );
+    let voice = voice.unwrap();
+    apply(
+        &mut desk.p,
+        json!({ "op": "move", "item": clip, "track": voice, "start": 0.0 }),
+    );
+    desk
+}
+
+#[test]
+fn a_faceless_video_is_offered_music_and_then_pictures() {
+    let mut desk = script();
+    let next = |desk: &Desk| -> Vec<&str> {
+        let next = suggest(&desk.scene(0.0, &[]), 4);
+        next.iter().map(|s| s.action).collect()
+    };
+    assert_eq!(next(&desk)[..2], ["add_music", "find_pictures"]);
+    // Somebody who has pictures did not wait for these.
+    desk.keep("picture_here file=earth.jpg at=4");
+    assert!(!next(&desk).contains(&"find_pictures"));
+    for words in [
+        "find pictures",
+        "please find some free pictures",
+        "hanapan ng pictures",
+        "hanapan mo ng litrato",
+        "look for photos",
+    ] {
+        let steps = understand(words, &desk.scene(0.0, &[]));
+        let steps: Vec<&str> = steps.iter().map(|step| step.action).collect();
+        assert_eq!(steps, ["find_pictures"], "{words}");
+    }
+}

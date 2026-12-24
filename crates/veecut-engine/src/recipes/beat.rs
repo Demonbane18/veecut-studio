@@ -183,7 +183,7 @@ fn lay_pictures(
                 std::slice::from_ref(id),
                 &[(line.start, line.end)],
                 None,
-                Some(index),
+                Some((index, "broll")),
             )?;
         }
     }

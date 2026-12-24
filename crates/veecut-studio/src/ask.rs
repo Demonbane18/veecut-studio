@@ -7,7 +7,7 @@
 //! field, `row.rs` says what is going on, `history.rs` has the earlier requests and `voice.rs` the
 //! microphone. `notes.rs` keeps the requests, `note_flow.rs` runs them and takes them back, and
 //! `agent_panel.rs` says which agent works and how.
-use veecut_engine::actions::Group;
+use veecut_engine::actions::{self, Group};
 
 use super::*;
 use crate::{
@@ -782,7 +782,13 @@ impl Studio {
         let Some(kind) = self.services.agent else {
             if self.reader() == Some(Reader::VeeCut) && !self.ask.narrow {
                 ui.add_space(7.0);
-                ui.small(egui::RichText::new("Free, on this computer").color(theme::TEXT_MUTED));
+                let steps = self.here().unwrap_or_default();
+                let words = if steps.iter().any(|step| actions::goes_online(&step.action)) {
+                    "Asks free picture sites"
+                } else {
+                    "Free, on this computer"
+                };
+                ui.small(egui::RichText::new(words).color(theme::TEXT_MUTED));
             }
             return;
         };

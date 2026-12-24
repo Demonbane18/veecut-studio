@@ -791,8 +791,22 @@ pub(crate) fn tiles(ui: &mut Ui, count: usize, card: impl FnMut(&mut Ui, usize))
     cells(ui, count, columns, height, Vec2::splat(GAP), None, card);
 }
 
+/// Scrolls to what Tab went to, if it is in here and out of sight: egui does not. Call it last
+/// inside a scroll area; [`cells`] does it for its own.
+pub(crate) fn follow_focus(ui: &Ui) {
+    let focused = ui.memory(|memory| memory.focused());
+    let Some(at) = focused.and_then(|id| ui.ctx().read_response(id)) else {
+        return;
+    };
+    let here = at.layer_id == ui.layer_id() && ui.min_rect().contains(at.rect.center());
+    if at.gained_focus() && here && !ui.clip_rect().contains_rect(at.rect) {
+        ui.scroll_to_rect(at.rect, None);
+    }
+}
+
 /// Rows of `columns` cells, for cards of a size of their own. `cell` is called only for the ones
-/// in sight.
+/// in sight, and for the row before and after them while the keyboard is in use, so that Tab goes
+/// on to it.
 pub(crate) fn cells(
     ui: &mut Ui,
     count: usize,
@@ -814,15 +828,28 @@ pub(crate) fn cells(
         Rect::from_min_size(all.min + at * step, size)
     };
     let seen = ui.clip_rect();
-    let first = ((seen.top() - all.top()) / step.y).floor().max(0.0) as usize;
-    let end = ((seen.bottom() - all.top()) / step.y).ceil().max(0.0) as usize;
-    for index in first * columns..(end * columns).min(count) {
+    let mut first = ((seen.top() - all.top()) / step.y).floor().max(0.0) as usize;
+    let mut end = ((seen.bottom() - all.top()) / step.y).ceil().max(0.0) as usize;
+    // Nothing is focused while Tab hands the keyboard on.
+    let tab = ui.input(|input| input.key_pressed(egui::Key::Tab));
+    if tab || ui.memory(|memory| memory.focused().is_some()) {
+        first = first.min(rows).saturating_sub(1);
+        end += 1;
+    }
+    // The ids of a cell count the ones before it: scrolling must not change them, or what has the
+    // keyboard loses it.
+    let first = (first * columns).min(count);
+    let end = (end * columns).clamp(first, count);
+    ui.skip_ahead_auto_ids(first);
+    for index in first..end {
         let mut ui = ui.new_child(UiBuilder::new().id_salt(index).max_rect(place(index)));
         cell(&mut ui, index);
     }
+    ui.skip_ahead_auto_ids(count - end);
     if let Some(index) = reveal.filter(|index| *index < count) {
         ui.scroll_to_rect(place(index), Some(Align::Center));
     }
+    follow_focus(ui);
 }
 
 /// The fill of a card: lighter than a panel, darker than a window over the editor.
@@ -1508,7 +1535,7 @@ pub(crate) fn progress(ui: &mut Ui, part: Option<f32>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{Stage, key};
+    use crate::testing::{Stage, focused, key};
     use egui::{Event, Key, Modifiers};
 
     #[test]
@@ -1620,6 +1647,29 @@ mod tests {
             assert!((6..40).contains(&built.len()), "{built:?}");
         }
         assert!(built.contains(&500), "{built:?}");
+    }
+
+    #[test]
+    fn tab_goes_on_through_a_long_gallery_and_keeps_what_it_reaches_in_sight() {
+        let mut stage = Stage::new([320.0, 300.0]);
+        let mut draw = |ui: &mut Ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                card_grid(ui, 60, 1.0, None, |ui, index| {
+                    let _ = ui.button(format!("Card {index}"));
+                });
+            });
+        };
+        let on = (0..45).map(|card| (card, Modifiers::NONE));
+        let back = (14..44).rev().map(|card| (card, Modifiers::SHIFT));
+        let seen = Rect::from_min_size(pos2(0.0, 0.0), vec2(320.0, 300.0));
+        for (card, modifiers) in on.chain(back) {
+            stage.frame(vec![key(Key::Tab, modifiers)], &mut draw);
+            stage.settle(&mut draw);
+            stage.settle(&mut draw);
+            let name = focused(&stage.ctx, &stage.parts);
+            assert_eq!(name, Some(format!("Card {card}")), "{modifiers:?}");
+            assert!(seen.contains_rect(stage.part(&name.unwrap()).rect));
+        }
     }
 
     #[test]

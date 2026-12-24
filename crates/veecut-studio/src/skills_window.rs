@@ -600,6 +600,7 @@ impl Services {
                 let side = scroll("skill side", height).show(ui, |ui| {
                     ui.set_width(ui.available_width() - 8.0);
                     self.side(ui, ws, shot, chosen, applied, height, act);
+                    kit::follow_focus(ui);
                 });
                 needed = needed.max(side.content_size.y);
             });

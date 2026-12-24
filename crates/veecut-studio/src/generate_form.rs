@@ -58,6 +58,7 @@ impl GeneratePanel {
                 self.form(ui, project, dir, paint, &mut action);
                 self.recent(ui, paint, &mut action);
                 ui.add_space(8.0);
+                kit::follow_focus(ui);
             });
         let top = ui.cursor().top();
         action = self.footer_ui(ui).or(action);

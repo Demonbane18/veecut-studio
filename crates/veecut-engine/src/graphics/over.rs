@@ -7,8 +7,9 @@ use super::clear::{clear_text, overlap, text_frame};
 use crate::ops::Op;
 use crate::project::{Item, ItemBody, Project, Rect, Text, TextPreset};
 
-/// Share of the smaller text that may touch before one lies on the other.
-const TOUCH: f32 = 0.1;
+/// Share of the smaller text that may touch before one lies on the other. There is room around the
+/// letters, so two lines of a name tag touch and are still easy to read.
+const TOUCH: f32 = 0.3;
 
 /// A text that lies on another one while both are to be seen.
 #[derive(Clone, Debug, PartialEq, Serialize)]

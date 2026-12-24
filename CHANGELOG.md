@@ -26,7 +26,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Edit by the words in **Captions > Words**: cut what you select, take out the pauses one by one or all at once, and fix a word everywhere.
 - Six caption looks as moving cards with your own words in them. **Captions > Lines** lets you type over, split and join captions.
 - Import captions from `.srt` and `.vtt` files, also by dropping one on the window or with `veecut captions --import FILE`. A second language can go under the first as a smaller line (`--second`), and **Translate** asks your AI agent for one.
-- **Sound only** in Export saves an `.mp3`, `.m4a` or `.wav`.
+- **Save: Sound** in Export saves an `.mp3`, `.m4a` or `.wav` in place of the video.
 
 - Change a clip's speed and its length follows: `set_speed` in `veecut ops` and over MCP keeps the part of the video you chose, moves everything after it, and keeps captions, text and sounds on the picture they belong to.
 - Crop a clip to part of its picture, or mirror it left and right or upside down. Captions keep clear of faces after both.
@@ -72,6 +72,9 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - A project that uses anything new since 0.3.1 is saved in project format 5. Older versions say it needs a newer VeeCut instead of dropping parts of it. Other projects are saved exactly as before.
 
 - What VeeCut asks you to check is written in plain words with the time it is about, for example "The caption at 0:14 is hidden". Commands stand beside it on the command line only, and in `review_help` with `--json`.
+- What is left to check has a button that does it, such as **Add a title**, and goes away by itself once it is done.
+- An export is named after your project: "My trip.mp4", then "My trip 2.mp4".
+- Connections is one short list with the agents most people use first.
 - The sample recording says **Make a first cut**, the name of the button.
 
 ### Fixed
@@ -89,6 +92,8 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Freezing the first or last frame of a clip plays its animation once.
 - **Follow** comes off when the video gets another shape, so the whole picture is back. It is refused where a cut-out speaker over the clip would show twice.
 - A cut that begins again with the next word plays that word once under a crossfade, not twice.
+- One loud word no longer keeps a whole export quieter than it should be.
+- An agent that gives up says why, for example that its usage limit is reached.
 - After the sound of a clip got its own track, VeeCut still knows what is said, so cutting pauses and phrases keeps working.
 - A script, lines or lyrics can no longer come from a hidden file such as `.env`, or through a link that leads out of the workspace.
 - `veecut say`, `music` and `render --audio` never replace a recording in `inbox/`, a sound in `my-sounds/` or a file an edit uses.
@@ -131,6 +136,8 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Report a problem in the help menu copies the details and opens the page for them.
 - Export in 4K, with the captions as an `.srt` or `.vtt` file and a cover picture beside the video, or save only those. You see your own video in every shape first, and about how large the file will be.
 - See the picture an export is on and how long it still takes. Then play the finished video, show it in its folder, or copy the file and paste it in a chat.
+- **Make it louder** beside a finished video that is quieter than others on TikTok and YouTube. It makes a second one.
+- Earlier versions are pictures named after what changed, such as "Music added".
 - Search the shortcuts. Cmd+B splits, P points at a spot to ask about, and Shift with the arrows goes five frames.
 
 ### Changed

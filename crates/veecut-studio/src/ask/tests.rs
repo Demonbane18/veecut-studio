@@ -114,7 +114,8 @@ fn a_free_request_is_one_step_and_undo_gives_the_words_back() {
     ask(&mut rig, "make it square and bigger captions");
     assert_eq!((shape(&rig).as_str(), steps(&rig)), ("1:1", 1));
     assert!(rig.project().captions.size > original.captions.size);
-    assert_eq!(title(&rig), "Now square");
+    let both = "Now square, made the captions bigger";
+    assert_eq!(title(&rig), both);
     assert!(rig.studio.services.prompt.is_empty() && !rig.studio.ask.is_open());
     assert!(!rig.studio.services.agent_busy, "no agent took part");
 
@@ -130,7 +131,7 @@ fn a_free_request_is_one_step_and_undo_gives_the_words_back() {
     rig.frame(vec![key(egui::Key::Z, redo)]);
     rig.frame(vec![]);
     assert_eq!((shape(&rig).as_str(), steps(&rig)), ("1:1", 1));
-    assert!(rig.studio.services.prompt.is_empty() && title(&rig) == "Now square");
+    assert!(rig.studio.services.prompt.is_empty() && title(&rig) == both);
     // And the timeline's own Undo is the same as the one beside the result.
     rig.frame(vec![key(egui::Key::Z, egui::Modifiers::COMMAND)]);
     assert_eq!(rig.studio.services.prompt, words);
@@ -226,6 +227,27 @@ fn without_an_agent_the_box_says_so_only_when_it_needs_one() {
     rig.frame(vec![egui::Event::Text("!".into())]);
     rig.frame(vec![]);
     assert!(!rig.sees(says));
+    // It says so by itself once the typing stops, and not over something it does do.
+    until(&mut rig, "who can do it", |studio| {
+        matches!(studio.ask.says, Some(Says::NeedsAgent))
+    });
+    assert!(rig.sees(says) && rig.studio.services.prompt.starts_with(words));
+    for begun in ["make the cap", "add an end ca", "funnier"] {
+        rig.studio.services.prompt.clear();
+        write(&mut rig, begun);
+        until(&mut rig, begun, |studio| studio.ask.unsure.is_none());
+        assert!(!rig.sees(says), "{begun}");
+    }
+    rig.studio.services.prompt.clear();
+    write(&mut rig, words);
+    until(&mut rig, "again", |studio| studio.ask.says.is_some());
+    rig.click("Connect an agent", false);
+    rig.frame(vec![]);
+    assert!(rig.studio.services.window_open(), "the row can be pressed");
+    rig.key(egui::Key::Escape);
+    until(&mut rig, "the window closes", |studio| {
+        !studio.services.window_open()
+    });
     // Half of it is something VeeCut does.
     rig.studio.services.prompt.clear();
     ask(&mut rig, "make it square and make the middle part funnier");
@@ -305,6 +327,107 @@ fn everything_an_agent_saves_for_one_request_is_one_step() {
     rig.click("Undo", false);
     assert_eq!(*rig.project(), original);
     assert_eq!(rig.studio.services.prompt, words);
+}
+
+#[test]
+fn an_agent_that_gives_up_says_why_in_its_own_words() {
+    let name = "an_agent_that_gives_up_says_why_in_its_own_words";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    let path = rig.studio.document.as_ref().unwrap().path.clone();
+    for (last, says) in [
+        (
+            "echo 'Error: usage limit reached' >&2\necho '    at run (cli.js:1)' >&2\nexit 1\n",
+            "Usage limit reached",
+        ),
+        ("exit 1\n", "Claude Code stopped. Nothing changed."),
+    ] {
+        agent(&mut rig, &[], last);
+        rig = Rig::on(path.clone());
+        ask(&mut rig, "make it feel alive");
+        assert_eq!(title(&rig), "failed");
+        rig.frame(vec![]);
+        assert!(rig.sees("That didn't work") && rig.sees(says), "{says}");
+    }
+}
+
+#[test]
+fn an_answer_to_half_of_a_request_stands_with_the_result() {
+    let name = "an_answer_to_half_of_a_request_stands_with_the_result";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    ask(&mut rig, "make it square");
+    let notes = rig.studio.to_check();
+    ask(&mut rig, "make it square and bigger captions");
+    let Some(Says::Did(change)) = &rig.studio.ask.says else {
+        panic!("{}", title(&rig));
+    };
+    assert_eq!(change.title, "Made the captions bigger");
+    assert!(change.detail.contains("already"), "{}", change.detail);
+    assert_eq!(
+        rig.studio.to_check(),
+        notes,
+        "an answer is nothing to check"
+    );
+}
+
+#[test]
+fn a_missing_opening_title_is_one_press_away_and_the_note_goes_with_it() {
+    let name = "a_missing_opening_title_is_one_press_away_and_the_note_goes_with_it";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    // As 0.3 left it.
+    let note = "Auto-edit review: No complete short sentence fit an automatic hook, so the hook was left out. Add your own hook.";
+    let note = Op::AddMarker {
+        at: -1.0,
+        note: note.into(),
+    };
+    assert!(rig.studio.apply(vec![note]));
+    rig.studio.seek(12.0);
+    rig.click("1 to check", false);
+    for _ in 0..3 {
+        rig.frame(vec![]);
+    }
+    rig.click("Add a title", false);
+    rig.frame(vec![]);
+    let titles = |rig: &Rig| -> Vec<f64> {
+        let tracks = rig.project().tracks.iter();
+        let items = tracks.flat_map(|track| &track.items);
+        items
+            .filter(|item| matches!(item.body, ItemBody::Text(_)))
+            .map(|item| item.start)
+            .collect()
+    };
+    assert_eq!(titles(&rig), [0.0]);
+    assert!(
+        !rig.sees("Nothing left to check."),
+        "the note is out of the way"
+    );
+    // What is typed next are its words.
+    rig.settle();
+    rig.frame(vec![]);
+    rig.frame(vec![egui::Event::Text("Wait for it".into())]);
+    let beside = rig.studio.drops.picture.unwrap().left_top() + egui::vec2(6.0, 6.0);
+    rig.pointer(beside, Some(true));
+    rig.pointer(beside, Some(false));
+    let words = rig.project().tracks.iter().flat_map(|track| &track.items);
+    let words: Vec<_> = words.filter_map(crate::inspector::words).collect();
+    assert!(words.contains(&"Wait for it".to_owned()), "{words:?}");
+    assert_eq!(rig.studio.to_check(), 0);
+    while !titles(&rig).is_empty() {
+        rig.studio.undo(false);
+    }
+    assert_eq!(
+        rig.studio.to_check(),
+        1,
+        "without the title it is open again"
+    );
 }
 
 #[test]
@@ -388,9 +511,23 @@ fn the_box_and_its_lists_stay_in_the_window_at_every_size() {
             let first = match words {
                 "/" => "Cut pauses",
                 "@" => "This moment",
-                "make it square" => "Change shape, square",
-                _ => continue,
+                "make it square" => "Make it square",
+                _ => "Everything VeeCut can do",
             };
+            // Beside what somebody opened it for, the picture is still there.
+            let card = rig.studio.drops.picture.unwrap();
+            let rows = rig.parts.iter().filter(|part| {
+                let over = part.rect.bottom() < field.top() && part.rect.top() > card.top();
+                over && part.focusable && part.rect.width() > field.width() * 0.8
+            });
+            let top = rows.map(|part| part.rect.top()).fold(field.top(), f32::min);
+            if size[1] >= 640.0 && !["/", "@"].contains(&words) {
+                let seen = (top - card.top()) / (field.top() - card.top());
+                assert!(
+                    seen > 0.5,
+                    "{seen} of the picture at {size:?} with {words:?}"
+                );
+            }
 
             let row = find(&rig.parts, first).unwrap_or_else(|| panic!("no {first} at {size:?}"));
             assert!(screen.contains_rect(row.rect), "{first} at {size:?}");

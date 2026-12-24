@@ -3,6 +3,7 @@
 use veecut_engine::{
     actions::{self, Match, NothingToDo, Scene},
     agent::AgentKind,
+    fix::Fix,
 };
 
 use super::ask::{Change, Says, mind};
@@ -42,6 +43,19 @@ impl Drop for Run {
     fn drop(&mut self) {
         self.job.cancel();
     }
+}
+
+/// What the steps do, as one line: "Cut pauses, bigger captions".
+pub(super) fn in_words(steps: &[Step]) -> String {
+    let Some((first, rest)) = steps.split_first() else {
+        return String::new();
+    };
+    let mut words = first.text.clone();
+    for step in rest {
+        words.push_str(", ");
+        words.push_str(&changes::go_on(&step.text));
+    }
+    words
 }
 
 /// What came of [`Run`].
@@ -242,6 +256,7 @@ impl Studio {
         self.poll_pointing(ctx);
         self.poll_voice(ctx);
         self.think();
+        self.say_who(ctx);
         if self.ask.sending && self.ask.mind.settled() && !self.note_draft.capturing() {
             self.ask.sending = false;
             self.decide(ctx);
@@ -341,6 +356,57 @@ impl Studio {
         }
     }
 
+    /// Says that the words need an agent, once somebody without one stops typing and nothing VeeCut
+    /// does itself fits them. While they type it could still become something it does.
+    fn say_who(&mut self, ctx: &egui::Context) {
+        const PAUSE: Duration = Duration::from_millis(600);
+        let Some(since) = self.ask.unsure else { return };
+        if !self.ask.mind.settled() {
+            return;
+        }
+        // Another question waits for its answer.
+        let asks = !matches!(self.ask.says, None | Some(Says::Did(_) | Says::Failed(_)));
+        let words = self.services.prompt.trim();
+        // Quotes to fill in, or one word, are the start of something.
+        let begun = words.split_whitespace().count() < 2 || words.contains("“”");
+        let fits = self.here().is_some() || self.offers(ctx);
+        if self.services.agent.is_some() || !self.ask.is_open() || asks || begun || fits {
+            self.ask.unsure = None;
+        } else if let Some(left) = PAUSE.checked_sub(since.elapsed()) {
+            ctx.request_repaint_after(left);
+        } else {
+            self.ask.unsure = None;
+            self.ask.says = Some(Says::NeedsAgent);
+        }
+    }
+
+    /// What helps with a note to check.
+    pub(super) fn take_way_out(&mut self, fix: &Fix) {
+        match fix {
+            Fix::OpeningTitle => self.add_opening_title(),
+            Fix::Pictures => {
+                self.browse.tab = Tab::Media;
+                self.browse.media.part = media::Part::Footage;
+            }
+            Fix::Music => {
+                self.browse.tab = Tab::Audio;
+                self.browse.audio.go_to("music", String::new());
+            }
+            Fix::ShowWhole => {
+                if let Some(action) = actions::find("fill_sides") {
+                    self.run_step(Step {
+                        action: action.id.into(),
+                        inputs: actions::Inputs::new(),
+                        text: action.name.into(),
+                    });
+                }
+            }
+            _ => return,
+        }
+        self.menus.review = false;
+        self.expanded_preview = false;
+    }
+
     /// Does a suggestion at once. What is being written in the box stays there.
     pub(super) fn run_suggestion(&mut self, suggestion: &actions::Suggestion) {
         self.run_step(Step {
@@ -360,8 +426,8 @@ impl Studio {
 
     /// Does `steps` for the words in the box, which ask for more than that.
     pub(super) fn send_steps(&mut self, steps: Vec<Step>) {
-        let words: Vec<&str> = steps.iter().map(|step| step.text.as_str()).collect();
-        let sent = self.enqueue(words.join(". "), false, steps, None, &Draft::default());
+        let words = in_words(&steps);
+        let sent = self.enqueue(words, false, steps, None, &Draft::default());
         if let Err(error) = sent {
             self.notice(format!("{error:#}"));
         }
@@ -664,9 +730,11 @@ impl Studio {
         let note = self.notes.get_mut(id).context(GONE)?;
         note.lengths = Some(lengths);
         note.prints = prints[0].zip(prints[1]).map(|(a, b)| [a, b]);
-        (note.changes, note.times) = (changes.lines, changes.times);
+        // What was asked for, by its own names. The edits alone know only how they differ.
+        let parts = done.parts.iter().map(|part| changes::go_on(part));
+        (note.changes, note.times) = (parts.collect(), changes.times);
         note.mixed = 0;
-        let change = did(note, &done.warnings).unwrap_or(Change {
+        let change = did(note, done.warnings.len(), &done.skipped).unwrap_or(Change {
             title: done.title,
             detail: done.detail,
             times: Vec::new(),
@@ -749,7 +817,7 @@ impl Studio {
         self.ask.last = None;
         let done = self.notes.get(id).filter(|_| state == NoteState::Done);
         self.ask.says = Some(match done {
-            Some(note) => Says::Did(did(note, &[]).unwrap_or(Change {
+            Some(note) => Says::Did(did(note, 0, &[]).unwrap_or(Change {
                 title: "Nothing changed".into(),
                 detail: format!("{} · {}", outcome.agent.label(), note.price()),
                 times: Vec::new(),
@@ -1070,22 +1138,29 @@ impl Studio {
             self.note_draft = Draft::default();
             self.ask.emptied();
         }
-        let change = self.notes.get(id).and_then(|note| did(note, &[]));
+        let change = self.notes.get(id).and_then(|note| did(note, 0, &[]));
         self.ask.says = change.map(Says::Did);
     }
 }
 
-/// The row for a request that changed something: what, in how long a video, by whom, for how much.
-fn did(note: &Note, warnings: &[String]) -> Option<Change> {
+/// The row for a request that changed something: what, why the rest of it was left out, in how long
+/// a video, by whom, for how much, and how much of it to check.
+fn did(note: &Note, warnings: usize, skipped: &[String]) -> Option<Change> {
+    let (title, rest) = Changes::title(&note.changes);
+    if title.is_empty() {
+        return None;
+    }
     let mut detail = Vec::new();
+    detail.extend((!rest.is_empty()).then_some(rest));
+    detail.extend(skipped.iter().map(|why| why.trim_end_matches('.').into()));
     detail.extend(note.length_change());
     detail.extend(note.agent.map(|agent| agent.label().to_owned()));
     detail.push(note.price());
-    if !warnings.is_empty() {
-        detail.push(format!("{} to check", warnings.len()));
+    if warnings > 0 {
+        detail.push(format!("{warnings} to check"));
     }
     Some(Change {
-        title: note.sentence()?,
+        title,
         detail: detail.join(" · "),
         times: note.times.clone(),
         note: Some(note.id),

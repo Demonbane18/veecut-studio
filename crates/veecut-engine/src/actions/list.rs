@@ -14,7 +14,7 @@ use super::{
 };
 use crate::graphics::{self, FaceFit};
 use crate::project::{Asset, AssetRole, ItemBody, PROJECT_FILE, Project, TrackKind, VideoKind};
-use crate::recipes::{self, EditRequest, REVIEW_PREFIX, SUMMARY_PREFIX, count};
+use crate::recipes::{self, EditRequest, SUMMARY_PREFIX, count};
 use crate::render::{self, Quality, RenderOptions};
 use crate::transcript::Transcript;
 use crate::workspace::relink;
@@ -1857,12 +1857,7 @@ pub(super) fn check_video(edit: &mut Edit) -> Result<Report> {
             Some(_) => {}
         }
     }
-    let open = edit
-        .p
-        .markers
-        .iter()
-        .filter(|m| !m.done && m.note.starts_with(REVIEW_PREFIX))
-        .count();
+    let open = recipes::open_notes(&edit.p).count();
     if open > 0 {
         found.push(format!(
             "{} from the first draft still open.",

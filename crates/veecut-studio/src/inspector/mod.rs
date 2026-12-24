@@ -26,7 +26,7 @@ use veecut_engine::{
 };
 
 use crate::{
-    app::{AUTO_REVIEW_AT, AUTO_REVIEW_PREFIX, AUTO_SUMMARY_PREFIX},
+    app::{AUTO_REVIEW_AT, AUTO_SUMMARY_PREFIX},
     icons::Icon,
     kit::{self, Unit},
     theme::{self, WARN, content_color},

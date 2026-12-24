@@ -1601,12 +1601,13 @@ impl Ctx {
             let (label, files) = match version {
                 ExportName::Draft(_) => ("draft", &mut drafts),
                 ExportName::Section(_) => ("section", &mut sections),
-                ExportName::Final => ("final", &mut finals),
+                ExportName::Final | ExportName::Named(_) => ("final", &mut finals),
             };
             let _ = writeln!(text, "  {label} {path}");
             files.push(path);
         }
-        for m in p.markers.iter().filter(|m| !m.done) {
+        let settled = |note: &str| veecut_engine::fix::settled(note, &p);
+        for m in p.markers.iter().filter(|m| !m.done && !settled(&m.note)) {
             let _ = writeln!(text, "  note at {}: {}", time(m.at), m.note);
         }
         let (line, waiting) = self.waiting()?;

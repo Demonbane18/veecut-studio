@@ -462,6 +462,14 @@ impl FilterLook {
         Self::Pastel,
     ];
 
+    /// What a person calls it in a sentence: "Golden filter", "Black and white".
+    pub fn words(&self) -> String {
+        match self {
+            Self::Noir | Self::Silver => "Black and white".into(),
+            look => format!("{} filter", look.label()),
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             Self::Clean => "Clean",

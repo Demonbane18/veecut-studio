@@ -14,6 +14,7 @@ pub fn printed(error: &Error) -> String {
 
 pub fn how(fix: &Fix) -> String {
     match fix {
+        Fix::OpeningTitle => "`veecut do add_hook text=\"Your words\"` adds one.".into(),
         Fix::Pictures => {
             "Give them with --broll FILES, or add --find to search free footage.".into()
         }

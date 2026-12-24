@@ -13,7 +13,7 @@ use super::{
     Action, InputKind, Inputs, Match, Scene, all, asks, clock, find, picture, quote, seconds,
 };
 use crate::captions;
-use crate::project::{AssetKind, Canvas, Color, Item, ItemBody, Project, TrackKind};
+use crate::project::{AssetKind, Canvas, Color, FilterLook, Item, ItemBody, Project, TrackKind};
 use crate::stickers;
 
 /// "#FFE100", or a colour by its name here: "yellow", "dilaw".
@@ -673,6 +673,66 @@ pub fn understand_with(text: &str, given: &Inputs, scene: &Scene) -> Result<Vec<
         .into_iter()
         .map(|step| reader.matched(step.action, step.inputs))
         .collect())
+}
+
+/// "Bigger captions" and not "Caption size, bigger": the inputs an action is better called by, and
+/// what it is called then.
+fn phrase(action: &Action, inputs: &Inputs) -> Option<(&'static [&'static str], String)> {
+    let label = |id: &str| {
+        let value = inputs.get(id)?;
+        let input = action.inputs.iter().find(|input| input.id == id)?;
+        match input.kind {
+            InputKind::Choice { options, .. } => {
+                options.iter().find(|(id, _)| id == value).map(|o| o.1)
+            }
+            _ => None,
+        }
+    };
+    let none = |id: &str| inputs.get(id).is_some_and(|value| value == "none");
+    let one = |id: &str, of: &str| Some(format!("{} {of}", label(id)?));
+    let (said, words): (&[&str], _) = match action.id {
+        "caption_size" => (&["size"], one("size", "captions")?),
+        "caption_style" => (&["style"], one("style", "captions")?),
+        "change_shape" if inputs.get("shape").is_some_and(|shape| shape == "4:5") => {
+            (&["shape"], "Make it fit the feed".into())
+        }
+        "change_shape" => {
+            let shape = label("shape")?.to_lowercase();
+            (&["shape"], format!("Make it {shape}"))
+        }
+        "colors" => (&["change"], label("change")?.into()),
+        "effect" if none("effect") => (&["effect"], "Remove the effects".into()),
+        "effect" => (&["effect"], one("effect", "effect")?),
+        "filter" if none("look") => (&["look"], "Remove the filter".into()),
+        "filter" => {
+            let look = serde_json::from_value(inputs.get("look")?.as_str().into());
+            (&["look"], look.map(|look: FilterLook| look.words()).ok()?)
+        }
+        "mute" => {
+            let what = label("of")?.to_lowercase();
+            let what = match what.as_str() {
+                "everything" | "the video" => what,
+                _ => format!("the {what}"),
+            };
+            let on = inputs.get("sound").is_some_and(|sound| sound == "on");
+            let verb = if on { "Unmute" } else { "Mute" };
+            (&["of", "sound"], format!("{verb} {what}"))
+        }
+        "transition" if none("kind") => (&["kind"], "Remove the transitions".into()),
+        "transition" => (&["kind"], one("kind", "transition")?),
+        "voice_effect" if none("effect") => (&["effect"], "Remove the voice effect".into()),
+        "voice_effect" => (&["effect"], one("effect", "voice")?),
+        "volume" => {
+            let (what, change) = (label("of")?, label("change")?);
+            let words = match what {
+                "Everything" => format!("{what} {}", change.to_lowercase()),
+                _ => format!("{change} {}", what.to_lowercase()),
+            };
+            (&["of", "change"], words)
+        }
+        _ => return None,
+    };
+    Some((said, words))
 }
 
 impl<'a> Reader<'a> {
@@ -1535,8 +1595,8 @@ impl Reader<'_> {
 
     fn matched(&self, id: &'static str, inputs: Inputs) -> Match {
         let action = find(id).expect("listed");
-        let mut text = action.name.to_string();
-        for input in action.inputs {
+        let (said, mut text) = phrase(action, &inputs).unwrap_or((&[], action.name.into()));
+        for input in action.inputs.iter().filter(|i| !said.contains(&i.id)) {
             let Some(value) = inputs.get(input.id) else {
                 continue;
             };

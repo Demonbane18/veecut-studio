@@ -740,7 +740,13 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
     }
     edit.look_at = Some(edit.scene.at);
     Ok((
-        format!("Changed to {shape}"),
+        match shape {
+            "9:16" => "Now vertical",
+            "16:9" => "Now wide",
+            "1:1" => "Now square",
+            _ => "Now 4:5, for the feed",
+        }
+        .into(),
         Some(format!("{}×{}", wanted.width, wanted.height)),
     ))
 }

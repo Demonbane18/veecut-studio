@@ -48,6 +48,8 @@ fn title(name: ExportName, path: &Path) -> String {
         ExportName::Draft(n) => format!("Version {n}"),
         ExportName::Section(n) => format!("Part {n}"),
         ExportName::Final => "Final".into(),
+        // It has a name of its own.
+        ExportName::Named(_) => return stem.to_owned(),
     };
     match stem.rsplit_once('-') {
         Some((_, shape @ ("9x16" | "16x9" | "4x5" | "1x1"))) => {
@@ -110,12 +112,16 @@ impl Files {
                 modified: metadata.modified().ok(),
             };
             match name {
-                ExportName::Draft(_) => files.numbered.push(video),
+                ExportName::Draft(_) | ExportName::Named(_) => files.numbered.push(video),
                 ExportName::Section(_) => files.sections.push(video),
                 ExportName::Final => files.finals.push(video),
             }
         }
         files.numbered.reverse();
+        // Those an agent made and those with a name of their own, by when they were made.
+        files
+            .numbered
+            .sort_by_key(|video| std::cmp::Reverse(video.modified));
         files.sections.reverse();
         Ok(files)
     }

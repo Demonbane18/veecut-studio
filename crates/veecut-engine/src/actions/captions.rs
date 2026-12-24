@@ -290,7 +290,7 @@ pub(super) fn style(edit: &mut Edit) -> Result<Report> {
             (None, Some(color)) => {
                 format!("Captions in {}", super::understand::color_name(color))
             }
-            _ => format!("Captions: {}", label(edit.values.choice("style"))),
+            _ => format!("{} captions", label(edit.values.choice("style"))),
         },
         Some(String::new()),
     ))

@@ -179,6 +179,8 @@ pub struct Done {
     pub project: Project,
     /// "Cut 6 pauses"
     pub title: String,
+    /// What each step did, the one a viewer notices most first.
+    pub parts: Vec<String>,
     /// "1:09 → 1:00"; may be empty.
     pub detail: String,
     /// Ids of new and changed items.
@@ -187,6 +189,8 @@ pub struct Done {
     pub look_at: Option<f64>,
     /// Things to check, in plain words.
     pub warnings: Vec<String>,
+    /// Why steps of several were left out: what they ask for is there already.
+    pub skipped: Vec<String>,
     /// The words of a new draft by file name, for [`Done::keep_words`].
     pub transcripts: Vec<(String, Transcript)>,
 }
@@ -379,11 +383,13 @@ fn run_after(
         None => length_change(length(scene.project), end),
     };
     Ok(Done {
+        parts: vec![title.0.clone()],
         title: title.0,
         detail,
         changed,
         look_at: look_at.map(|t| t.clamp(0.0, (end - 0.05).max(0.0))),
         warnings,
+        skipped: Vec::new(),
         transcripts,
         project: p,
     })
@@ -419,8 +425,8 @@ pub fn download_first(steps: &[Match], scene: &Scene) -> Option<u64> {
 /// What an action reports: its title, and its detail when that is not the change in length.
 type Report = (String, Option<String>);
 
-/// Runs `steps` in order as one change. A step with nothing left to do is skipped and named among
-/// the warnings; any other error, or nothing at all to do, changes nothing.
+/// Runs `steps` in order as one change. A step with nothing left to do is skipped and named in
+/// [`Done::skipped`]; any other error, or nothing at all to do, changes nothing.
 pub fn run_all(
     steps: &[Match],
     scene: &Scene,
@@ -429,6 +435,7 @@ pub fn run_all(
 ) -> Result<Done> {
     let mut merged: Option<Done> = None;
     let mut skipped = Vec::new();
+    let mut parts = Vec::new();
     for step in steps {
         let before = merged.as_ref().map_or(scene.project, |done| &done.project);
         let now = Scene {
@@ -445,10 +452,12 @@ pub fn run_all(
             }
             Err(error) => return Err(error),
         };
+        parts.push((notice(step.action), done.title.clone()));
         merged = Some(match merged {
             None => done,
             Some(first) => Done {
                 title: format!("{}. {}", first.title, done.title),
+                parts: Vec::new(),
                 detail: String::new(),
                 changed: first
                     .changed
@@ -458,6 +467,7 @@ pub fn run_all(
                     .collect(),
                 look_at: done.look_at.or(first.look_at),
                 warnings: first.warnings.into_iter().chain(done.warnings).collect(),
+                skipped: Vec::new(),
                 transcripts: done.transcripts,
                 project: done.project,
             },
@@ -472,8 +482,24 @@ pub fn run_all(
     if steps.len() > 1 {
         done.detail = length_change(length(scene.project), length(&done.project));
     }
-    done.warnings.extend(skipped);
+    done.skipped = skipped;
+    parts.sort_by_key(|(notice, _)| *notice);
+    done.parts = parts.into_iter().map(|(_, title)| title).collect();
     Ok(done)
+}
+
+/// How soon a viewer notices what an action does: 0 for a cut.
+fn notice(action: &str) -> u8 {
+    match find(action).map_or(Group::Check, |action| action.group) {
+        Group::Cut => 0,
+        Group::Shape | Group::Make => 1,
+        Group::Picture => 2,
+        Group::Motion => 3,
+        Group::Captions => 4,
+        Group::Text => 5,
+        Group::Sound => 6,
+        Group::Check => 7,
+    }
 }
 
 fn unknown(id: &str) -> String {

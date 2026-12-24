@@ -182,9 +182,9 @@ impl Studio {
             self.menus.review = !self.menus.review;
         }
         let mut open = std::mem::take(&mut self.menus.review);
-        kit::popover(&chip, &mut open, 320.0, |ui| self.review_ui(ui));
-        // Back to export closes it from inside.
-        self.menus.review = open && !self.export.open;
+        let left = kit::popover(&chip, &mut open, 320.0, |ui| self.review_ui(ui));
+        // Back to export and the way out of a note close it from inside.
+        self.menus.review = open && left != Some(true) && !self.export.open;
     }
 
     fn help_menu(&mut self, ui: &mut egui::Ui) {

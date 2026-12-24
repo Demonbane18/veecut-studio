@@ -145,6 +145,9 @@ executable, configuration home or spend ledger.
 - Studio stores Auto-edit review items in `markers`, with `at = -1` and an
   `Auto-edit review: ` prefix. These unpinned notes survive ripple cuts. Dismiss sets `done`
   through ops; pending and dismissed states survive reopening, with in-session editor Undo.
+  The words are all that is saved: `fix::of_line` knows the way out of a line again, also of one an
+  older version wrote, and `fix::settled` when the project has by now what it missed. Such a line is
+  not shown, and Undo brings it back.
 - `fonts` lists font files, absolute or relative to the project folder like asset paths. Look
   packs register their fonts here; see [Skills and look packs](#skills-and-look-packs).
 - Documentary additions (ideas and measurements from NextPhase Editor V1, see CREDITS.md):
@@ -855,6 +858,8 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
 - `run` works on a copy, only through `ops`, and never writes `project.json`: the caller saves
   `Done::project` as one undo step with `save_project_if`. An edit that is already so returns the
   error `NothingToDo`. `check_video` returns the project unchanged.
+- After `run_all`, `Done::parts` names what each step did, the one a viewer notices most first, and
+  `Done::skipped` the steps whose result was there already. `Done::warnings` is only what to look at.
 - `start_over` goes back to the first saved version with the recipe's notes. When the versions before
   it are gone, or the edit is a copy, the recipe runs again. Its transcripts travel in
   `Done::transcripts`, where later steps of the same request read them, and `Done::keep_words` writes
@@ -1153,7 +1158,9 @@ impl Workspace {
     pub fn list_projects(&self) -> Result<Vec<(String, PathBuf)>>;
     pub fn newest_inbox_video(&self) -> Option<PathBuf>;
     pub fn next_draft_path(&self, slug: &str) -> Result<PathBuf>;   // outbox/<slug>-v<n>.mp4
-    pub fn project_exports(&self, slug: &str) -> Result<Vec<(ExportName, PathBuf)>>; // Draft(u64) or Final
+    // Draft(u64), Final, or Named(u64): one note_export noted, since "My trip 2.mp4" names no project.
+    pub fn project_exports(&self, slug: &str) -> Result<Vec<(ExportName, PathBuf)>>;
+    pub fn note_export(&self, dir: &Path, video: &Path) -> Result<()>; // in <project>/.veecut/exports.json, not copied
     pub fn check_output(&self, path: &Path) -> Result<()>;  // refuses output onto the workspace's own files
     pub fn check_words(&self, path: &Path) -> Result<()>;   // whether a script, lines or lyrics may come from there
 }
@@ -1680,6 +1687,8 @@ optional lyrics and a song without supplied footage.
   recording is a video with sound before it transcribes or creates a project, and refuses with
   `... is not a video` or `... has no audio to transcribe`. Podcast checks every camera and
   `--voice`.
+- Loudness: where a peak keeps a mix under its target, the gain goes on anyway, by at most 4 dB more
+  than there is room for, and the true-peak limiter holds the peak (`makeup_db`).
 - Loudness: a mix with too little sound to measure (nothing above -70 LUFS, or under about
   0.4 s) keeps its level and only the true-peak limiter runs.
 - Framing: `Job::finish` aims each main-track clip at the median face centre over its own source
@@ -2066,19 +2075,21 @@ children.
   question, while an export, a first cut, Add captions or an agent runs. Captures and the scripted
   first edit are never asked.
 - **Versions.** The menu of the project's name opens it: the project's `.history` snapshots as cards,
-  newest first, with their age, contents and what changed since (`notes::change_lines`). A worker draws
-  each at the playhead once its card is in sight, and ends with the window. Going back is one undo step. Undo itself stops at this session's edits, because an
+  newest first, each named after the most noticeable thing its save changed (`changes::between` with the
+  one before). A worker draws each where that change is once its card is in sight, and ends with the
+  window. Going back is one undo step. Undo itself stops at this session's edits.
   A first cut's first snapshots are an empty project and a half-built one.
 - **When it breaks.** `diagnostics.rs` writes each panic to `~/.veecut/logs`: `crash-` for the
   window, `worker-` for a thread. The next start mentions a crash once. Report a problem
   in the help menu copies the details and opens the page for them: version, system, ffmpeg path, connected agents by name, last error and newest
   log, with the home folder shortened to `~`. Nothing is sent. The newest five logs of each kind stay.
 
-- **Connections** (`connections.rs`). A modal with one card for each agent and service, opened from
+- **Connections** (`connections.rs`). A modal with one row for each agent and service, opened from
   Settings, the agent's chip, the prompt box, First steps, Generate, Footage's Sources, New edit's
   picture row and the welcome screen. Nothing is chosen, checked or started for the person, and no warning colour
-  shows, until they connect something. A card always says whose account it uses and what leaves the
-  computer. Agents that are not on this computer wait under "2 more". Connect opens the terms:
+  shows, until they connect something. A row says whose account it uses, and one line over them what
+  leaves the computer. The order is the same for everybody; what few people have waits under More. The
+  squares hold letters, since the makers of these agents ask for permission before their logos are used. Connect opens the terms:
   what it gets, what it may do, what it costs. Only the button under them checks an agent
   (`agent::detect` for that one), asks Higgsfield, or asks a key's service
   (`footage::check_pexels_key`, `transcribe::check_groq_key`). `config.toml` or `.env` is written
@@ -2149,10 +2160,14 @@ children.
     one the row offers the part VeeCut can do. Nothing is asked of an agent, and nothing is
     downloaded, without that Enter or a yes in the row.
   - `ask/list.rs` is the list over the field: next steps, all actions after "/", what to point at
-    after "@", and the grey words Tab takes. The examples under an agent's name only fill the field.
-    A test holds them to requests `understand` does not match.
+    after "@", and the grey words Tab takes. It lies over the picture and has two to four rows, so that
+    more than half of the picture stays in sight. The examples for an agent only fill the field. A test
+    holds them to requests `understand` does not match.
+  - Words that nothing fits say so in the row 0.6 s after the last key (`note_flow::say_who`), when no
+    agent is connected. It never sends them.
   - `ask/row.rs` is the row above the field: the run with Stop, then `Says` (a result, a failure or
-    a question) until it is closed or something else is sent. `ask/history.rs` is the drawer.
+    a question) until it is closed or something else is sent. A result names every part of the request;
+    a failure repeats the agent's own last line (`AgentTranscript::last_words`). `ask/history.rs` is the drawer.
   - `ask/voice.rs` records a WAV in a folder only this account can open, reads it with `transcribe::transcribe_if_ready` and types the
     words. It never sends them.
 - **Messages.** `toasts.rs` draws them over the lower left of the player. One goes after six seconds,
@@ -2380,14 +2395,18 @@ children.
   at a time; the output dimensions, frame time and document revision identify the result. The cards'
   pictures come from one worker after it.
   `Save` is what gets written: the video, its captions (`captions::to_srt`, `to_vtt`) and the shown
-  frame as a JPEG in the project's size, all under one name and never over a file. Sound only takes the
-  place of the video and goes through `render::export_sound`. Without either, nothing needs ffmpeg. A number held only by captions or a cover is skipped for the next name.
+  frame as a JPEG in the project's size, all under one name and never over a file. The name is the
+  project's as it is now, with a number from the second on; `Workspace::note_export` remembers whose it
+  is. Sound takes the place of the video and goes through `render::export_sound`. Only the captions and
+  Only the cover are in the menu and need no ffmpeg. A number held only by captions or a cover is
+  skipped for the next name.
   Export waits for missing media the edit uses, and in final quality for flagged footage, whose row
   links to its page.
   While it runs the window shows the frames `export_shown` hands out; closing it leaves the export
   running, and the row of the prompt box names the stage and its percent. The worker then runs
   `qa::check_with` on the file and reads one frame back from it. `findings` puts what the check found
-  into plain words. The result shows again until the edit's revision changes; `Export::result` keeps it
+  into plain words. Make it louder beside a quiet one sets the project's own loudness target to -14 LUFS, as
+  one undo step, and exports again. The result shows again until the edit's revision changes; `Export::result` keeps it
   for First steps until the next export or another project.
   `VEECUT_STUDIO_DIALOG=export` waits for the pictures; `VEECUT_STUDIO_EXPORT_ASPECT` selects a preset.
   Only a part starts around the scrubbed frame, at five seconds or half the frames

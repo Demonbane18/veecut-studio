@@ -1,11 +1,18 @@
 //! The way out of something VeeCut could not finish by itself. The sentence beside it is for a
 //! person and stays plain. How to do it differs by where they are, so each front end says that
 //! itself: the command line adds a command, and Studio has a place for it.
+//!
+//! The lines a first cut leaves are saved with the project as words only, also by older versions.
+//! [`of_line`] knows their way out again, and [`settled`] when somebody already took it.
 
 use std::fmt;
 
+use crate::project::{AssetKind, AssetRole, Fit, ItemBody, Project, TrackKind};
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fix {
+    /// Big words at the start.
+    OpeningTitle,
     /// More pictures or clips to show.
     Pictures,
     Music,
@@ -66,3 +73,119 @@ impl fmt::Display for Stuck {
 }
 
 impl std::error::Error for Stuck {}
+
+/// Words of the lines a first cut leaves, and what helps with each.
+const LINES: [(&str, Fix); 9] = [
+    ("No opening title yet", Fix::OpeningTitle),
+    // As 0.3 and the first builds of 0.4 said it.
+    ("There is no opening title", Fix::OpeningTitle),
+    ("No complete short sentence fit", Fix::OpeningTitle),
+    ("There are no pictures", Fix::Pictures),
+    ("an earlier picture again", Fix::Pictures),
+    ("Some pictures show more than once", Fix::Pictures),
+    ("There is no music yet", Fix::Music),
+    ("A lot is cut off", Fix::ShowWhole),
+    ("VeeCut found the free pictures", Fix::SwapFound),
+];
+
+/// The way out of a line that was saved with a project.
+pub fn of_line(line: &str) -> Option<Fix> {
+    let mut lines = LINES.iter();
+    let found = lines.find(|(words, _)| line.contains(words))?;
+    Some(found.1.clone())
+}
+
+/// Whether `project` has by now what `line` missed, so that nobody has to tick it off.
+pub fn settled(line: &str, project: &Project) -> bool {
+    /// A title that starts later than this opens nothing.
+    const OPENS: f64 = 1.0;
+    let shown = || {
+        let tracks = project.tracks.iter().filter(|track| !track.hidden);
+        tracks.flat_map(|track| track.items.iter().map(move |item| (track.kind, item)))
+    };
+    let clips = || {
+        shown().filter_map(|(kind, item)| {
+            let clip = item.clip()?;
+            Some((kind, clip, project.asset(&clip.asset)?))
+        })
+    };
+    let title = |words: Option<&str>| {
+        shown().any(|(_, item)| match &item.body {
+            ItemBody::Text(text) => {
+                item.start < OPENS && words.is_none_or(|words| text.text.replace('*', "") == words)
+            }
+            _ => false,
+        })
+    };
+    if let Some(rest) = line.split_once("VeeCut chose \"").map(|(_, rest)| rest)
+        && let Some((words, _)) = rest.rsplit_once("\" as the opening title")
+    {
+        return !title(Some(words));
+    }
+    match of_line(line) {
+        Some(Fix::OpeningTitle) => title(None),
+        Some(Fix::Music) => clips()
+            .any(|(kind, _, asset)| kind == TrackKind::Audio && asset.role == AssetRole::Music),
+        // The lines about too few pictures stay: nobody can count what is enough.
+        Some(Fix::Pictures) if line.contains("There are no pictures") => {
+            clips().any(|(kind, _, asset)| {
+                kind == TrackKind::Overlay && asset.role != AssetRole::Logo
+                    || kind == TrackKind::Main && asset.kind == AssetKind::Image
+            })
+        }
+        Some(Fix::ShowWhole) => {
+            let mut main = clips()
+                .filter(|(kind, ..)| *kind == TrackKind::Main)
+                .peekable();
+            main.peek().is_some() && main.all(|(_, clip, _)| clip.fit == Fit::Contain)
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::{Op, apply};
+    use crate::project::{Canvas, TextPreset, VideoKind};
+
+    #[test]
+    fn a_line_about_the_opening_title_goes_once_there_is_one() {
+        let mut project = Project::new("Talk", VideoKind::default(), Canvas::vertical());
+        let missing = [
+            "No opening title yet",
+            "There is no opening title: no sentence was short enough. Add your own.",
+            "No complete short sentence fit an automatic hook, so the hook was left out. Add your own hook.",
+        ];
+        let chosen = "VeeCut chose \"Wait for it\" as the opening title. Check that it works.";
+        let title = |text: &str, start| Op::AddText {
+            text: text.into(),
+            start,
+            duration: 3.0,
+            preset: TextPreset::Hook,
+            position: None,
+            style: None,
+            anim_in: None,
+            anim_out: None,
+            track: None,
+        };
+        apply(&mut project, &title("Later", 5.0)).unwrap();
+        for line in missing {
+            assert_eq!(of_line(line), Some(Fix::OpeningTitle));
+            assert!(!settled(line, &project), "one at 0:05 opens nothing");
+        }
+        let added = apply(&mut project, &title("Wait *for it*", 0.0)).unwrap();
+        assert!(missing.iter().all(|line| settled(line, &project)));
+        assert!(!settled(chosen, &project), "it still has to be looked at");
+        let change = Op::Patch {
+            item: added.items[0].clone(),
+            patch: serde_json::json!({ "text": "My own words" }),
+        };
+        apply(&mut project, &change).unwrap();
+        assert!(settled(chosen, &project));
+        for track in &mut project.tracks {
+            track.hidden = track.kind == TrackKind::Text;
+        }
+        assert!(!settled(missing[0], &project), "nobody sees a hidden one");
+    }
+}

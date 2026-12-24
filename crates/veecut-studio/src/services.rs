@@ -577,11 +577,12 @@ impl Services {
                     self.transcript.unavailable = unavailable;
                     self.transcript.failed = result.is_err();
                     let result = match result {
-                        Ok(()) => "Agent finished.".into(),
-                        Err(error) => error,
+                        Ok(()) => Some("Agent finished.".into()),
+                        Err(error) if error.is_empty() => self.transcript.last_words(),
+                        Err(error) => Some(error),
                     };
                     // The row over the prompt box says what came of it.
-                    self.transcript.result = Some(result);
+                    self.transcript.result = result;
                 }
                 Event::AgentStopped => {
                     self.agent_finished();
@@ -853,9 +854,8 @@ impl Services {
                 Ok(agent::Outcome::Finished(status)) if status.success() => {
                     Event::AgentDone(Ok(()), None)
                 }
-                Ok(agent::Outcome::Finished(status)) => {
-                    Event::AgentDone(Err(format!("agent exited with {status}")), None)
-                }
+                // What it said last tells a person more than the number it ended with.
+                Ok(agent::Outcome::Finished(_)) => Event::AgentDone(Err(String::new()), None),
                 Err(error) => Event::AgentDone(
                     Err(format!("{error:#}")),
                     error.downcast_ref::<agent::Unavailable>().cloned(),

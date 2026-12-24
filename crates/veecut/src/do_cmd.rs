@@ -302,7 +302,7 @@ fn report(done: &Done, steps: &[Match], changed: bool, dry_run: bool) -> Out {
         let _ = write!(text, " ({})", done.detail);
     }
     text.push('.');
-    for warning in &done.warnings {
+    for warning in done.warnings.iter().chain(&done.skipped) {
         let _ = write!(text, "\n{warning}");
     }
     if dry_run {
@@ -320,7 +320,7 @@ fn report(done: &Done, steps: &[Match], changed: bool, dry_run: bool) -> Out {
             "dry_run": dry_run,
             "title": done.title,
             "detail": done.detail,
-            "warnings": done.warnings,
+            "warnings": done.warnings.iter().chain(&done.skipped).collect::<Vec<_>>(),
             "items": done.changed.iter().take(20).collect::<Vec<_>>(),
             "look_at": done.look_at.map(|t| (t * 100.0).round() / 100.0),
             "duration": (done.project.duration() * 100.0).round() / 100.0,

@@ -1,4 +1,5 @@
-//! The list over the field: the next steps for this edit, everything VeeCut can do itself after
+//! The list over the field: the next steps for this edit, few enough that the picture stays in
+//! sight, everything VeeCut can do itself after
 //! "/", what a request can point at after "@", and the grey words Tab takes.
 use veecut_engine::actions::{self, Action, Group, InputKind};
 
@@ -10,7 +11,11 @@ use crate::{
     notes::{Step, What},
 };
 
-const ROW: f32 = 34.0;
+/// A row and the gap under it.
+pub(super) const ROW: f32 = 33.0;
+const HEADING: f32 = 24.0;
+/// The frame around the rows.
+const FRAME: f32 = 14.0;
 
 #[derive(Default)]
 pub(super) struct List {
@@ -60,6 +65,8 @@ pub(super) enum Pick {
     /// The styles, to see before choosing.
     Styles,
     Export,
+    /// Every action VeeCut has.
+    Everything,
 }
 
 pub(super) struct Choice {
@@ -263,7 +270,13 @@ impl Studio {
         }
     }
 
-    /// The next steps for this edit; with something typed, those that go with it.
+    /// Whether what is in the box could go on as something VeeCut does.
+    pub(in crate::app) fn offers(&self, ctx: &egui::Context) -> bool {
+        !self.choices(ctx).is_empty() || self.ghost(ctx).is_some()
+    }
+
+    /// The few best next steps for this edit and the way to all of them; with something typed,
+    /// those that go with it.
     fn next_steps(&self, words: &str) -> Choices {
         let mut choices = Choices::default();
         let Some(doc) = &self.document else {
@@ -282,11 +295,10 @@ impl Studio {
         if !words.is_empty()
             && let Some(steps) = self.here()
         {
-            let text: Vec<&str> = steps.iter().map(|step| step.text.as_str()).collect();
             said = steps.first().map(|step| step.action.clone());
             here.push(Choice {
                 icon: action_icon(&steps[0].action),
-                words: text.join(". "),
+                words: note_flow::in_words(&steps),
                 note: "↩".into(),
                 pick: Pick::Send,
                 suggested: None,
@@ -308,33 +320,31 @@ impl Studio {
                 suggested: Some(suggestion.action),
             });
         }
-        // One row that only repeats the words is no help. Without an agent there is one group, and
-        // the line below the box says that it is free.
-        let agent = self.services.agent;
-        let heading = agent.map_or("", |_| "Free, on this computer");
-        choices.add(heading, here);
-        let Some(kind) = agent else {
-            let lost = words.split_whitespace().count() > 1 && mind.settled();
-            if lost && self.here().is_none() && choices.is_empty() {
-                let near = mind
-                    .answer
-                    .near
-                    .iter()
-                    .map(|action| self.action_row(action));
-                choices.add("VeeCut can do this itself", near.collect());
-            }
-            return choices;
-        };
-        if words.is_empty() && !doc.project.main().items.is_empty() {
-            let rows = examples(doc.project.kind).map(|words| Choice {
+        let most = self.ask.rows.max(2);
+        if !words.is_empty() || doc.project.main().items.is_empty() {
+            here.truncate(most);
+        } else if let Some(kind) = self.services.agent {
+            here.truncate(most.div_ceil(2));
+            let left = most - here.len();
+            let rows = examples(doc.project.kind).into_iter().take(left);
+            here.extend(rows.map(|words| Choice {
                 icon: Icon::CHAT_CIRCLE_TEXT,
                 words: words.into(),
-                note: String::new(),
+                note: format!("with {}", kind.label()),
                 pick: Pick::Fill(words.into()),
                 suggested: None,
+            }));
+        } else {
+            here.truncate(most - 1);
+            here.push(Choice {
+                icon: Icon::LIST,
+                words: "Everything VeeCut can do".into(),
+                note: String::new(),
+                pick: Pick::Everything,
+                suggested: None,
             });
-            choices.add(format!("With {}", kind.label()), rows.into());
         }
+        choices.add("", here);
         choices
     }
 
@@ -589,18 +599,21 @@ impl Studio {
             .shadow(ui.visuals().popup_shadow)
             .inner_margin(6);
         frame.show(ui, |ui| {
-            ui.set_width(width - 14.0);
-            let most = most.min(if choices.menu { 9.0 * ROW } else { 11.0 * ROW });
+            ui.set_width(width - FRAME);
+            // A menu somebody opened shows one more, and scrolls.
+            let rows = (self.ask.rows + usize::from(choices.menu)) as f32 * ROW;
+            let heading = if choices.menu { HEADING } else { 0.0 };
+            let most = (most - FRAME).min(rows + heading).max(2.0 * ROW);
             egui::ScrollArea::vertical()
                 .id_salt("ask_list")
-                .max_height((most - 14.0).max(2.0 * ROW))
-                .min_scrolled_height((most - 14.0).max(2.0 * ROW))
+                .max_height(most)
+                .min_scrolled_height(most)
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     let mut index = 0;
                     for (heading, rows) in &choices.groups {
                         if !heading.is_empty() {
-                            let size = egui::vec2(ui.available_width(), 24.0);
+                            let size = egui::vec2(ui.available_width(), HEADING);
                             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                             let words = egui::RichText::new(heading).small();
                             let rect = rect.shrink2(egui::vec2(10.0, 0.0));
@@ -673,6 +686,10 @@ impl Studio {
                 clear(self);
                 self.ask.close(ctx);
                 self.open_export();
+                return;
+            }
+            Pick::Everything => {
+                self.open_actions(ctx);
                 return;
             }
             Pick::Name(_) | Pick::Attach(_) | Pick::Point => {}

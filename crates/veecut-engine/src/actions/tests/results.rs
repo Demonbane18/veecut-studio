@@ -867,12 +867,19 @@ fn several_requests_are_one_change_or_none() {
     let done = ask("cut the pauses, big yellow captions, add an end card").unwrap();
     assert!(length(&done.project) < length(&desk.p) - 4.0);
     assert_eq!(done.project.captions.font, "Anton");
+    // Every part is named, the cut first, however it was asked.
+    let all = ask("add an end card, big yellow captions and cut the pauses").unwrap();
+    let first: Vec<&str> = (all.parts.iter())
+        .map(|part| part.split(' ').next().unwrap())
+        .collect();
+    assert_eq!((first[0], first.len()), ("Cut", 3), "{:?}", all.parts);
     let end = texts(&done.project, TextPreset::Cta)[0].end();
     assert!((end - length(&done.project)).abs() < 0.05);
     on_the_words(&desk, &done.project);
     // What is there already is told, not an error.
     let done = ask("add captions and add music").unwrap();
-    assert!(done.warnings.iter().any(|w| w.contains("captions")));
+    assert!(done.skipped.iter().any(|w| w.contains("captions")));
+    assert_eq!(done.parts.len(), 1, "{:?}", done.parts);
     assert!(sound::beds(&done.project).next().is_some());
     assert!(
         ask("add captions and remove the music")

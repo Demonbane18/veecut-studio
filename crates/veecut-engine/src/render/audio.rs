@@ -774,19 +774,18 @@ fn apply_loudnorm(src: &Path, dst: &Path, m: &Measured, target: f32, tp: f32) ->
     Ok(())
 }
 
-/// Gain that moves loudness toward `target_i` without crossing `ceiling`.
-/// Zero when the file is already within 0.4 LU, or when the peak has no room.
-fn makeup_db(measured_i: f64, measured_tp: f64, target_i: f32, ceiling: f32) -> f64 {
+/// Gain that moves loudness to `target_i`, and whether peaks have to be held under `ceiling` then.
+/// Zero when the file is already within 0.4 LU.
+fn makeup_db(measured_i: f64, measured_tp: f64, target_i: f32, ceiling: f32) -> (f64, bool) {
+    /// A few hard consonants can be held back by this much and nobody hears it. More would.
+    const HELD: f64 = 4.0;
     let gap = target_i as f64 - measured_i;
     if gap <= 0.4 {
-        return 0.0;
+        return (0.0, false);
     }
     // 0.4 dB under the ceiling so the encode is not sitting on the limit.
-    let room = (ceiling as f64 - 0.4) - measured_tp;
-    if room < 0.15 {
-        return 0.0;
-    }
-    gap.min(room)
+    let room = ((ceiling as f64 - 0.4) - measured_tp).max(0.0);
+    (gap.min(room + HELD), gap > room)
 }
 
 fn makeup_shortfall(wav: &Path, target: f32, ceiling: f32) -> Result<()> {
@@ -795,23 +794,18 @@ fn makeup_shortfall(wav: &Path, target: f32, ceiling: f32) -> Result<()> {
         // Too little sound to measure (see `Measured::measured`): the level stays as it is.
         return Ok(());
     }
-    let gain = makeup_db(m.i, m.tp, target, ceiling);
+    let (gain, held) = makeup_db(m.i, m.tp, target, ceiling);
     if gain < 0.15 {
         return Ok(());
+    }
+    let mut filter = format!("volume={gain:.3}dB");
+    if held {
+        filter = format!("{filter},{}", limiter_chain(ceiling - 1.0));
     }
     let tmp = tempfile::NamedTempFile::new().context("creating a temp wav for makeup gain")?;
     let mut cmd = media::ffmpeg_command()?;
     cmd.args(["-y", "-f", "wav", "-i"]).arg(wav);
-    cmd.args([
-        "-af",
-        &format!("volume={gain:.3}dB"),
-        "-f",
-        "wav",
-        "-ar",
-        "48000",
-        "-ac",
-        "2",
-    ]);
+    cmd.args(["-af", &filter, "-f", "wav", "-ar", "48000", "-ac", "2"]);
     cmd.arg(tmp.path());
     media::run(&mut cmd).with_context(|| format!("raising {} by {gain:.1} dB", wav.display()))?;
     std::fs::copy(tmp.path(), wav).with_context(|| format!("replacing {}", wav.display()))?;
@@ -1035,14 +1029,16 @@ mod tests {
     }
 
     #[test]
-    fn makeup_uses_unused_peak_room_and_leaves_speech() {
+    fn makeup_reaches_the_target_and_holds_peaks_that_are_in_the_way() {
         // Vlog: -15.8 LUFS, -3.9 dBTP, ceiling -1. 1.8 dB of gain still fits.
-        let gain = makeup_db(-15.8, -3.9, -14.0, -1.0);
-        assert!((gain - 1.8).abs() < 0.05, "{gain}");
+        let (gain, held) = makeup_db(-15.8, -3.9, -14.0, -1.0);
+        assert!((gain - 1.8).abs() < 0.05 && !held, "{gain}");
         // Speech already on target. Do not touch it.
-        assert_eq!(makeup_db(-14.1, -3.2, -14.0, -1.0), 0.0);
-        // Peak already against the ceiling. Stay quieter.
-        assert_eq!(makeup_db(-18.0, -1.2, -14.0, -1.0), 0.0);
+        assert_eq!(makeup_db(-14.1, -3.2, -14.0, -1.0), (0.0, false));
+        // One loud consonant no longer keeps the whole video quiet, within reason.
+        let (gain, held) = makeup_db(-15.8, -1.4, -14.0, -1.0);
+        assert!((gain - 1.8).abs() < 0.05 && held, "{gain}");
+        assert_eq!(makeup_db(-30.0, -1.4, -14.0, -1.0), (4.0, true));
     }
 
     #[test]

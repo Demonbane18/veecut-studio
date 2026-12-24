@@ -165,21 +165,25 @@ impl Studio {
         })
     }
 
-    pub(super) fn review_ui(&mut self, ui: &mut egui::Ui) {
+    /// True once a press here led somewhere else.
+    pub(super) fn review_ui(&mut self, ui: &mut egui::Ui) -> bool {
         if self.export.resume && ui.add(kit::filled("Back to export")).clicked() {
             self.open_export();
-            return;
+            return true;
         }
-        let Some(doc) = &self.document else { return };
+        let Some(doc) = &self.document else {
+            return false;
+        };
         let mut changes = Vec::new();
         let mut act = None;
         let mut fine = None;
+        let mut way_out = None;
         kit::scroll(ui, "review", 400.0, |ui| {
             if self.to_check() == 0 {
                 ui.weak("Nothing left to check.");
                 return;
             }
-            inspector::needs_review(ui, &doc.project, &mut changes);
+            way_out = inspector::needs_review(ui, &doc.project, &mut changes);
             for (index, words) in self.ask.findings.iter().enumerate() {
                 let at = inspector::time_in(words).filter(|at| *at < doc.project.duration());
                 let row = ui.push_id(("finding", index), |ui| inspector::check_row(ui, words, at));
@@ -224,5 +228,9 @@ impl Studio {
         if let Some(act) = act {
             self.note_action(act);
         }
+        if let Some(fix) = &way_out {
+            self.take_way_out(fix);
+        }
+        way_out.is_some()
     }
 }

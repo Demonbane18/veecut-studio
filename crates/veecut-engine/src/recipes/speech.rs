@@ -230,9 +230,7 @@ fn add_hook(
             ));
         }
     } else {
-        job.report
-            .review
-            .push("There is no opening title: no sentence was short enough. Add your own.".into());
+        job.report.check("No opening title yet", Fix::OpeningTitle);
     }
     Ok(())
 }

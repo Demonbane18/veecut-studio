@@ -99,7 +99,7 @@ pub(super) fn filter(edit: &mut Edit) -> Result<Report> {
     Ok((
         match filter {
             None => "Took the filter off".into(),
-            Some(filter) => format!("{} filter", filter.look.label()),
+            Some(filter) => filter.look.words(),
         },
         Some(place),
     ))

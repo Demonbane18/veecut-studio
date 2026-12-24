@@ -1925,6 +1925,7 @@ opens on pictures and never places two face beats in a row; without material the
 `--broll` files come first; `find` looks for what each other run names (see below), prefers video and
 takes at most 2 files per run. A found file is only shown in its own run, one still for as long as
 the run needs it. A run without one belongs to the speaker, or in a script to the moving background.
+A script whose pictures are all looked for has a run for each thing it names (`named_beats`).
 Video pictures start at `past_opening` (max of 10 % and min(10 s, 25 %)) and `lit_start` steps
 past starts whose middle frame is 95 % under 10 % luma. Each picture is an overlay clip on `broll`, muted, with a
 `grade` chosen from the line's words (warm, mono, cold, teal) or an eight-step rotation (natural 3, teal 2,

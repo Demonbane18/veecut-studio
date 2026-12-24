@@ -84,6 +84,17 @@ pub fn listen(
     Ok(heard)
 }
 
+/// Bytes [`listen`] would download first: the speech model, unless it is here, Groq listens, or
+/// the recordings bring their own words.
+pub(crate) fn listen_downloads(dir: &Path, project: &Project) -> Option<u64> {
+    let unknown = |asset: &&Asset| {
+        !transcript_path(dir, &asset.id).is_file()
+            && sample::transcript(&project.asset_path(dir, asset), &asset.id).is_none()
+    };
+    speakers(project).iter().find(|asset| unknown(asset))?;
+    crate::transcribe::download_size(&transcribe_options(None).ok()?)
+}
+
 /// The saved words the captions of an edit come from: those of the recording that was
 /// transcribed first, then those of the others heard on the timeline. Empty when VeeCut has not
 /// listened to this edit yet; see [`unheard`].

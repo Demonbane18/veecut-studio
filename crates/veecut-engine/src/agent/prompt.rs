@@ -33,10 +33,15 @@ pub struct NoteSection {
 }
 
 /// Optional evidence attached to a Studio note. Frame paths are relative to the project folder.
+#[derive(Default)]
 pub struct NoteAnnotation<'a> {
     pub section: Option<NoteSection>,
     pub region: Option<crate::project::Rect>,
     pub frame_path: Option<&'a Path>,
+    /// What the note calls "clip 1" or "area 2", one line each.
+    pub things: &'a [String],
+    /// The request before this one and what it changed, for a note such as "a bit bigger".
+    pub before: Option<(&'a str, &'a str)>,
 }
 
 /// The prompt for a note typed in Studio. The editor previews every change as it lands, so the
@@ -59,7 +64,9 @@ pub fn studio_prompt(
                     .all(|part| matches!(part, std::path::Component::Normal(_)))
         });
     let section = annotation.as_ref().and_then(|a| a.section);
-    let region = annotation.and_then(|annotation| annotation.region);
+    let region = annotation.as_ref().and_then(|a| a.region);
+    let things = annotation.as_ref().map_or(&[][..], |a| a.things);
+    let before = annotation.as_ref().and_then(|a| a.before);
     let mut prompt = format!(
         "This note comes from VeeCut Studio. The editor is open on this project and previews every change as soon as you apply it.\n\
          Apply the note with veecut commands. To remove spoken words, run veecut cut-phrase \"exact words\" (add --occurrence N when the words repeat; veecut transcript-search \"exact words\" lists the matches; the MCP tools are cut_phrase and transcript_search). Use veecut ops for every other edit. To check the result you may run veecut frame, which saves a PNG in the project's .cache folder.\n\
@@ -84,7 +91,7 @@ pub fn studio_prompt(
                  Export preview: {width} × {height}. Keep the project canvas unchanged unless asked."
             );
         }
-    } else if selected.is_empty() && region.is_none() && frame.is_none() {
+    } else if selected.is_empty() && region.is_none() && frame.is_none() && things.is_empty() {
         prompt.push_str("Scope: Whole project.\n");
     }
     if !selected.is_empty() {
@@ -108,6 +115,18 @@ pub fn studio_prompt(
         let _ = writeln!(
             prompt,
             "The note includes a check frame at {frame:?}, relative to the project folder. You may open this PNG to see the marked area.",
+        );
+    }
+    if !things.is_empty() {
+        prompt.push_str("The note calls these by name:\n");
+        for thing in things {
+            let _ = writeln!(prompt, "- {thing}");
+        }
+    }
+    if let Some((words, changes)) = before {
+        let _ = writeln!(
+            prompt,
+            "The request before this one was {words:?}. It is done: {changes}."
         );
     }
     prompt.push_str("\nNote: ");
@@ -202,8 +221,7 @@ mod tests {
                     until,
                     preview: [1920, 1080],
                 }),
-                region: None,
-                frame_path: None,
+                ..Default::default()
             }),
         );
         assert!(prompt.contains("only timeline frames 60 through 60 inclusive"));
@@ -215,6 +233,28 @@ mod tests {
     }
 
     #[test]
+    fn a_note_that_points_says_what_its_words_stand_for() {
+        let things = [
+            "clip 1: item \"clip-4\"".to_string(),
+            "area 2: at 3 s".into(),
+        ];
+        let prompt = studio_prompt(
+            Path::new("/work/projects/talk"),
+            "Slow down clip 1 and put an arrow on area 2",
+            None,
+            &[],
+            Some(NoteAnnotation {
+                things: &things,
+                before: Some(("bigger captions", "Captions bigger")),
+                ..Default::default()
+            }),
+        );
+        assert!(prompt.contains("- clip 1: item \"clip-4\"\n- area 2: at 3 s\n"));
+        assert!(prompt.contains("was \"bigger captions\". It is done: Captions bigger."));
+        assert!(!prompt.contains("Whole project"));
+    }
+
+    #[test]
     fn studio_note_prompt_names_the_region_and_only_includes_a_project_relative_frame() {
         let prompt = |frame_path| {
             studio_prompt(
@@ -223,7 +263,6 @@ mod tests {
                 Some((6.0, 30.0)),
                 &[],
                 Some(NoteAnnotation {
-                    section: None,
                     region: Some(crate::project::Rect {
                         x: 0.125,
                         y: 0.5,
@@ -231,6 +270,7 @@ mod tests {
                         h: 0.25,
                     }),
                     frame_path: Some(Path::new(frame_path)),
+                    ..Default::default()
                 }),
             )
         };
@@ -246,11 +286,7 @@ mod tests {
             "Tighten this",
             None,
             &[],
-            Some(NoteAnnotation {
-                section: None,
-                region: None,
-                frame_path: None,
-            }),
+            Some(NoteAnnotation::default()),
         );
         assert!(wide.contains("Scope: Whole project."));
     }

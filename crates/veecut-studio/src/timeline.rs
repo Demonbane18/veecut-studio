@@ -6,7 +6,10 @@ use std::{
 };
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2, emath};
-use veecut_engine::{ops::Op, project::*};
+use veecut_engine::{
+    ops::{self, Op},
+    project::*,
+};
 
 use crate::icons::{self, Icon};
 use crate::kit;
@@ -41,7 +44,22 @@ const EDGE_SPEED: f32 = 720.0;
 /// Where a playhead that had left the view reappears, as a share of its width.
 const REVEAL_AT: f32 = 0.1;
 
+/// Something from the browser on its way to the timeline, which shows where it will land and what
+/// letting go does. A transition's payload is its [`TransitionKind`]; it lands on a cut.
+pub(crate) struct Dragged {
+    /// What the hover says.
+    pub name: String,
+    /// The kind of track it goes on.
+    pub onto: TrackKind,
+    /// How long it will be, to find it a track with room.
+    pub seconds: f64,
+    /// The edit, from the second and the track it is let go at. Without a track the usual one.
+    pub ops: Box<dyn Fn(f64, Option<&str>) -> Vec<Op> + Send + Sync>,
+}
+
 pub(crate) struct Timeline {
+    /// The selected cut, by the main clip after it.
+    pub(crate) cut: Option<String>,
     zoom: f32,
     /// The zoom that shows the whole edit.
     fit: f32,
@@ -75,6 +93,7 @@ pub(crate) struct Timeline {
 impl Default for Timeline {
     fn default() -> Self {
         Self {
+            cut: None,
             zoom: 1.0,
             fit: 1.0,
             zoom_factor: 1.0,
@@ -484,7 +503,7 @@ impl Timeline {
         waveforms: &HashMap<String, Vec<f32>>,
         notes: &Notes,
     ) -> Vec<Op> {
-        let mut ops = Vec::new();
+        let mut changes = Vec::new();
         self.clicked_note = None;
         self.ask_selection = false;
         self.trim = None;
@@ -945,7 +964,7 @@ impl Timeline {
                             };
                             if released {
                                 self.dropped = vec![(item.id.clone(), start, end - start)];
-                                ops.extend(self.trim.take());
+                                changes.extend(self.trim.take());
                                 match gesture.mode {
                                     EditMode::Move if together => {
                                         if shift.abs() > 1e-6 {
@@ -955,7 +974,7 @@ impl Timeline {
                                                 let drop =
                                                     (other.id.clone(), start, other.duration);
                                                 self.dropped.push(drop);
-                                                ops.push(Op::Move {
+                                                changes.push(Op::Move {
                                                     item: other.id.clone(),
                                                     start: Some(start),
                                                     track: None,
@@ -964,18 +983,17 @@ impl Timeline {
                                             }
                                         }
                                     }
-                                    EditMode::Move if index.is_some_and(|at| at != ii) => {
-                                        ops.push(Op::Move {
+                                    EditMode::Move if index.is_some_and(|at| at != ii) => changes
+                                        .push(Op::Move {
                                             item: item.id.clone(),
                                             start: None,
                                             track: None,
                                             index,
-                                        })
-                                    }
+                                        }),
                                     EditMode::Move
                                         if index.is_none() && (start - item.start).abs() > 1e-6 =>
                                     {
-                                        ops.push(Op::Move {
+                                        changes.push(Op::Move {
                                             item: item.id.clone(),
                                             start: Some(start),
                                             track: None,
@@ -1058,15 +1076,15 @@ impl Timeline {
                         selection.insert(id);
                         self.ask_selection = true;
                     } else if split {
-                        ops.push(Op::Split {
+                        changes.push(Op::Split {
                             at: *playhead,
                             track: Some(track.id.clone()),
                         });
                     } else if copy {
-                        ops.push(Op::Duplicate { item: id });
+                        changes.push(Op::Duplicate { item: id });
                     } else if delete {
                         selection.remove(&id);
-                        ops.push(Op::Delete { item: id });
+                        changes.push(Op::Delete { item: id });
                     }
                 });
 
@@ -1085,7 +1103,7 @@ impl Timeline {
                             drop_label(&painter, time_clip, pos, format_clock(at));
                             if ui.input(|i| i.pointer.any_released()) {
                                 egui::DragAndDrop::take_payload::<String>(ui.ctx());
-                                ops.push(Op::AddClip {
+                                changes.push(Op::AddClip {
                                     asset: asset_id.as_ref().clone(),
                                     track: Some(track.id.clone()),
                                     start: Some(at),
@@ -1126,7 +1144,66 @@ impl Timeline {
                         if let (Op::AddText { track: target, .. }, Some(track)) = (&mut op, track) {
                             *target = Some(track.id.clone());
                         }
-                        ops.push(op);
+                        changes.push(op);
+                    }
+                }
+
+                // Any other card, the same way.
+                if let (Some(card), Some(pos)) =
+                    (egui::DragAndDrop::payload::<Dragged>(ui.ctx()), pointer)
+                    && inside
+                {
+                    let at = x_to_time(pos.x, origin, pps).clamp(0.0, project.duration());
+                    let track = hovered_track.filter(|track| track.kind == card.onto);
+                    painter.vline(
+                        time_to_x(at, origin, pps),
+                        canvas.top() + RULER..=canvas.bottom(),
+                        Stroke::new(2.0, ACCENT),
+                    );
+                    let words = format!("{} at {}", card.name, format_clock(at));
+                    drop_label(&painter, time_clip, pos, words);
+                    if ui.input(|i| i.pointer.any_released()) {
+                        egui::DragAndDrop::take_payload::<Dragged>(ui.ctx());
+                        changes.extend((card.ops)(at, track.map(|track| track.id.as_str())));
+                    }
+                }
+
+                // A transition lands on the cut nearest to the pointer.
+                if let (Some(kind), Some(pos)) = (
+                    egui::DragAndDrop::payload::<TransitionKind>(ui.ctx()),
+                    pointer,
+                ) && inside
+                    && let Some(item) = nearest_cut(project, x_to_time(pos.x, origin, pps))
+                {
+                    let fps = project.canvas.fps;
+                    let duration = kind
+                        .usual_length(fps)
+                        .min(ops::longest(project, &item.id, *kind));
+                    let transition = Transition {
+                        kind: *kind,
+                        duration,
+                    };
+                    let change = ops::one_cut(project, &item.id, Some(&transition));
+                    let x = time_to_x(item.start, origin, pps);
+                    let fits = change.cuts > 0;
+                    let color = if fits { ACCENT } else { BAD };
+                    painter.vline(
+                        x,
+                        canvas.top() + RULER..=canvas.bottom(),
+                        Stroke::new(3.0, color),
+                    );
+                    let words = if fits {
+                        format!("{} at {}", kind.label(), format_clock(item.start))
+                    } else {
+                        "Does not fit on this cut".into()
+                    };
+                    drop_label(&painter, time_clip, pos, words);
+                    if ui.input(|i| i.pointer.any_released()) {
+                        egui::DragAndDrop::take_payload::<TransitionKind>(ui.ctx());
+                        if fits {
+                            changes.extend(change.ops);
+                            self.cut = Some(item.id.clone());
+                        }
                     }
                 }
 
@@ -1158,12 +1235,12 @@ impl Timeline {
                     Vec2::new(12.0, 15.0),
                 );
                 painter.rect_filled(head, 4, PLAYHEAD);
-                show_gutter(ui, canvas, gutter_left, project, &self.rows, &mut ops);
+                show_gutter(ui, canvas, gutter_left, project, &self.rows, &mut changes);
             });
         self.scroll_x = scroll.state.clamped_offset().x;
         self.landing = settle.map(|(landing, _)| landing);
         self.edge_scroll(ui);
-        ops
+        changes
     }
 }
 
@@ -1177,6 +1254,12 @@ fn ordered_tracks(project: &Project) -> impl Iterator<Item = (usize, &Track)> {
         .rev()
         .chain(of(|kind| kind == TrackKind::Main))
         .chain(of(|kind| kind == TrackKind::Audio))
+}
+
+/// The main clip that starts at the cut nearest to `at`.
+pub(crate) fn nearest_cut(project: &Project, at: f64) -> Option<&Item> {
+    let cuts = project.main().items.iter().skip(1);
+    cuts.min_by(|a, b| (a.start - at).abs().total_cmp(&(b.start - at).abs()))
 }
 
 /// Whether a file of `kind` may go on a `track` track. A Files card dragged onto a track and a
@@ -3038,6 +3121,48 @@ mod tests {
             let landing = self.timeline.landing.as_ref().unwrap();
             landing.place(self.project.item(id).unwrap(), 0.0)
         }
+    }
+
+    #[test]
+    fn a_dropped_card_lands_where_it_was_let_go_and_a_transition_on_a_cut() {
+        let mut rig = Rig::new(cut_project());
+        let row = rig.timeline.row_span(&rig.project, 0).unwrap();
+        // Nearer to the cut at 4 s than to the end.
+        let at = Pos2::new(rig.timeline.x_at(4.6).unwrap(), row.center());
+        egui::DragAndDrop::set_payload(&rig.ctx, TransitionKind::SlideLeft);
+        assert!(rig.frame(vec![egui::Event::PointerMoved(at)]).is_empty());
+        let ops = rig.frame(vec![button(at, false)]);
+        rig.edit(&ops, false);
+        assert_eq!(rig.timeline.cut.as_deref(), Some("clip-2"));
+        let clip = rig.project.item("clip-2").unwrap().clip().unwrap();
+        let transition = clip.transition.as_ref().unwrap();
+        assert_eq!(transition.kind, TransitionKind::SlideLeft);
+        assert!((transition.duration - 0.4).abs() < 1e-9);
+        // A sticker says itself what it becomes.
+        let card = Dragged {
+            name: "Heart".into(),
+            onto: TrackKind::Text,
+            seconds: 3.0,
+            ops: Box::new(|at, track| {
+                let mut op = preset_text(TextPreset::Hook, at);
+                if let Op::AddText { track: to, .. } = &mut op {
+                    *to = track.map(str::to_owned);
+                }
+                vec![op]
+            }),
+        };
+        egui::DragAndDrop::set_payload(&rig.ctx, card);
+        let (text, _) = rig.project.find("title").unwrap();
+        let row = rig.timeline.row_span(&rig.project, text).unwrap();
+        let at = Pos2::new(at.x, row.center());
+        assert!(rig.frame(vec![egui::Event::PointerMoved(at)]).is_empty());
+        let ops = rig.frame(vec![button(at, false)]);
+        let [Op::AddText { start, track, .. }] = ops.as_slice() else {
+            panic!("{ops:?}");
+        };
+        assert!((start - 4.6).abs() < 0.05, "{start}");
+        assert_eq!(track.as_ref(), Some(&rig.project.tracks[text].id));
+        assert!(!egui::DragAndDrop::has_any_payload(&rig.ctx));
     }
 
     #[test]

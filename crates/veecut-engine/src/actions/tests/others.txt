@@ -204,7 +204,7 @@ cut the part about the long pauses out but keep the sentence about the recording
 make the voice sound deeper | -
 add a funny meme sound every time I say sample | -
 put a sticker of a cat on the corner | -
-make the background blue | -
+make the background blue | remove_background
 don't cut the pauses at all | -
 can you add subtitles in Spanish | -
 reverse the first clip | -
@@ -383,7 +383,7 @@ reduce background noise | -
 put a QR code in the corner | -
 make it sound more confident | -
 can you add a subscribe button animation | -
-remove the background behind me | -
+remove the background behind me | remove_background
 is the audio too loud? | -
 make the color warmer like sunset | -
 add a split screen with drone footage | -

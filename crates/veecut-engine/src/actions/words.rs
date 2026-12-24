@@ -192,7 +192,18 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ("SPEED", &["speed", "playback speed"]),
     ("HIDE", &[
         "hide", "blur", "blur out", "cover", "cover up", "censor", "takpan", "itago", "i blur",
-        "palabuin",
+        "palabuin", "blurry", "malabo", "palabuan", "out of focus", "blur effect",
+    ]),
+    ("BACKGROUND", &[
+        "background", "bg", "behind me", "likod ko", "nasa likod ko", "what's behind me",
+        "whats behind me", "what is behind me", "everything behind me", "stuff behind me",
+        "background ko", "sa likod ko",
+    ]),
+    ("SHARPAGAIN", &[
+        "unblur", "bring the background back", "bring back the background",
+        "bring back my background", "put the background back", "put back the background",
+        "restore the background", "restore my background", "ibalik ang background",
+        "ibalik yung background",
     ]),
     ("CINEMATIC", &[
         "cinematic", "cinematic look", "movie look", "film look", "like a movie",

@@ -1,6 +1,6 @@
 //! The list itself, and the two actions about the edit as a whole: starting over and checking it.
 //!
-//! Voice-over, Blur background, Freeze and Reverse join this list when the parts they need are in;
+//! Voice-over, Freeze and Reverse join this list when the parts they need are in;
 //! an action is listed only when [`super::run`] can do it.
 
 use anyhow::{Context, Result, bail};
@@ -501,6 +501,73 @@ pub(super) static ACTIONS: &[Action] = &[
             moment("to", "To"),
         ],
         kinds: &[],
+    },
+    Action {
+        id: "blur_background",
+        name: "Blur background",
+        about: "Softens what is behind you",
+        icon: "aperture",
+        group: Group::Picture,
+        words: &[
+            "blur the background",
+            "make the background blurry",
+            "i-blur ang background",
+            "add background blur",
+        ],
+        inputs: &[
+            choice(
+                "strength",
+                "Strength",
+                &[
+                    ("soft", "Soft"),
+                    ("medium", "Medium"),
+                    ("strong", "Strong"),
+                    ("off", "Off"),
+                ],
+                "medium",
+            ),
+            moment("from", "From"),
+            moment("to", "To"),
+        ],
+        kinds: &[
+            TalkingHeadShort,
+            TalkingHeadLong,
+            Podcast,
+            Clips,
+            Documentary,
+            Vlog,
+        ],
+    },
+    Action {
+        id: "remove_background",
+        name: "Remove background",
+        about: "Puts a picture or a color behind you instead",
+        icon: "user-focus",
+        group: Group::Picture,
+        words: &[
+            "remove the background",
+            "remove my background",
+            "tanggalin ang background",
+        ],
+        inputs: &[
+            file(FileKind::Picture, false),
+            Input {
+                id: "color",
+                label: "Color",
+                kind: InputKind::Color { default: None },
+                required: false,
+            },
+            moment("from", "From"),
+            moment("to", "To"),
+        ],
+        kinds: &[
+            TalkingHeadShort,
+            TalkingHeadLong,
+            Podcast,
+            Clips,
+            Documentary,
+            Vlog,
+        ],
     },
     Action {
         id: "cinematic",

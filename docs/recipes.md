@@ -131,11 +131,17 @@ Name a clip by its id from `veecut status --json`, or give `--at SECONDS` for th
 
 The files these make go to `media/` in the project's folder. The project needs them, so keep that folder when you move it.
 
+## Blur or replace the background
+
+`veecut do "blur the background"` softens what is behind you in the whole video. `strength=soft`, `medium`, `strong` or `off` sets how much, `from=0:05 to=0:10` keeps it to a part. `veecut do remove_background file=beach.jpg` puts a picture behind you, and `color=#FFFFFF` a color.
+
+Cuts, speed, crops and mirroring keep working, because nothing is copied to another track. VeeCut says how long it will take before it starts. Another strength afterwards is instant. Clips without a person stay as they are, unless you select one.
+
 ## Cut-out and the mega word
 
 `veecut cutout --at T --dur D --mega WORD` cuts you out of your own camera inside one main-track clip and puts a huge red word behind your head, between the picture and your cut-out. `--world FILE` places a picture behind you; `--outline W` sets the white sticker edge (default 0.006 of the frame height).
 
-The cut-out runs MODNet (Apache-2.0) in Rust with tract. The first cut-out downloads the model once, about 26 MB, to `~/.veecut/models`, and checks it against a pinned SHA-256; masks are cached in the project. Once the model is there, the documentary recipe adds mega words by itself. `veecut doctor` says whether it is downloaded.
+The cut-out runs MODNet (Apache-2.0) in Rust with tract. The first cut-out or blurred background downloads the model once, about 26 MB, to `~/.veecut/models`, and checks it against a pinned SHA-256; masks are cached in the project. Once the model is there, the documentary recipe adds mega words by itself. `veecut doctor` says whether it is downloaded.
 
 ## The sound kit
 

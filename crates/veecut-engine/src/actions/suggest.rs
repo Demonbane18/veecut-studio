@@ -206,6 +206,19 @@ pub fn suggest(scene: &Scene, limit: usize) -> Vec<Suggestion> {
             list.add(66, "punch_ins", "Add punch-ins", "zooms as you talk", &[]);
         }
     }
+    if on_camera
+        && !p.faces.is_empty()
+        && p.canvas.backdrop.is_none()
+        && !p
+            .main()
+            .items
+            .iter()
+            .filter_map(Item::clip)
+            .any(|clip| clip.mask.is_some())
+    {
+        let rank = if short { 50 } else { 30 };
+        list.add(rank, "blur_background", "Blur the background", "", &[]);
+    }
     let spare = picture::unused(p);
     if !spare.is_empty() {
         let spots = picture::moments(p, said.as_ref().filter(|_| talks)).len();

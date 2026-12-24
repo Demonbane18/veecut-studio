@@ -427,10 +427,10 @@ pub fn build_all(project: &Project, transcripts: &[Transcript]) -> Vec<Item> {
     pages
 }
 
-/// Replaces the items on the first captions track with `build`, adding a captions track when
+/// Replaces the items on the first captions track with `build_all`, adding a captions track when
 /// the project has none. Returns the number of pages.
-pub fn apply(project: &mut Project, transcript: &Transcript) -> Result<usize> {
-    let items = build(project, transcript);
+pub fn apply(project: &mut Project, transcripts: &[Transcript]) -> Result<usize> {
+    let items = build_all(project, transcripts);
     let count = items.len();
     let changes = replacement_ops(project, items)?;
     ops::apply_all(project, &changes)?;
@@ -828,7 +828,7 @@ mod tests {
             ("Then", 0.6, 0.9),
             ("go.", 0.9, 1.19),
         ]);
-        apply(&mut p, &tight).unwrap();
+        apply(&mut p, &[tight]).unwrap();
         let mut graphics = crate::graphics::Graphics::new();
         assert!(
             graphics
@@ -909,9 +909,9 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(apply(&mut p, &t).unwrap(), 4);
+        assert_eq!(apply(&mut p, std::slice::from_ref(&t)).unwrap(), 4);
         assert_eq!(
-            apply(&mut p, &t).unwrap(),
+            apply(&mut p, std::slice::from_ref(&t)).unwrap(),
             4,
             "applying again replaces the pages"
         );
@@ -944,7 +944,7 @@ mod tests {
         ]);
         let found = t.find_phrase(&p, "go now").unwrap();
         assert_eq!(found.len(), 3);
-        assert_eq!(apply(&mut p, &t).unwrap(), 4);
+        assert_eq!(apply(&mut p, std::slice::from_ref(&t)).unwrap(), 4);
         let caps = &p.tracks[p.track_of_kind(TrackKind::Captions).unwrap()].items;
         assert_eq!(pages(caps), ["Later.", "Go now.", "Go now.", "Go now."]);
         for (item, hit) in caps[1..].iter().zip(&found) {

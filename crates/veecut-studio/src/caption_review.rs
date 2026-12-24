@@ -374,7 +374,7 @@ mod tests {
                 confidence: None,
             }],
         };
-        captions::apply(&mut project, &t).unwrap();
+        captions::apply(&mut project, std::slice::from_ref(&t)).unwrap();
         let mut doc = Document {
             project,
             path: dir.join(PROJECT_FILE),

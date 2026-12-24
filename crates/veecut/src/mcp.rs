@@ -169,12 +169,12 @@ fn tools() -> &'static [Tool] {
         vec![
             Tool {
                 name: "status",
-                description: "What the current (or named) project holds: kind, length, tracks with item ids, assets, drafts, sections (range tests only), named finals, open notes, base_style and style_parts with source IDs, digests and installation state. Start here.",
+                description: "What the current (or named) project holds: kind, length, tracks with item ids, times, volume and mute, assets, media waiting in inbox/ that no project uses, drafts, sections (range tests only), named finals, open notes, base_style and style_parts with source IDs, digests and installation state. Without a project it lists what waits in inbox/ and how to start. Start here.",
                 schema: input_schema::<ProjectArg>(),
             },
             Tool {
                 name: "edit",
-                description: "Edit recordings with a recipe (talking-head-short, talking-head-long, tutorial, podcast, clips, vlog, explainer, promo, music-video, documentary). Renders to outbox/ unless no_render=true. Use a returned project_slugs entry as project for later calls. Without files it edits the newest video in inbox/. Explainer accepts audio or video narration, ordered B-roll, optional music and motion hold/push/glide (omit for recipe defaults). Documentary edits take B-roll files and find=true to search free, licence-tracked footage. Takes minutes for long recordings.",
+                description: "Edit recordings with a recipe (talking-head-short, talking-head-long, tutorial, podcast, clips, vlog, explainer, promo, music-video, documentary). Without kind it chooses from the files and says why. files can be a folder; music, narration, pictures and text in it get their part. What is missing is named at once, before any work. Renders to outbox/ unless no_render=true. Use a returned project_slugs entry as project for later calls. Without files it edits the newest video in inbox/. Explainer accepts audio or video narration, ordered B-roll, optional music and motion hold/push/glide (omit for recipe defaults). Documentary edits take B-roll files and find=true to search free, licence-tracked footage. Takes minutes for long recordings.",
                 schema: input_schema::<EditArgs>(),
             },
             Tool {
@@ -594,6 +594,13 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
         }),
         "copy_project" => project_call(ws, args, Ctx::copy),
         "edit" => project_call(ws, args, |ctx, mut args: EditArgs| {
+            for file in &args.files {
+                let path = ctx.input_or_folder(file)?;
+                // A folder can hold texts, and text outside the workspace is not for agents.
+                if veecut_engine::media::kind_by_name(&path).is_none() {
+                    ctx.workspace_path(&path)?;
+                }
+            }
             let copy = args
                 .copy
                 .as_deref()

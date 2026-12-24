@@ -188,7 +188,10 @@ fn main() -> ExitCode {
         Command::Generate(args) => {
             generate_cmd::run(args, ws, cli.project.as_deref(), &mut progress)
         }
-        Command::Qa { file, words: false } => qa(&file),
+        Command::Qa { file, words: false } => qa(&file).map(|mut out| {
+            out.text += "\nThe words are not checked. Add --words for that.";
+            out
+        }),
         Command::Qa { file, words: true } => open_project().and_then(|c| {
             let project = ProjectArg {
                 project: cli.project.clone(),

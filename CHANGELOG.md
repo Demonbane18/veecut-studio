@@ -14,6 +14,13 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - A clip that loses its first part in a cut keeps its id.
 - Captions get the size you ask for. A long word makes only its own page smaller, not every page, and VeeCut says how many pages are.
 - Titles, hooks, lower thirds and small pictures without a place of their own stay off the speaker's face. When one you placed covers it, `veecut ops` says so and gives the change that moves it off.
+- `veecut edit` without `--kind` looks at the files, chooses the kind of video and says why. A screen recording becomes a tutorial in its own shape, not a cropped short.
+- `veecut edit` takes a folder, and several recordings go into one edit. Before, it used the first and said nothing about the rest.
+- An edit that misses something says so before it starts, all at once, with a command that works.
+- `veecut status` shows the id, time, volume and mute of each item, and the files in `inbox/` that no edit uses yet. In a new workspace it says how to start.
+- `veecut style set` refuses a setting or value that does not exist and names the ones that do. Before, a misspelled setting was accepted and did nothing.
+- `veecut fonts` leaves out the fonts the system hides and names each font once.
+- `veecut qa` says when it did not check the words.
 - Searching for spoken words finds the nearest ones when nobody says exactly that, such as "we've" for "we have" or "railcars" for "rail cars".
 - `veecut ops` no longer lists caption boxes after changes that have nothing to do with captions.
 - Music never makes the video longer. `veecut add` and the MCP tool `add` put it under the whole edit the way Studio does: faded, repeated to the end and lower while someone speaks.

@@ -26,7 +26,7 @@ use veecut_engine::project::{
 use veecut_engine::recipes::{self, EditRequest, ExplainerMotion};
 use veecut_engine::render::{self, Quality, RenderOptions};
 use veecut_engine::skills;
-use veecut_engine::style::{self, Format, Style};
+use veecut_engine::style::{self, Style};
 use veecut_engine::transcript::Transcript;
 use veecut_engine::workspace::{Conflict, ExportName, ReadOnly, Workspace};
 use veecut_engine::{captions, fsutil, generate, handoff, look, media, qa, transcribe};
@@ -87,10 +87,11 @@ pub struct ProjectArg {
 #[derive(Args, Deserialize, JsonSchema, Default)]
 #[serde(default)]
 pub struct EditArgs {
-    /// Recordings to edit (paths, or names of files in inbox/). Default: the newest video in inbox/.
+    /// Recordings, pictures, music, a narration or lines of text, or a folder with them (paths,
+    /// or names in inbox/). Each gets its part in the edit. Default: the newest video in inbox/.
     pub files: Vec<PathBuf>,
     /// talking-head-short, talking-head-long, tutorial, podcast, clips, vlog, explainer, promo,
-    /// music-video or documentary.
+    /// music-video or documentary. Default: what suits the files, and VeeCut says why.
     #[arg(long, short)]
     pub kind: Option<String>,
     /// 9:16, 16:9, 4:5 or 1:1.
@@ -568,6 +569,50 @@ fn kind_of(s: &str) -> Result<VideoKind> {
     })
 }
 
+/// The command an edit was asked for with, and what it still needs.
+fn complete_command(args: &EditArgs, missing: &recipes::Missing) -> String {
+    let (flags, files): (Vec<_>, Vec<_>) =
+        (missing.needs.iter()).partition(|need| need.give[0].starts_with("--"));
+    let mut words: Vec<String> = vec!["veecut".into(), "edit".into()];
+    let path = |path: &PathBuf| path.to_string_lossy().into_owned();
+    words.extend(args.files.iter().map(path));
+    words.extend(files.iter().flat_map(|need| need.give.clone()));
+    let mut flag = |name: &str, value: Option<String>| {
+        words.extend(value.into_iter().flat_map(|value| [name.to_owned(), value]));
+    };
+    flag("--kind", Some(missing.kind.slug().into()));
+    flag("--aspect", args.aspect.clone());
+    flag("--music", args.music.as_ref().map(path));
+    flag("--voice", args.voice.as_ref().map(path));
+    flag("--motion", args.motion.map(|motion| motion.slug().into()));
+    flag("--copy", args.copy.clone());
+    flag("--name", args.name.clone());
+    flag("--hook", args.hook.clone());
+    flag("--language", args.language.clone());
+    flag("--clips", args.clips.map(|clips| clips.to_string()));
+    flag("--picture-style", args.picture_style.clone());
+    flag("--skill", args.skill.clone());
+    for (name, on) in [
+        ("--no-render", args.no_render),
+        ("--find", args.find),
+        ("--generate-pictures", args.generate_pictures),
+    ] {
+        words.extend(on.then(|| name.to_owned()));
+    }
+    if !args.broll.is_empty() {
+        words.push("--broll".into());
+        words.extend(args.broll.iter().map(path));
+    }
+    words.extend(flags.iter().flat_map(|need| need.give.clone()));
+    let line: Vec<String> = words.iter().map(|word| recipes::quoted(word)).collect();
+    let works = if missing.needs.iter().all(|need| need.found) {
+        "This works"
+    } else {
+        "For example"
+    };
+    format!("{works}: {}", line.join(" "))
+}
+
 fn aspect_of(s: &str) -> Result<Canvas> {
     Canvas::from_aspect(s)
         .ok_or_else(|| anyhow!("unknown aspect {s:?}; use 9:16, 16:9, 4:5 or 1:1"))
@@ -949,12 +994,26 @@ impl Ctx {
 
     /// An input file: a path as given, or a name inside inbox/ or the workspace.
     pub(crate) fn input(&self, path: &Path) -> Result<PathBuf> {
+        self.find_input(path, Path::is_file)
+    }
+
+    /// An input file or a folder of them, by the same names.
+    pub(crate) fn input_or_folder(&self, path: &Path) -> Result<PathBuf> {
+        let found = self.find_input(path, Path::exists)?;
+        // A folder can hold texts, which a person may read from anywhere and an agent may not.
+        if found.is_dir() || media::kind_by_name(&found).is_none() {
+            self.check_named(&found)?;
+        }
+        Ok(found)
+    }
+
+    fn find_input(&self, path: &Path, fits: fn(&Path) -> bool) -> Result<PathBuf> {
         for candidate in [
             path.to_path_buf(),
             self.ws.inbox().join(path),
             self.ws.root.join(path),
         ] {
-            if candidate.is_file() {
+            if fits(&candidate) {
                 return Ok(std::path::absolute(candidate)?);
             }
         }
@@ -965,52 +1024,47 @@ impl Ctx {
         if args.generate_pictures && in_agent_run() {
             crate::generate_cmd::check_agent_may_spend(&Config::load()?)?;
         }
-        let style = Style::load(&self.ws.style_path())?;
-        let kind = match &args.kind {
-            Some(k) => kind_of(k)?,
-            None if style.format == Format::Horizontal => VideoKind::TalkingHeadLong,
-            None => VideoKind::TalkingHeadShort,
-        };
-        let mut req = EditRequest::new(kind);
-        req.sources = args
-            .files
-            .iter()
-            .map(|f| self.input(f))
+        let kind = args.kind.as_deref().map(kind_of).transpose()?;
+        let mut req = EditRequest::new(kind.unwrap_or_default());
+        let files: Vec<PathBuf> = (args.files.iter())
+            .map(|file| self.input_or_folder(file))
             .collect::<Result<_>>()?;
-        req.broll = args
-            .broll
-            .iter()
-            .map(|f| self.input(f))
+        req.broll = (args.broll.iter())
+            .map(|file| self.input(file))
             .collect::<Result<_>>()?;
         req.music = args.music.as_deref().map(|f| self.input(f)).transpose()?;
         req.voice = args.voice.as_deref().map(|f| self.input(f)).transpose()?;
         req.motion = args.motion;
-        req.copy = match args.copy {
-            Some(c) if Path::new(&c).is_file() => {
-                self.check_named(Path::new(&c))?;
-                Some(std::fs::read_to_string(&c).with_context(|| {
+        req.copy = match &args.copy {
+            Some(c) if Path::new(c).is_file() => {
+                self.check_named(Path::new(c))?;
+                Some(std::fs::read_to_string(c).with_context(|| {
                     format!("reading copy text {c}; it must be a UTF-8 text file")
                 })?)
             }
             // A shell passes "Line one\nLine two" with a literal backslash-n.
             Some(c) if !c.contains('\n') => Some(c.replace("\\n", "\n")),
-            other => other,
+            other => other.clone(),
         };
         req.canvas = args.aspect.as_deref().map(aspect_of).transpose()?;
-        req.name = args.name;
-        req.hook = args.hook;
-        req.language = args.language;
+        req.name = args.name.clone();
+        req.hook = args.hook.clone();
+        req.language = args.language.clone();
         if let Some(n) = args.clips {
             req.clips = n;
         }
         req.render = !args.no_render;
         req.find = args.find;
-        req.skill = args.skill;
+        req.skill = args.skill.clone();
         req.picture_style = args.generate_pictures.then(|| {
-            args.picture_style
-                .unwrap_or_else(|| generate::DEFAULT_PICTURE_STYLE.into())
+            let style = args.picture_style.clone();
+            style.unwrap_or_else(|| generate::DEFAULT_PICTURE_STYLE.into())
         });
-        let report = recipes::edit(&self.ws, &req, progress, &mut |quote| {
+        let chosen = recipes::choose(&self.ws, &files, kind, &mut req, progress)?;
+        for line in &chosen {
+            progress(line);
+        }
+        let made = recipes::edit(&self.ws, &req, progress, &mut |quote| {
             let mut output = std::io::stderr().lock();
             writeln!(
                 output,
@@ -1027,7 +1081,12 @@ impl Ctx {
                 bail!("Picture generation cancelled; no jobs were created");
             }
             Ok(quote.credits)
+        });
+        let mut report = made.map_err(|error| match error.downcast_ref() {
+            Some(missing) => anyhow!("{error}\n{}", complete_command(&args, missing)),
+            None => error,
         })?;
+        report.summary.splice(0..0, chosen);
         self.edit_result(&report)
     }
 
@@ -1248,6 +1307,9 @@ impl Ctx {
     }
 
     pub fn status(&self, args: ProjectArg) -> Result<Out> {
+        if args.project.is_none() && self.ws.list_projects()?.is_empty() {
+            return self.first_steps();
+        }
         let (dir, p) = self.project(&args)?;
         let slug = dir
             .file_name()
@@ -1265,27 +1327,39 @@ impl Ctx {
         );
         let mut tracks = Vec::new();
         for t in &p.tracks {
+            let state = match (t.hidden, t.muted) {
+                (true, true) => " (hidden, muted)",
+                (true, false) => " (hidden)",
+                (false, true) => " (muted)",
+                (false, false) => "",
+            };
             let _ = writeln!(
                 text,
-                "  {} [{}] {:?}: {} items{}",
+                "  {} [{}] {:?}: {} items{state}",
                 t.name,
                 t.id,
                 t.kind,
-                t.items.len(),
-                if t.hidden {
-                    " (hidden)"
-                } else if t.muted {
-                    " (muted)"
-                } else {
-                    ""
-                }
+                t.items.len()
             );
+            if let (TrackKind::Captions, [first, .., last]) = (t.kind, t.items.as_slice()) {
+                let _ = writeln!(text, "    {} to {}", first.id, last.id);
+            } else {
+                for item in t.items.iter().take(STATUS_ITEMS) {
+                    let _ = writeln!(text, "    {}", item_line(&p, item));
+                }
+                if let more @ 1.. = t.items.len().saturating_sub(STATUS_ITEMS) {
+                    let _ = writeln!(text, "    {more} more in `veecut status --json`");
+                }
+            }
             let items: Vec<Value> = t
                 .items
                 .iter()
                 .map(|i| {
                     let what = match &i.body {
-                        ItemBody::Clip(c) => json!({ "type": "clip", "asset": c.asset, "src_in": c.src_in, "speed": c.speed, "zooms": c.zooms.len() }),
+                        ItemBody::Clip(c) => json!({
+                            "type": "clip", "asset": c.asset, "src_in": c.src_in, "speed": c.speed, "volume": c.volume,
+                            "muted": c.muted, "duck": c.duck, "frame": c.frame, "zooms": c.zooms.len(),
+                        }),
                         ItemBody::Text(x) => json!({ "type": "text", "text": x.text, "preset": x.preset }),
                         ItemBody::Caption(c) => json!({ "type": "caption", "words": c.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ") }),
                         ItemBody::Shape(shape) => json!({ "type": "shape", "kind": shape.kind }),
@@ -1359,8 +1433,13 @@ impl Ctx {
         for m in p.markers.iter().filter(|m| !m.done) {
             let _ = writeln!(text, "  note at {}: {}", time(m.at), m.note);
         }
+        let (line, waiting) = self.waiting()?;
+        if let Some(line) = line {
+            let _ = writeln!(text, "  {line}");
+        }
         let _ = write!(text, "  folder {}", rel(&self.ws, &dir));
         let json = json!({
+            "waiting": waiting,
             "project": rel(&self.ws, &dir), "name": p.name, "kind": p.kind, "canvas": p.canvas, "duration": p.duration(),
             "look": p.look, "captions": p.captions, "audio": p.audio, "assets": p.assets, "tracks": tracks,
             "markers": p.markers, "drafts": drafts, "sections": sections, "finals": finals,
@@ -2229,26 +2308,7 @@ impl Ctx {
     pub fn style(&self, command: Option<StyleCommand>) -> Result<Out> {
         let path = self.ws.style_path();
         if let Some(StyleCommand::Set { key, value }) = command {
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
-            let mut table: toml::Table = toml::from_str(&text)
-                .with_context(|| format!("{} is not valid TOML", path.display()))?;
-            let parsed: toml::Value = toml::from_str::<toml::Table>(&format!("v = {value}"))
-                .ok()
-                .and_then(|mut t| t.remove("v"))
-                .unwrap_or_else(|| toml::Value::String(value.clone()));
-            let mut node = &mut table;
-            let parts: Vec<&str> = key.split('.').collect();
-            for part in &parts[..parts.len() - 1] {
-                node = node
-                    .entry(part.to_string())
-                    .or_insert_with(|| toml::Value::Table(Default::default()))
-                    .as_table_mut()
-                    .with_context(|| format!("{part} is not a section"))?;
-            }
-            node.insert(parts[parts.len() - 1].to_string(), parsed);
-            let style: Style = toml::from_str(&toml::to_string(&table)?)
-                .with_context(|| format!("{key} cannot be {value}"))?;
-            style.save(&path)?;
+            Style::set(&path, &key, &value)?;
             return Ok(Out::new(
                 format!("{key} = {value}"),
                 json!({ "key": key, "value": value }),
@@ -2607,7 +2667,7 @@ pub fn qa(file: &Path) -> Result<Out> {
         let _ = write!(text, ", {l:.1} LUFS, true peak {tp:.1} dBTP");
     }
     if r.problems.is_empty() {
-        let _ = write!(text, "\nNo problems found.");
+        let _ = write!(text, "\nNo problems in picture and sound.");
     }
     for p in &r.problems {
         let _ = write!(text, "\nProblem: {p}");

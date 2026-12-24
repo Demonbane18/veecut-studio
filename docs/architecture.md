@@ -2218,10 +2218,14 @@ veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE...] 
             [--clips N] [--no-render] [--find] [--motion hold|push|glide]
             [--generate-pictures [--picture-style TEXT] [--yes]]
                                       run the recipe for kind K on the files, or the newest inbox video;
-                                      defaults to talking-head-short (talking-head-long for horizontal style);
+                                      without K, recipes::choose looks at the files and says what it chose; a
+                                      folder stands for the media and text in it; what is missing is named
+                                      before any work, with a command that works;
                                       reports projects, matching project_slugs, drafts, summary and review;
                                       --no-render gives a preview command per timeline instead of a video
-veecut status                         kind, length, tracks, items, style sources, drafts, sections, finals, open notes, missing media
+veecut status                         kind, length, tracks, items with id, time, volume and mute, style sources, drafts,
+                                      sections, finals, open notes, missing media, and what waits in inbox/ unused;
+                                      without a project: what waits there and the command to start with
                                       are marked MISSING (`missing` ids in --json)
 veecut add FILE... [--role source|broll|music|sfx|voice|image|logo]
                                       bring files into the project as assets; prints ids for add_clip.

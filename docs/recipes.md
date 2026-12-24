@@ -33,7 +33,9 @@ veecut edit                 # edits the newest video in inbox/ and renders outbo
 veecut studio               # opens the desktop editor on the same projects
 ```
 
-`veecut edit --kind tutorial` (or any kind above) picks another recipe. Without `--kind` it is `talking-head-short`, or `talking-head-long` when your style is horizontal.
+Without `--kind`, VeeCut looks at the files and says in one line what it chose and why: a screen recording becomes a tutorial, a tall talk a short, a talk over three minutes a long video, two cameras of the same talk a podcast, pictures with a narration an explainer, and clips with a song a vlog. `veecut edit --kind tutorial` (or any kind above) decides it yourself.
+
+Name several files or a folder and each gets its part: `veecut edit inbox/trip --kind vlog` takes the clips, the song and the text in it. Several recordings follow each other in one edit. When something is missing, `veecut edit` lists all of it before it starts, with a command that works.
 
 To review before exporting, use `veecut edit --no-render`. It saves the timeline and prints a preview command for each project. For a numbered draft, run `veecut render -p SLUG`. All shapes and section tests share one version sequence. `veecut status -p SLUG` lists drafts, sections and named finals separately.
 

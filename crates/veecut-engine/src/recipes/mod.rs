@@ -5,11 +5,13 @@
 //! MIT); see CREDITS.md.
 
 mod beat;
+mod choose;
 mod documentary;
 mod listen;
 mod receipt;
 pub mod sample;
 mod speech;
+pub use choose::{Missing, Need, choose, quoted};
 pub use listen::{heard, listen};
 pub use receipt::save_edit_receipt;
 
@@ -201,6 +203,7 @@ pub fn edit_until(
             "generated pictures are supported for explainer, promo, music-video and documentary edits"
         );
     }
+    choose::check(ws, req)?;
     let style = Style::load(&ws.style_path())?;
     let mut job = Job {
         ws,
@@ -1255,10 +1258,13 @@ pub(crate) fn track_face(
             value: serde_json::json!(faces),
         },
     ) {
-        Ok(_) => job
-            .report
-            .summary
-            .push("Found your face, to keep captions off it".into()),
+        Ok(_) => {
+            // Once, also with several cameras or recordings.
+            let found = "Found your face, to keep captions off it";
+            if !job.report.summary.iter().any(|line| line == found) {
+                job.report.summary.push(found.into());
+            }
+        }
         Err(e) => job.report.review.push(format!(
             "Could not keep the face boxes ({e:#}), so captions were not checked against the face."
         )),
@@ -1334,16 +1340,16 @@ fn finalize_caption_placement(job: &mut Job, dir: &Path, project: &mut Project) 
     Ok(())
 }
 
-/// Captions from a transcript, unless the style turns them off.
+/// Captions from the transcripts, unless the style turns them off.
 pub(crate) fn add_captions(
     job: &mut Job,
     project: &mut Project,
-    transcript: &Transcript,
+    transcripts: &[Transcript],
 ) -> Result<()> {
     if project.captions.mode == CaptionMode::Off {
         return Ok(());
     }
-    let pages = captions::apply(project, transcript)?;
+    let pages = captions::apply(project, transcripts)?;
     job.report
         .summary
         .push(format!("Added {}", count(pages, "caption")));
@@ -1357,7 +1363,7 @@ pub(crate) fn place_broll(
     job: &mut Job,
     dir: &Path,
     project: &mut Project,
-    transcript: &Transcript,
+    transcripts: &[Transcript],
 ) -> Result<()> {
     if job.req.broll.is_empty() {
         return Ok(());
@@ -1367,13 +1373,15 @@ pub(crate) fn place_broll(
         ids.push(job.ws.add_asset(project, dir, file, AssetRole::Broll)?);
     }
     let total = project.duration();
-    let moments: Vec<(f64, f64)> = transcript
-        .sentences()
-        .iter()
-        .filter_map(|s| {
-            let a = project.source_to_timeline(&transcript.asset, s.start)?;
+    let sentences = transcripts.iter().flat_map(|transcript| {
+        let sentences = transcript.sentences().into_iter();
+        sentences.map(move |sentence| (&transcript.asset, sentence))
+    });
+    let moments: Vec<(f64, f64)> = sentences
+        .filter_map(|(asset, s)| {
+            let a = project.source_to_timeline(asset, s.start)?;
             let b = project
-                .source_to_timeline(&transcript.asset, (s.end - 0.05).max(s.start))
+                .source_to_timeline(asset, (s.end - 0.05).max(s.start))
                 .unwrap_or(a + 3.0);
             (a >= 3.0 && a < total - 2.0).then_some((a, b.max(a + 1.5)))
         })
@@ -1430,16 +1438,11 @@ pub(crate) fn place_broll(
 }
 
 pub(crate) fn audio_files(dir: &Path) -> Vec<PathBuf> {
-    const EXT: [&str; 7] = ["mp3", "wav", "m4a", "aac", "flac", "ogg", "aiff"];
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()
                 .map(|e| e.path())
-                .filter(|p| {
-                    p.extension()
-                        .and_then(|e| e.to_str())
-                        .is_some_and(|e| EXT.contains(&e.to_ascii_lowercase().as_str()))
-                })
+                .filter(|p| media::kind_by_name(p) == Some(AssetKind::Audio))
                 .collect()
         })
         .unwrap_or_default();
@@ -1594,6 +1597,7 @@ mod tests {
         assert!(done.exists());
     }
 
+    /// Two takes with sound and words that are known already, so no speech model runs.
     #[test]
     fn a_recipe_that_cuts_speech_never_ends_without_a_word_check() {
         if crate::media::ffprobe().is_err() {

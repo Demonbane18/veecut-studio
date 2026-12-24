@@ -22,7 +22,7 @@ veecut edit inbox/take.mp4 --kind documentary --broll inbox/office.mp4 inbox/cha
 veecut edit inbox/take.mp4 --kind documentary --broll inbox/office.mp4 --find --hook "The year *everything* broke" --json
 ```
 
-Without `--broll` or `--find` there are no pictures, so the speaker stays on screen and review says so.
+It needs pictures: `--broll`, `--find` or both. Without them the edit does not start and names a command that works.
 
 ## What the recipe does
 

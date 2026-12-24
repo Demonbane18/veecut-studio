@@ -57,7 +57,7 @@ const THINGS: &[(Topic, &[Thing])] = &[
     (Topic::Money, &[
         ("money cash pera salapi bayad gastos kita sweldo sahod", "cash money", "Cash"),
         ("peso pesos piso ₱", "philippine peso banknote", ""),
-        ("dollar dollars $", "dollar bills", "United States one-hundred-dollar bill"),
+        ("dollar dollars $", "dollar bills", ""),
         ("coin coins barya sukli", "coins", "Coin"),
         ("savings piggy alkansya ipon mag-ipon nag-iipon makaipon makapag-ipon pag-iipon", "piggy bank", "Piggy bank"),
         ("bank banks bangko", "bank building", "Bank"),

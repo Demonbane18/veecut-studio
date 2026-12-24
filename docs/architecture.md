@@ -1677,7 +1677,10 @@ Three flat shapes cost far less time and room than a light effect: 22 s in 1080x
 letters, and other words that stand where a noun stands and are no verb, time, amount or idea. In
 Taglish an unlisted word counts only when it is spelled as Tagalog never is. A name or a thing of the sky
 that comes back anchors plain nouns ("moon craters"); a short script without one has no anchor. Each
-subject has one or two searches, best first.
+subject has one or two searches, best first, and an everyday thing or a name of several words also
+the article of the English Wikipedia about it: `footage::of_articles` gets the first picture of all of them in
+two calls, which is quicker than searches and shows the thing itself. Whoever adds a row to `THINGS` looks at
+that picture first, and leaves the article out where it is a drawing, a painting or a collage.
 
 `finding::places` gives each its stretch: the first of a sentence from the sentence's start, the next
 from its own word, at least 0.5 s and at most 4.5 s. `Finder` asks nothing twice, 24 searches at most per

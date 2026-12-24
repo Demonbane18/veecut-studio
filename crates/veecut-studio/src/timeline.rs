@@ -1147,7 +1147,12 @@ pub(crate) fn item_label(item: &Item, project: &Project, kind: TrackKind) -> Str
             }
         }
         ItemBody::Shape(_) => "Shape".into(),
-        ItemBody::Adjust(_) => "Adjustment".into(),
+        ItemBody::Adjust(_) => {
+            let first = item.effects.first();
+            first
+                .map_or("Adjustment", |effect| effect.fx.label())
+                .into()
+        }
         ItemBody::Clip(clip) => {
             if kind == TrackKind::Main
                 && let Some(words) = caption_words_under(project, item.start, item.end())

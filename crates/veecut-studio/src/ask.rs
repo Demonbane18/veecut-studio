@@ -35,8 +35,6 @@ pub(super) use row::{Change, Says};
 const REST: f32 = 48.0;
 const GAP: f32 = 6.0;
 const WIDTH: f32 = 630.0;
-/// The room the words keep beside suggestions at rest.
-const WORDS: f32 = 150.0;
 
 #[derive(Default)]
 pub(super) struct Ask {
@@ -403,15 +401,16 @@ impl Studio {
     /// As many of the best next steps as fit whole beside the hint, the best one at the left.
     fn rest_chips(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let font = egui::TextStyle::Button.resolve(ui.style());
-        let mut room = ui.available_width() - WORDS;
+        let long = |words: String, style: egui::TextStyle| {
+            let font = style.resolve(ui.style());
+            let words = ui.painter().layout_no_wrap(words, font, theme::TEXT);
+            words.size().x
+        };
+        let hint = long(self.hint(), egui::TextStyle::Body);
+        let mut room = ui.available_width() - hint - 20.0;
         let mut fits = Vec::new();
         for suggestion in self.ask.mind.suggestions(self.ask.last) {
-            let words = suggestion.text.clone();
-            let galley = ui
-                .painter()
-                .layout_no_wrap(words, font.clone(), theme::TEXT);
-            room -= galley.size().x + 48.0;
+            room -= long(suggestion.text.clone(), egui::TextStyle::Button) + 48.0;
             if room < 0.0 || fits.len() == 3 {
                 break;
             }

@@ -126,10 +126,10 @@ pub(super) fn examples(kind: VideoKind) -> [&'static str; 3] {
         VideoKind::Clips => [
             "Find an even stronger moment",
             "Write a stronger first line",
-            "Keep my face in the middle",
+            "Say in a title why it matters",
         ],
         VideoKind::Vlog => [
-            "Change shots on the beat",
+            "Leave out the boring shots",
             "Add the name of each place",
             "Put the best shot first",
         ],
@@ -141,10 +141,10 @@ pub(super) fn examples(kind: VideoKind) -> [&'static str; 3] {
         VideoKind::Promo => [
             "Write a stronger last line",
             "Put the best shot first",
-            "Change shots on the beat",
+            "Show what it does in the first second",
         ],
         VideoKind::MusicVideo => [
-            "Change shots on the beat",
+            "Match the shots to the words",
             "Show the lyrics",
             "Flash when the drop hits",
         ],
@@ -308,9 +308,12 @@ impl Studio {
                 suggested: Some(suggestion.action),
             });
         }
-        // One row that only repeats the words is no help.
-        choices.add("Free, on this computer", here);
-        let Some(kind) = self.services.agent else {
+        // One row that only repeats the words is no help. Without an agent there is one group, and
+        // the line below the box says that it is free.
+        let agent = self.services.agent;
+        let heading = agent.map_or("", |_| "Free, on this computer");
+        choices.add(heading, here);
+        let Some(kind) = agent else {
             let lost = words.split_whitespace().count() > 1 && mind.settled();
             if lost && self.here().is_none() && choices.is_empty() {
                 let near = mind
@@ -596,11 +599,13 @@ impl Studio {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     let mut index = 0;
                     for (heading, rows) in &choices.groups {
-                        let size = egui::vec2(ui.available_width(), 24.0);
-                        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                        let words = egui::RichText::new(heading).small();
-                        let rect = rect.shrink2(egui::vec2(10.0, 0.0));
-                        kit::line(ui, rect, words, theme::TEXT_MUTED, egui::Align::Min);
+                        if !heading.is_empty() {
+                            let size = egui::vec2(ui.available_width(), 24.0);
+                            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                            let words = egui::RichText::new(heading).small();
+                            let rect = rect.shrink2(egui::vec2(10.0, 0.0));
+                            kit::line(ui, rect, words, theme::TEXT_MUTED, egui::Align::Min);
+                        }
                         for row in rows {
                             let on = picked == Some(index);
                             let icon = row.icon.tint(theme::ACCENT);

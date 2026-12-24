@@ -115,6 +115,7 @@ pub const CAPS: &[&str] = &[
     "shape.triangle",
     "shape.heart",
     "shape.bubble",
+    "shape.tick",
     "anim.zoom_in",
     "anim.zoom_out",
     "anim.spin",

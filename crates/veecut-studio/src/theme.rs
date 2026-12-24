@@ -121,10 +121,11 @@ pub fn gradient(
     let texture = ctx.data(|data| data.get_temp::<TextureHandle>(id));
     let texture = texture.unwrap_or_else(|| {
         const WIDTH: usize = 64;
+        // The colours of the mark, deep enough for white words: 4.5:1 or more everywhere.
         let stops = [
-            (0.0, FILL),
-            (0.6, Color32::from_rgb(0xB8, 0x56, 0x9F)),
-            (1.0, Color32::from_rgb(0xF0, 0x68, 0x7F)),
+            (0.0, Color32::from_rgb(0x6B, 0x4D, 0xF2)),
+            (0.55, Color32::from_rgb(0xA8, 0x3B, 0xDB)),
+            (1.0, Color32::from_rgb(0xDB, 0x2B, 0x7C)),
         ];
         let pixels = (0..WIDTH).map(|x| {
             let at = x as f32 / (WIDTH - 1) as f32;

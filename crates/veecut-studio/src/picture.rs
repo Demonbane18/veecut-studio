@@ -25,6 +25,8 @@ const KNOB: f32 = 5.0;
 const REACH: f32 = 13.0;
 /// How far below the box the handle that turns it hangs.
 const TURN: f32 = 24.0;
+/// How far from the words of a title the field stands that they are typed in.
+const BESIDE: f32 = 10.0;
 /// How far the `VEECUT_STUDIO_PICTURE=drag` capture drags: off the centre line, but still held.
 const DEMO: Vec2 = egui::vec2(5.0, -90.0);
 
@@ -444,12 +446,7 @@ impl Picture {
         }
 
         let painter = ui.painter().with_clip_rect(area);
-        let outline = |place: &Place, width: f32| {
-            for stroke in readable(width) {
-                let corners = place.corners(picture).to_vec();
-                painter.add(egui::Shape::closed_line(corners, stroke));
-            }
-        };
+        let outline = |place: &Place, width: f32| outline(&painter, place, picture, width);
         if let Some(press) = &self.press
             && let Some(held) = &press.held
         {
@@ -697,30 +694,42 @@ impl Picture {
             self.typing = None;
             return;
         }
-        // Where the words are, as wide as they are, but always with room to type.
+        // The words stay on the picture in their own look and follow the keys. The field is a
+        // small one beside them, on the side away from the middle, where faces are.
         let room = ui.clip_rect().shrink(8.0);
-        let (center, half) =
-            place.map_or((picture.center(), Vec2::ZERO), |place| place.on(picture));
-        let width = (half.x * 2.0 + 28.0).clamp(180.0, room.width().max(180.0));
-        let lines = typing.words.lines().count().max(1) as f32;
-        let height = (half.y * 2.0).max(lines * 22.0 + 14.0);
-        let mut field = egui::Rect::from_center_size(center, vec2(width, height));
-        let inside = |at: f32, long: f32, from: f32, to: f32| {
-            at.clamp(from + long / 2.0, (to - long / 2.0).max(from + long / 2.0))
-        };
-        field.set_center(egui::pos2(
-            inside(center.x, width, room.left(), room.right()),
-            inside(center.y, height, room.top(), room.bottom()),
-        ));
+        let mut words = egui::Rect::from_center_size(picture.center(), Vec2::ZERO);
+        if let Some(place) = &place {
+            outline(ui.painter(), place, picture, 1.5);
+            words = egui::Rect::from_points(&place.corners(picture));
+        }
+        let mut size = vec2(200.0, 16.0);
+        for line in typing.words.split('\n') {
+            let long = line.chars().count() as f32 * 8.0;
+            size.x = (long + 44.0).clamp(size.x, 340.0);
+            size.y += (long / 300.0).ceil().max(1.0) * 20.0;
+        }
+        size = size.min(room.size());
+        let mut tops = [words.bottom() + BESIDE, words.top() - BESIDE - size.y];
+        if words.center().y < picture.center().y {
+            tops.reverse();
+        }
+        let fits = |top: &f32| *top >= room.top() && *top + size.y <= room.bottom();
+        let top = tops.into_iter().find(fits).unwrap_or(tops[0]);
+        let last = (room.max - size).max(room.min);
+        let corner = egui::pos2(words.center().x - size.x / 2.0, top).clamp(room.min, last);
+        let field = egui::Rect::from_min_size(corner, size);
         let before = typing.words.clone();
         let edit = egui::TextEdit::multiline(&mut typing.words)
             .id(egui::Id::unique("words on the picture"))
-            .font(theme::semibold(15.0))
             .align(egui::Align2::CENTER_CENTER)
             .margin(egui::Margin::symmetric(10, 6))
             .desired_rows(1);
-        ui.painter().rect_filled(field, 7, theme::BG_FLOAT);
+        let back = ui.painter().add(egui::Shape::Noop);
         let shown = ui.place(field, edit).accessible_name("Words");
+        let shadow = ui.visuals().popup_shadow.as_shape(shown.rect, 7);
+        let fill = egui::Shape::rect_filled(shown.rect, 7, theme::BG_FLOAT);
+        ui.painter()
+            .set(back, egui::Shape::Vec(vec![shadow.into(), fill]));
         if std::mem::take(&mut typing.fresh) {
             shown.request_focus();
             let end = egui::text::CCursor::new(typing.words.chars().count());
@@ -766,6 +775,14 @@ fn flat(area: Rect) -> Place {
         width: area.w,
         height: area.h,
         rotate: 0.0,
+    }
+}
+
+/// The edge of what is chosen, on any footage.
+fn outline(painter: &egui::Painter, place: &Place, picture: egui::Rect, width: f32) {
+    for stroke in readable(width) {
+        let corners = place.corners(picture).to_vec();
+        painter.add(egui::Shape::closed_line(corners, stroke));
     }
 }
 

@@ -195,8 +195,11 @@ pub(super) fn slider<T: Numeric + Send + Sync>(
     unit: Unit,
     reset: T,
 ) -> bool {
-    draft_widget(ui, value, |ui, value| {
-        kit::slider_row(ui, label, value, range, unit, reset)
+    draft_control(ui, value, |ui, value| {
+        let response = kit::slider_row(ui, label, value, range, unit, reset);
+        // A click on the rail keeps the keyboard there, and is done all the same.
+        let done = response.drag_stopped() || response.clicked();
+        response.is_pointer_button_down_on() || (response.has_focus() && !done)
     })
 }
 

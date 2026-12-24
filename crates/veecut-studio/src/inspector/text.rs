@@ -418,7 +418,7 @@ pub(super) fn font_menu(
     let button = egui::Button::new((font.as_str(), Icon::CARET_DOWN.size(12.0))).truncate();
     let width = ui.available_width();
     let button = ui.add_sized(egui::vec2(width, 28.0), button);
-    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Font"));
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Choose font"));
     let mut open = state.fonts_open == Some(button.id);
     if button.clicked() {
         open = !open;

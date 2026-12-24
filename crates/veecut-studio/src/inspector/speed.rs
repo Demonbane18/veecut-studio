@@ -27,8 +27,14 @@ pub(super) fn form(
     let was = clip.speed;
     let mut speed = was;
     let length = clip.src_len(duration);
-    ui.horizontal(|ui| {
-        kit::segments(ui, &mut speed, &SPEEDS);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::splat(4.0);
+        ui.spacing_mut().button_padding.x = 8.0;
+        for (value, word) in SPEEDS {
+            if ui.add(kit::chip(word).selected(value == speed)).clicked() {
+                speed = value;
+            }
+        }
     });
     ui.add_space(2.0);
     let mut changed = speed != was;

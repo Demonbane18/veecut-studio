@@ -464,12 +464,17 @@ impl Studio {
         if let Some(place) = switch("VEECUT_STUDIO_TAB") {
             self.go_to(&place)?;
         }
-        if let Some(item) = switch("VEECUT_STUDIO_SELECT") {
-            self.selection.insert(item);
+        if let Some(items) = switch("VEECUT_STUDIO_SELECT") {
+            self.selection.extend(items.split(',').map(str::to_owned));
         }
         match switch("VEECUT_STUDIO_PICTURE").as_deref() {
             Some("point") => self.picture.point = true,
             Some("drag") => self.picture.demo = true,
+            Some("type") => {
+                if let (Some(doc), Some(id)) = (&self.document, self.selection.iter().next()) {
+                    self.picture.type_in(&doc.project, id);
+                }
+            }
             _ => {}
         }
         if let Some(at) = switch("VEECUT_STUDIO_AT") {

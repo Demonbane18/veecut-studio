@@ -2,7 +2,7 @@
 use super::*;
 use veecut_engine::actions::caption_looks;
 
-/// The look of every caption, in the browser.
+/// The look of every caption, in the browser, which shows the ready looks itself.
 pub(crate) fn captions(ui: &mut Ui, state: &mut Inspector, scene: &Scene) -> Vec<Op> {
     let mut ops = Vec::new();
     ui.push_id("inspector_captions", |ui| {
@@ -11,7 +11,7 @@ pub(crate) fn captions(ui: &mut Ui, state: &mut Inspector, scene: &Scene) -> Vec
     finish_form(ui, ops)
 }
 
-/// The look of every caption, the ready ones shown with the words of `item`.
+/// The look of every caption, with the ready ones shown in the words of `item` if there is one.
 pub(super) fn style(
     ui: &mut Ui,
     state: &mut Inspector,
@@ -20,13 +20,15 @@ pub(super) fn style(
     ops: &mut Vec<Op>,
 ) {
     let mut s = scene.project.captions.clone();
-    let mut ch = section(ui, "Styles", true, |ui| {
-        cards(ui, state, scene, item, &mut s)
+    let mut ch = item.is_some_and(|item| {
+        section(ui, "Styles", true, |ui| {
+            cards(ui, state, scene, item, &mut s)
+        })
     });
     let modes = CaptionMode::ALL.iter().copied();
     ch |= pick(ui, "Mode", &mut s.mode, modes, CaptionMode::label);
     if s.mode != CaptionMode::Off {
-        ch |= look(ui, state, scene, &mut s);
+        ch |= look(ui, state, scene, &mut s, item.is_none());
     }
     if ch {
         ops.push(set("/captions", json!(s)));
@@ -38,18 +40,10 @@ fn cards(
     ui: &mut Ui,
     state: &mut Inspector,
     scene: &Scene,
-    item: Option<&Caption>,
+    item: &Caption,
     style: &mut CaptionStyle,
 ) -> bool {
-    let said = item.map(|caption| caption.words.as_slice()).or_else(|| {
-        let tracks = scene.project.tracks.iter();
-        let mut pages = tracks.flat_map(|track| &track.items);
-        pages.find_map(|item| match &item.body {
-            ItemBody::Caption(caption) => Some(caption.words.as_slice()),
-            _ => None,
-        })
-    });
-    let said = said.unwrap_or_default().iter().take(2);
+    let said = item.words.iter().take(2);
     let mut words: Vec<String> = said.map(|word| word.text.clone()).collect();
     if words.is_empty() {
         words = vec!["Your".into(), "words".into()];
@@ -138,7 +132,13 @@ fn card(
     )
 }
 
-fn look(ui: &mut Ui, state: &mut Inspector, scene: &Scene, s: &mut CaptionStyle) -> bool {
+fn look(
+    ui: &mut Ui,
+    state: &mut Inspector,
+    scene: &Scene,
+    s: &mut CaptionStyle,
+    browser: bool,
+) -> bool {
     let project = scene.project;
     let height = project.canvas.height as f32;
     let mut ch = kit::row(ui, "Font", |ui| {
@@ -151,19 +151,26 @@ fn look(ui: &mut Ui, state: &mut Inspector, scene: &Scene, s: &mut CaptionStyle)
     });
     ch |= size_slider(ui, "Size", &mut s.size, 0.01..=0.2, height);
     ch |= color(ui, "Color", &mut s.color);
-    ch |= color(ui, "Highlight", &mut s.highlight);
-    ch |= slider(ui, "Outline", &mut s.stroke, 0.0..=0.5, Unit::PERCENT, 0.12);
-    ch |= toggle(ui, "Shadow", &mut s.shadow);
+    if s.boxed || matches!(s.mode, CaptionMode::Highlight | CaptionMode::Pills) {
+        ch |= color(ui, "Highlight", &mut s.highlight);
+    }
+    // Words that come one by one have a soft shadow of their own and no outline.
+    if s.mode != CaptionMode::Reveal {
+        ch |= slider(ui, "Outline", &mut s.stroke, 0.0..=0.5, Unit::PERCENT, 0.12);
+        ch |= toggle(ui, "Shadow", &mut s.shadow);
+    }
     ch |= toggle(ui, "Capitals", &mut s.uppercase);
     ch |= section(ui, "More", false, |ui| {
         let percent = Unit::PERCENT;
         let mut ch = slider(ui, "Height", &mut s.position, 0.0..=1.0, percent, 0.7);
         ch |= toggle(ui, "Dark box", &mut s.boxed);
         ch |= toggle(ui, "Dark text on light pictures", &mut s.ink_on_light);
-        let count = Unit::new(1.0, 0, "");
-        ch |= drag(ui, "Words a page", &mut s.max_words, 1..=12, 0.1, count);
-        ch |= drag(ui, "Letters a line", &mut s.max_chars, 6..=60, 0.2, count);
-        ui.weak("Pages change when captions are made again.");
+        // How the words are split into pages concerns all of them, so it is with the browser.
+        if browser {
+            let count = Unit::new(1.0, 0, "");
+            ch |= drag(ui, "Words a page", &mut s.max_words, 1..=12, 0.1, count);
+            ch |= drag(ui, "Letters a line", &mut s.max_chars, 6..=60, 0.2, count);
+        }
         ch
     });
     ch
@@ -268,6 +275,9 @@ pub(super) fn form(ui: &mut Ui, state: &mut Inspector, scene: &Scene, item: &mut
     }
     ui.add_space(4.0);
     let now = scene.playhead - start;
+    // Only pills and slanted letters mark a word; the other looks follow the voice.
+    let mode = scene.project.captions.mode;
+    let marks = matches!(mode, CaptionMode::Pills | CaptionMode::Reveal);
     let mut chosen = state
         .word
         .as_ref()
@@ -278,7 +288,7 @@ pub(super) fn form(ui: &mut Ui, state: &mut Inspector, scene: &Scene, item: &mut
         for (index, word) in c.words.iter().enumerate() {
             let said = (word.start..word.end).contains(&now);
             let mut ink = egui::RichText::new(&word.text);
-            if word.emphasis {
+            if marks && word.emphasis {
                 ink = ink.color(content_color(scene.project.captions.highlight));
             } else if said {
                 ink = ink.color(theme::ACCENT);
@@ -293,7 +303,9 @@ pub(super) fn form(ui: &mut Ui, state: &mut Inspector, scene: &Scene, item: &mut
     state.word = chosen.map(|index| (id, index));
     if let Some(word) = chosen.and_then(|index| c.words.get_mut(index)) {
         ui.add_space(4.0);
-        ch |= toggle(ui, "Highlight", &mut word.emphasis);
+        if marks {
+            ch |= toggle(ui, "Highlight", &mut word.emphasis);
+        }
         let (from, to) = (word.start, word.end);
         ch |= slider(
             ui,

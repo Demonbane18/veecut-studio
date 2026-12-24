@@ -36,7 +36,7 @@ pub(super) fn form(
     if !state.many {
         changed |= cut::form(ui, state, scene, kind, clip);
     }
-    changed |= cut::shape(ui, clip);
+    changed |= cut::shape(ui, project, kind, clip);
     if kind == TrackKind::Overlay {
         changed |= section(ui, "Mix", item.blend != Blend::default(), |ui| {
             effects::blend(ui, &mut item.blend)

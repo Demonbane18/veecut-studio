@@ -186,8 +186,12 @@ pub(crate) fn tabs<T: Copy + PartialEq>(ui: &mut Ui, current: &mut T, all: &[(T,
     let words: f32 = all.iter().map(|(_, word)| width(ui, word)).sum();
     let gaps = 2.0 * (all.len() as f32 - 1.0);
     let room = (ui.available_width() - words - gaps) / (2.0 * all.len() as f32);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
+    // Large text in a narrow panel takes a second row. Cut off words cannot be pressed.
+    let wrap = room < 3.0;
+    let layout = Layout::left_to_right(Align::Center).with_main_wrap(wrap);
+    let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(2.0);
         ui.spacing_mut().button_padding.x = room.floor().clamp(3.0, 10.0);
         for (value, word) in all {
             let on = *value == *current;

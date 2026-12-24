@@ -6,7 +6,7 @@ use veecut_engine::render::math::cover_crop;
 const SAME: f32 = 0.01;
 
 /// The size of the box a clip fills, in pixels of the video.
-fn frame(project: &Project, kind: TrackKind, clip: &Clip) -> (f32, f32) {
+pub(super) fn frame(project: &Project, kind: TrackKind, clip: &Clip) -> (f32, f32) {
     let frame = clip.frame.filter(|_| kind == TrackKind::Overlay);
     let frame = frame.unwrap_or(Rect::FULL);
     let canvas = &project.canvas;

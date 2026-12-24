@@ -1206,6 +1206,7 @@ impl eframe::App for Studio {
                 && self.services.library_previews_ready()
                 && self.services.connections_ready()
                 && self.inspector.idle()
+                && !self.clip_tools.busy()
                 && self.picture.source.as_ref().is_none_or(picture::SourceView::ready)
                 && !self
                     .projects
@@ -1416,6 +1417,8 @@ mod tests {
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
                     time: Some(self.began.elapsed().as_secs_f64()),
+                    // As graphics cards have it; the pictures on long clips are wide.
+                    max_texture_side: Some(16384),
                     events,
                     ..Default::default()
                 },

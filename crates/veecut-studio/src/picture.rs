@@ -260,14 +260,13 @@ fn handles(
 
 fn turn_handle(place: &Place, picture: egui::Rect, area: egui::Rect) -> Pos2 {
     let (center, half) = place.on(picture);
-    let below = |gap: f32| center + place.turned(vec2(0.0, half.y + gap));
     let room = area.shrink(KNOB + 6.0);
-    if room.contains(below(TURN)) {
-        below(TURN)
-    } else {
-        // A box that reaches the edge has it inside.
-        room.clamp(below(-TURN))
-    }
+    // Under the box, or over it where there is no room. A box that reaches both edges has it
+    // inside, near its lower side.
+    let outside = [half.y + TURN, -half.y - TURN];
+    let at = |down: f32| center + place.turned(vec2(0.0, down));
+    let free = outside.map(at).into_iter().find(|at| room.contains(*at));
+    free.unwrap_or_else(|| room.clamp(at(half.y - TURN)))
 }
 
 impl Picture {
@@ -712,7 +711,7 @@ impl Picture {
             .margin(egui::Margin::symmetric(10, 6))
             .desired_rows(1);
         ui.painter().rect_filled(field, 7, theme::BG_FLOAT);
-        let shown = ui.put(field, edit).accessible_name("Words");
+        let shown = ui.place(field, edit).accessible_name("Words");
         if std::mem::take(&mut typing.fresh) {
             shown.request_focus();
             let end = egui::text::CCursor::new(typing.words.chars().count());
@@ -1341,11 +1340,20 @@ mod tests {
         // Twice on a title puts the cursor in its words; the next click ends the typing and
         // still selects what it landed on.
         let at = editor.spot("title");
+        let controls = crate::testing::find(&editor.rig.parts, "Play")
+            .unwrap()
+            .rect;
         editor.drag(at, Vec2::ZERO);
         editor.drag(at, Vec2::ZERO);
         editor.rig.frame(vec![]);
         editor.rig.frame(vec![]);
         assert!(editor.typing());
+        let play = |editor: &Editor| {
+            crate::testing::find(&editor.rig.parts, "Play")
+                .unwrap()
+                .rect
+        };
+        assert_eq!(play(&editor), controls, "the field pushes nothing away");
         editor.rig.frame(vec![egui::Event::Text("Kumusta".into())]);
         let pip = editor.spot("pip");
         editor.drag(pip, Vec2::ZERO);
@@ -1578,6 +1586,9 @@ mod tests {
             return;
         }
         let mut editor = Editor::new();
+        // Tall enough to show the whole form.
+        editor.rig.size = vec2(1440.0, 1800.0);
+        editor.rig.settle();
         let original = editor.rig.project().clone();
         let open = |editor: &mut Editor| {
             editor.rig.studio.selection = HashSet::from(["base".into()]);
@@ -1616,6 +1627,36 @@ mod tests {
         );
         assert_eq!(editor.steps(), 1);
         editor.rig.studio.undo(false);
+        assert_eq!(*editor.rig.project(), original);
+
+        // The eyedropper opens with the green screen, and a click takes the colour under it.
+        editor.rig.settle();
+        editor.rig.click("Cut out", false);
+        // Until it has slid open.
+        for _ in 0..30 {
+            editor.rig.frame(vec![]);
+        }
+        editor.rig.click("Green screen", false);
+        let start = Instant::now();
+        while !editor
+            .rig
+            .studio
+            .picture
+            .source
+            .as_ref()
+            .is_some_and(SourceView::ready)
+        {
+            assert!(start.elapsed() < Duration::from_secs(20), "no footage");
+            editor.rig.frame(vec![]);
+        }
+        editor.rig.frame(vec![]);
+        editor.drag(footage.center(), Vec2::ZERO);
+        let clip = editor.rig.project().item("base").unwrap().clip().unwrap();
+        assert_eq!(clip.key.as_ref().unwrap().color, Color::rgb(40, 90, 70));
+        assert!(editor.rig.studio.picture.source.is_none());
+        while editor.steps() > 0 {
+            editor.rig.studio.undo(false);
+        }
         assert_eq!(*editor.rig.project(), original);
 
         // Escape leaves the footage as it was.

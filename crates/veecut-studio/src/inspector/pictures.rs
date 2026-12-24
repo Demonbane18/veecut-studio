@@ -144,10 +144,12 @@ impl Strip {
 }
 
 type Drawn = (u64, Option<Vec<RgbaImage>>);
+/// Where to ask the thread for a picture, and where they come out.
+type Thread = (mpsc::Sender<(u64, Draw)>, mpsc::Receiver<Drawn>);
 
 #[derive(Default)]
 pub(super) struct Pictures {
-    thread: Option<(mpsc::Sender<(u64, Draw)>, mpsc::Receiver<Drawn>)>,
+    thread: Option<Thread>,
     /// None while it is being drawn, and for one that cannot be.
     known: HashMap<u64, Option<Strip>>,
     waiting: usize,

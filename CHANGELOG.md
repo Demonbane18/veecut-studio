@@ -17,6 +17,12 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Twelve more blend modes, and arrow, star, triangle, heart and speech bubble shapes.
 - Move, scale, turn and add effects to clips on the main track, and pick what shows behind them: the picture blurred, an image or a gradient, also in place of black bars.
 - Animate clips, pictures and stickers in, out and on a loop; text gets the same loops, a length for its animation, and zoom, spin, blur, bounce and flip.
+- Edit on the picture: drag to move, corners to size, a handle to turn, sides to widen, with lines to line things up, and double-click to type. Option or Alt with the arrow keys moves by a pixel.
+- The settings of a clip are in tabs, Video, Speed, Audio, Motion and Color, with small moving pictures in place of lists of names, on your own footage.
+- Crop with handles on the whole footage, and pick the color of a green screen by clicking it.
+- Cut a person out of any clip or picture, and see how long it still takes.
+- Select several clips and change them together, or give one clip's color, sound or moves to all.
+- The font list shows every font in its own letters.
 
 - Type words and get a voice-over: `veecut say "…"` puts it on the timeline, with captions in exactly your words. English and Filipino voices run on your computer, free and offline after one download that VeeCut asks about first. `veecut voices` lists them, and you can add your own voice.
 - Turn a script into a finished explainer or documentary without recording anything: `veecut edit --script script.txt --voice Ximena --broll …`.
@@ -28,6 +34,9 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 ### Fixed
 
 - An edit handed to DaVinci Resolve or Final Cut Pro no longer plays the sound of clips over the main track, which is silent in VeeCut.
+- A new zoom starts at the playhead, not at the start of the clip.
+- Text in the Plain and Meter styles, and text that was turned, comes and goes the way you choose.
+- The volume of a silent clip over the video no longer pretends to do something: turn on **Play its sound** first.
 - Simple edits without an agent: `veecut do "cut the pauses and add captions"` understands plain English and Taglish, `veecut do` suggests what to improve next with real numbers, and `veecut do --list` shows all 28 actions. Each request is one step to undo.
 - Agents get the same as the MCP tools `do` and `actions`, so a common change takes one call instead of five to thirteen. MCP clients also list ten ready requests.
 - Make an edit a length you choose. VeeCut keeps the strongest whole sentences, in order.

@@ -109,7 +109,8 @@ fn screen(ui: &mut Ui, state: &mut Inspector, key: &mut ColorKey) -> bool {
 }
 
 /// Cuts the clip to a circle, a heart and so on.
-pub(super) fn shape(ui: &mut Ui, clip: &mut Clip) -> bool {
+pub(super) fn shape(ui: &mut Ui, project: &Project, kind: TrackKind, clip: &mut Clip) -> bool {
+    let frame = crop::frame(project, kind, clip);
     section(ui, "Shape", clip.shape.is_some(), |ui| {
         let now = clip.shape.map(|shape| shape.kind);
         let all: Vec<Option<MaskShape>> = std::iter::once(None)
@@ -131,9 +132,14 @@ pub(super) fn shape(ui: &mut Ui, clip: &mut Clip) -> bool {
         });
         let mut changed = false;
         if let Some(kind) = chosen.filter(|kind| *kind != now) {
-            clip.shape = kind.map(|kind| ShapeMask {
-                kind,
-                ..clip.shape.unwrap_or_default()
+            clip.shape = kind.map(|kind| {
+                let (width, height) = even(kind, frame);
+                ShapeMask {
+                    kind,
+                    width,
+                    height,
+                    ..clip.shape.unwrap_or_default()
+                }
             });
             changed = true;
         }
@@ -155,6 +161,19 @@ pub(super) fn shape(ui: &mut Ui, clip: &mut Clip) -> bool {
         changed |= toggle(ui, "Inside out", &mut shape.invert);
         changed
     })
+}
+
+/// The size a shape starts with in a box of these sides: a circle is round and a heart a heart on
+/// a tall video too.
+fn even(kind: MaskShape, (w, h): (f32, f32)) -> (f32, f32) {
+    let usual = ShapeMask::default();
+    match kind {
+        MaskShape::Circle | MaskShape::Heart | MaskShape::Star => {
+            let side = usual.width * w.min(h);
+            (side / w, side / h)
+        }
+        MaskShape::Rect | MaskShape::Band | MaskShape::Half => (usual.width, usual.height),
+    }
 }
 
 /// The shape itself, drawn on its card.

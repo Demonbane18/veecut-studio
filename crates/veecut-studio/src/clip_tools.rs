@@ -160,6 +160,7 @@ struct Making {
     epoch: u64,
     /// Hundredths.
     done: Arc<AtomicU32>,
+    began: Instant,
     stop: Stop,
     rx: mpsc::Receiver<Result<Made, String>>,
 }
@@ -237,6 +238,7 @@ impl Studio {
             base: base.clone(),
             epoch: self.epoch,
             done: done.clone(),
+            began: Instant::now(),
             stop: stop.clone(),
             rx,
         });
@@ -324,9 +326,13 @@ impl Studio {
                 egui::Frame::popup(ui.style())
                     .inner_margin(egui::Margin::symmetric(12, 6))
                     .show(ui, |ui| {
-                        ui.set_width(240.0_f32.min(player.width() - 40.0));
+                        ui.set_width(320.0_f32.min(player.width() - 40.0));
                         ui.horizontal(|ui| {
-                            let words = format!("{} {:.0}%", making.task.doing(), done * 100.0);
+                            let mut words = format!("{} {:.0}%", making.task.doing(), done * 100.0);
+                            if let Some(left) = left(making.began.elapsed(), done) {
+                                words.push_str(", ");
+                                words.push_str(&left);
+                            }
                             ui.label(words);
                             let right = egui::Layout::right_to_left(egui::Align::Center);
                             ui.with_layout(right, |ui| {
@@ -338,6 +344,19 @@ impl Studio {
                         kit::progress(ui, Some(done));
                     });
             });
+    }
+}
+
+/// How long it still takes at the pace so far, once that says anything and is worth saying.
+fn left(spent: Duration, done: f32) -> Option<String> {
+    if done < 0.03 || spent < Duration::from_secs(5) {
+        return None;
+    }
+    let left = spent.as_secs_f32() * (1.0 - done) / done;
+    match left {
+        ..10.0 => None,
+        ..60.0 => Some("under a minute left".into()),
+        _ => Some(format!("{:.0} min left", (left / 60.0).ceil())),
     }
 }
 
@@ -378,6 +397,15 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(60), "never done");
             rig.frame(vec![]);
         }
+    }
+
+    #[test]
+    fn a_slow_tool_says_how_long_it_still_takes() {
+        let left = |spent, done| left(Duration::from_secs(spent), done);
+        assert_eq!(left(2, 0.5), None, "too early to tell");
+        assert_eq!(left(30, 0.9), None, "nearly there");
+        assert_eq!(left(30, 0.5).as_deref(), Some("under a minute left"));
+        assert_eq!(left(60, 0.1).as_deref(), Some("9 min left"));
     }
 
     #[test]

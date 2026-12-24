@@ -3,7 +3,7 @@
 use super::*;
 use crop::center;
 use pictures::{Footage, Strip};
-use veecut_engine::ops::every_cut;
+use veecut_engine::{ops::every_cut, render::Sample};
 
 /// How close and how fast a new zoom goes.
 const CLOSER: f32 = 1.3;
@@ -177,7 +177,7 @@ fn own_move(ui: &mut Ui, clip: &mut Clip) -> bool {
 }
 
 /// Zooms in at the playhead, and the ones there are.
-pub(super) fn zooms(ui: &mut Ui, scene: &Scene, item: &mut Item) -> bool {
+pub(super) fn zooms(ui: &mut Ui, state: &mut Inspector, scene: &Scene, item: &mut Item) -> bool {
     let (start, duration) = (item.start, item.duration);
     let inside = item.contains(scene.playhead);
     let at = scene.local(item);
@@ -221,7 +221,10 @@ pub(super) fn zooms(ui: &mut Ui, scene: &Scene, item: &mut Item) -> bool {
         }
         let add = egui::Button::new((Icon::MAGNIFYING_GLASS_PLUS, "Zoom in here"));
         if ui.add_enabled(inside, add).clicked() {
-            zooms.push(zoom_here(at, duration));
+            let zoom = zoom_here(at, duration);
+            let to = start + zoom.at + zoom.duration;
+            state.wish = Some(Wish::Play(start + zoom.at, to));
+            zooms.push(zoom);
             zooms.sort_by(|a, b| a.at.total_cmp(&b.at));
             changed = true;
         }
@@ -244,7 +247,13 @@ fn zoom_here(at: f64, duration: f64) -> Zoom {
 
 /// How the clip takes over from the one before it, how long that takes, and the same on every
 /// other cut.
-pub(super) fn transition(ui: &mut Ui, scene: &Scene, item: &mut Item, ops: &mut Vec<Op>) -> bool {
+pub(super) fn transition(
+    ui: &mut Ui,
+    state: &mut Inspector,
+    scene: &Scene,
+    item: &mut Item,
+    ops: &mut Vec<Op>,
+) -> bool {
     let project = scene.project;
     let fps = project.canvas.fps;
     let Some((t, _)) = project.find(&item.id) else {
@@ -259,23 +268,36 @@ pub(super) fn transition(ui: &mut Ui, scene: &Scene, item: &mut Item, ops: &mut 
     let name = if main { "Transition" } else { "Entrance" };
     section(ui, name, clip.transition.is_some(), |ui| {
         let now = clip.transition.as_ref().map(|tr| tr.kind);
-        let mut choice = now;
+        let fits = |kind| now == Some(kind) || transition_limit(kind, track, &was).is_some();
         let kinds = TransitionKind::ALL
             .iter()
             .copied()
-            .filter(|&kind| now == Some(kind) || transition_limit(kind, track, &was).is_some());
-        let options = std::iter::once(None).chain(kinds.map(Some));
-        let mut changed = pick(ui, "Kind", &mut choice, options, |value| {
-            value.map_or("None", TransitionKind::label)
+            .filter(|&kind| fits(kind));
+        let all: Vec<_> = std::iter::once(None).chain(kinds.map(Some)).collect();
+        if all.len() == 1 {
+            ui.weak("Needs a clip before it");
+            return false;
+        }
+        let mut chosen = None;
+        kit::tiles(ui, all.len(), |ui, index| {
+            let kind = all[index];
+            let sample = kind.map(Sample::Transition);
+            let name = kind.map_or("None", TransitionKind::label);
+            if moves::tile(ui, state, name, kind == now, sample, &None) {
+                chosen = Some(kind);
+            }
         });
-        if changed {
-            clip.transition = choice.map(|kind| {
+        let mut changed = false;
+        if let Some(kind) = chosen.filter(|kind| *kind != now) {
+            clip.transition = kind.map(|kind| {
                 let limit = transition_limit(kind, track, &was).unwrap_or(was.duration);
-                Transition {
-                    kind,
-                    duration: kind.usual_length(fps).min(limit),
-                }
+                let duration = kind.usual_length(fps).min(limit);
+                // The picture shows the cut it was chosen for.
+                let from = (was.start - duration.max(0.5)).max(0.0);
+                state.wish = Some(Wish::Play(from, was.start + duration + 0.3));
+                Transition { kind, duration }
             });
+            changed = true;
         }
         let Some(tr) = &mut clip.transition else {
             return changed;

@@ -330,16 +330,24 @@ fn item_form(
         }
         apply_to_all(ui, scene, item, tab, ops);
         ui.add_space(8.0);
-        footer(ui, scene, item);
+        if !state.many {
+            footer(ui, scene, item);
+        }
     });
 }
 
 /// A form longer than the panel. The tabs above it stay.
 fn scroll(ui: &mut Ui, id: impl egui::AsIdSalt, form: impl FnOnce(&mut Ui)) {
+    // Always as wide as beside the bar: cards get lower in a narrower form, so one that just fits
+    // would show and hide the bar in turns.
+    let width = ui.available_width() - ui.spacing().scroll.allocated_width();
     egui::ScrollArea::vertical()
         .id_salt(id)
         .auto_shrink([false, false])
-        .show(ui, form);
+        .show(ui, |ui| {
+            ui.set_max_width(width);
+            form(ui);
+        });
 }
 
 /// How words are dressed.
@@ -383,9 +391,9 @@ fn motion(
     if item.clip().is_some() {
         changed |= camera::movement(ui, state, scene, kind, item);
         if !state.many {
-            changed |= camera::zooms(ui, scene, item);
+            changed |= camera::zooms(ui, state, scene, item);
         }
-        changed |= camera::transition(ui, scene, item, ops);
+        changed |= camera::transition(ui, state, scene, item, ops);
     }
     if !state.many {
         ui.separator();
@@ -658,12 +666,65 @@ mod tests {
     const TEXT_SHORT: f64 = 0.3;
 
     #[test]
+    fn a_font_is_found_by_name_and_chosen_from_the_list() {
+        let mut desk = Desk::new(&["title"]);
+        desk.click("Choose font");
+        desk.frame(vec![]);
+        desk.frame(vec![]);
+        assert!(desk.sees("Search fonts") && desk.sees("Anton"), "it opens");
+        let at = desk.stage.part("Search fonts").rect.center();
+        for event in crate::testing::click_at(at) {
+            desk.frame(vec![event]);
+        }
+        desk.frame(vec![egui::Event::Text("playf".into())]);
+        desk.frame(vec![]);
+        assert!(!desk.sees("Anton"));
+        desk.click("Playfair Display");
+        let ItemBody::Text(text) = &desk.item("title").body else {
+            unreachable!()
+        };
+        assert_eq!(text.style.font.as_deref(), Some("Playfair Display"));
+        assert_eq!(desk.steps, 1);
+        desk.frame(vec![]);
+        desk.frame(vec![]);
+        assert!(!desk.sees("Search fonts"), "and closes again");
+    }
+
+    #[test]
     fn a_zoom_starts_where_the_playhead_is() {
         let mut desk = Desk::new(&["base"]);
         desk.playhead = 2.5;
         desk.click("Motion").click("Zoom").click("Zoom in here");
         let zooms = &desk.item("base").clip().unwrap().zooms;
         assert_eq!((zooms.len(), zooms[0].at), (1, 2.5));
+    }
+
+    #[test]
+    fn sliders_change_what_they_are_called() {
+        let mut desk = Desk::new(&["base"]);
+        desk.frame(vec![]);
+        desk.frame(vec![]);
+        // The slider, not the number beside it.
+        let is = |part: &&crate::testing::Part| {
+            part.name == "Opacity" && part.role == egui::Role::Slider
+        };
+        let rail = desk.stage.parts.iter().find(is).unwrap().rect;
+        for event in crate::testing::click_at(rail.center()) {
+            desk.frame(vec![event]);
+        }
+        let clip = desk.item("base").clip().unwrap();
+        assert!((clip.opacity - 0.5).abs() < 0.1, "{}", clip.opacity);
+        assert_eq!(desk.steps, 1);
+
+        // A circle is round on a tall video.
+        desk.click("Shape").click("Circle");
+        let shape = desk.item("base").clip().unwrap().shape.unwrap();
+        let canvas = &desk.project.canvas;
+        let sides = [
+            shape.width * canvas.width as f32,
+            shape.height * canvas.height as f32,
+        ];
+        assert!((sides[0] - sides[1]).abs() < 1.0, "{sides:?}");
     }
 
     #[test]
@@ -710,11 +771,20 @@ mod tests {
         assert_eq!((frames(&desk), desk.steps), (before, 1));
         assert!(!desk.sees("Crop") && !desk.sees("Scale"));
 
+        // One clip alone can hand its colour to the others too, and nothing else of it.
+        desk.selection = HashSet::from(["pip".into()]);
+        desk.click("Color")
+            .click("Noir")
+            .click("Apply to all clips");
+        let filter = |id| desk.item(id).clip().unwrap().filter.clone();
+        assert!(filter("pip").is_some() && filter("other") == filter("pip"));
+        assert_eq!((frames(&desk), desk.steps), (before, 3));
+
         // A title and a clip have nothing in common to set.
         desk.selection = HashSet::from(["pip".into(), "title".into()]);
         desk.frame(vec![]);
         desk.frame(vec![]);
-        assert!(!desk.sees("Mirror") && !desk.sees("Font"));
+        assert!(!desk.sees("Mirror") && !desk.sees("Choose font"));
     }
 
     #[test]

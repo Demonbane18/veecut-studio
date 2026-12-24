@@ -207,7 +207,7 @@ pub(super) fn form(ui: &mut Ui, state: &mut Inspector, scene: &Scene, item: &mut
 }
 
 /// One of the cards. True when it was chosen.
-fn tile(
+pub(super) fn tile(
     ui: &mut Ui,
     state: &mut Inspector,
     name: &str,

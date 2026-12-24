@@ -73,12 +73,6 @@ impl Shape {
     }
 }
 
-/// What a person decided.
-pub(in crate::app) enum Decision {
-    Leave,
-    Change(Op),
-}
-
 fn mirrored(part: Rect, clip: &Clip) -> Rect {
     Rect {
         x: if clip.flip_x {
@@ -257,7 +251,12 @@ impl SourceView {
             let picture = if still {
                 // As the renderer reads pictures.
                 let picture = image::ImageReader::open(&path)?.with_guessed_format()?;
-                picture.decode()?.thumbnail(LARGE, LARGE).to_rgba8()
+                let picture = picture.decode()?;
+                if picture.width().max(picture.height()) > LARGE {
+                    picture.thumbnail(LARGE, LARGE).to_rgba8()
+                } else {
+                    picture.to_rgba8()
+                }
             } else {
                 media::frame_rgba(&path, at, LARGE)?
             };
@@ -266,16 +265,17 @@ impl SourceView {
         }));
     }
 
-    /// Draws the footage in `area` and takes the pointer. A decision when a colour was clicked.
+    /// Draws the footage in `area` and takes the pointer. The change once a colour was clicked;
+    /// without any, the person is done here.
     pub(in crate::app) fn show(
         &mut self,
         ui: &mut egui::Ui,
         area: egui::Rect,
         scene: &Scene,
-    ) -> Option<Decision> {
+    ) -> Option<Vec<Op>> {
         let (kind, item) = scene.find(&self.item)?;
         let Some(clip) = item.clip() else {
-            return Some(Decision::Leave);
+            return Some(Vec::new());
         };
         self.read(ui.ctx(), scene, item, clip);
         let Some((texture, image)) = &self.picture else {
@@ -332,7 +332,7 @@ impl SourceView {
                 let mut next = item.clone();
                 let key = next.clip_mut()?.key.get_or_insert_default();
                 key.color = Color::rgb(color.r(), color.g(), color.b());
-                Some(inspector::patch_op(item, &next).map_or(Decision::Leave, Decision::Change))
+                Some(inspector::patch_op(item, &next).into_iter().collect())
             }
             Use::Crop { part, shape, held } => {
                 let fill = crop::fill_ratio(scene.project, kind, clip);
@@ -394,7 +394,7 @@ impl SourceView {
         ui: &mut egui::Ui,
         row: egui::Rect,
         scene: &Scene,
-    ) -> Option<Decision> {
+    ) -> Option<Vec<Op>> {
         let layout = egui::Layout::right_to_left(egui::Align::Center);
         let mut right = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(layout));
         let (kind, item) = scene.find(&self.item)?;
@@ -405,7 +405,7 @@ impl SourceView {
             words.max.x = right.min_rect().left() - 8.0;
             let hint = "Click the color to remove";
             kit::line(ui, words, hint, theme::TEXT, egui::Align::Center);
-            return leave.then_some(Decision::Leave);
+            return leave.then(Vec::new);
         };
         let done = right.add(kit::filled("Done")).clicked();
         let leave = right.add(kit::quiet("Cancel")).clicked();
@@ -438,11 +438,9 @@ impl SourceView {
         }
         if done {
             let next = crop::crop_to(scene.project, kind, item, mirrored(*part, clip));
-            return Some(
-                inspector::patch_op(item, &next).map_or(Decision::Leave, Decision::Change),
-            );
+            return Some(inspector::patch_op(item, &next).into_iter().collect());
         }
-        leave.then_some(Decision::Leave)
+        leave.then(Vec::new)
     }
 }
 
@@ -564,14 +562,12 @@ impl Studio {
             let shown = view.show(ui, area, &scene);
             shown.or(view.bar(ui, row, &scene))
         });
-        match decision {
-            Some(None) => self.picture.source = Some(view),
-            Some(Some(Decision::Change(op))) => {
-                self.apply(vec![op]);
-                self.invalidate_preview();
-            }
-            None | Some(Some(Decision::Leave)) => self.invalidate_preview(),
+        if let Some(None) = decision {
+            self.picture.source = Some(view);
+            return;
         }
+        self.apply(decision.flatten().unwrap_or_default());
+        self.invalidate_preview();
     }
 }
 

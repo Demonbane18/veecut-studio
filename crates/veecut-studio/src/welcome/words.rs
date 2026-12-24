@@ -29,6 +29,11 @@ const ASKS: &[&str] = &[
     "pakigawa", "pakiedit", "paedit", "i edit", "ieditin", "lagyan", "gusto",
 ];
 
+/// How a sentence of a script may begin too, so these ask for something only with a kind behind them.
+const MAY_ASK: &[&str] = &[
+    "give", "i'd like", "show", "find", "get", "pick", "extract", "bigyan", "hanapin", "kunin",
+];
+
 /// The first one that a wish holds is what it is for: what a video is about comes before where it
 /// goes.
 const KINDS: &[(&str, VideoKind)] = &[
@@ -114,6 +119,7 @@ const MUSIC: &[&str] = &["music", "song", "musika", "tugtog", "kanta"];
 const SMALL: &[&str] = &[
     "a",
     "an",
+    "as",
     "the",
     "my",
     "our",
@@ -157,7 +163,19 @@ const SMALL: &[&str] = &[
 ];
 
 pub(super) fn read(text: &str) -> Read {
-    let lines = text.lines().filter(|line| !line.trim().is_empty()).count();
+    // "[00:12.4] La la la" is sung. Who sings it and an empty moment between two lines are not.
+    let sung = |line: &str| {
+        let line = line.trim().strip_prefix('[')?;
+        let (time, words) = line.split_once(']')?;
+        let timed = time.starts_with(|c: char| c.is_ascii_digit());
+        timed.then(|| !words.trim().is_empty())
+    };
+    let timed = text.lines().any(|line| sung(line).is_some());
+    let lines = text.lines().filter(|line| match timed {
+        true => sung(line) == Some(true),
+        false => !line.trim().is_empty(),
+    });
+    let lines = lines.count();
     let words = text.split_whitespace().count();
     let mut read = Read {
         words,
@@ -166,10 +184,7 @@ pub(super) fn read(text: &str) -> Read {
             && text
                 .lines()
                 .all(|line| line.split_whitespace().count() <= 8),
-        timed: text.lines().any(|line| {
-            let line = line.trim_start().strip_prefix('[');
-            line.is_some_and(|line| line.starts_with(|c: char| c.is_ascii_digit()))
-        }),
+        timed,
         ..Read::default()
     };
     // A request is one breath long; a script is not.
@@ -177,9 +192,9 @@ pub(super) fn read(text: &str) -> Read {
         return read;
     }
     let mut said = plain(text);
-    let asks = ASKS.iter().any(|ask| said.starts_with(&format!(" {ask} ")));
+    let begins = |asks: &[&str]| asks.iter().any(|ask| said.starts_with(&format!(" {ask} ")));
     let kind = KINDS.iter().find(|(name, _)| holds(&said, name));
-    read.wish = asks || words <= 6 && kind.is_some();
+    read.wish = begins(ASKS) || kind.is_some() && (words <= 6 || begins(MAY_ASK));
     if !read.wish {
         return read;
     }
@@ -190,7 +205,7 @@ pub(super) fn read(text: &str) -> Read {
         .map(|(_, shape)| *shape);
     let names = KINDS.iter().map(|(name, _)| *name);
     let names = names.chain(SHAPES.iter().map(|(name, _)| *name));
-    for name in names.chain(ASKS.iter().copied()) {
+    for name in names.chain(ASKS.iter().chain(MAY_ASK).copied()) {
         said = said.replace(&format!(" {name} "), " ");
     }
     if matches!(read.kind, Some(VideoKind::Vlog | VideoKind::Promo))
@@ -204,6 +219,20 @@ pub(super) fn read(text: &str) -> Read {
     }
     read.more = said.split_whitespace().any(|word| !SMALL.contains(&word));
     read
+}
+
+/// The text of a file as it stands in the box. What a file of lyrics says about the song, as in
+/// "[ar:Joplin]", is not sung.
+pub(super) fn of_a_file(text: String) -> String {
+    let about = |line: &str| {
+        let line = line.trim();
+        line.starts_with('[') && line.ends_with(']') && !line[1..].starts_with(char::is_numeric)
+    };
+    if !read(&text).timed {
+        return text;
+    }
+    let sung: Vec<_> = text.lines().filter(|line| !about(line)).collect();
+    sung.join("\n")
 }
 
 fn holds(said: &str, name: &str) -> bool {
@@ -265,6 +294,12 @@ mod tests {
                 false,
             ),
             ("i-edit mo to", None, None, false),
+            (
+                "give me the best moments as shorts",
+                Some(VideoKind::Clips),
+                Some("9:16"),
+                false,
+            ),
             ("Make it funny. Add big captions!", None, None, true),
         ] {
             let read = read(text);
@@ -278,6 +313,7 @@ mod tests {
             "Alam mo ba na ang mga pusa ay natutulog ng labing-anim na oras sa isang araw?",
             "Make your bed. Drink water. Then open the window. These three habits changed how I \
              start every day, and they take less than five minutes.",
+            "Give yourself five minutes every morning, and the whole day gets easier for you.",
             "Most people edit their videos the slow way and never notice how much time they lose",
         ] {
             assert!(!read(text).wish, "{text}");
@@ -299,6 +335,10 @@ mod tests {
         }
         let lines = read("One line\n\nTwo lines here");
         assert_eq!((lines.lines, lines.short, lines.timed), (2, true, false));
-        assert!(read("[00:12.0] La la la\n[00:15.5] Na na").timed);
+        let song = read("[ti:Rag]\n[ar:Joplin]\n[00:12.0] La la la\n[00:14.0]\n[00:15.5] Na na");
+        assert_eq!((song.lines, song.timed), (2, true));
+        let file = "[ti:Rag]\n[00:12.0] La la la\n[00:14.0]\n";
+        assert_eq!(of_a_file(file.into()), "[00:12.0] La la la\n[00:14.0]");
+        assert_eq!(of_a_file("[Verse]\nHello".into()), "[Verse]\nHello");
     }
 }

@@ -472,9 +472,11 @@ impl Studio {
                 "Could not save what VeeCut did with the draft: {error:#}"
             ));
         }
-        // What a wish asks beyond a kind goes on in the prompt box.
+        // What a wish asks beyond a kind goes on in the prompt box, and so do words that nobody
+        // understood: they are not in the video.
         let kind = self.start.kind_now();
-        let wish = self.start.means(kind) == Means::Wish && self.start.read.more;
+        let read = &self.start.read;
+        let wish = self.start.means(kind) == Means::Wish && (read.more || !read.wish);
         let wish = wish.then(|| self.start.words.trim().to_owned());
         self.start.reset();
         self.new_projects = report.projects.iter().cloned().collect();

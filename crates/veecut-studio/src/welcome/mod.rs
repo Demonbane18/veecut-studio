@@ -460,7 +460,7 @@ impl Start {
         self.recent.poll(ctx);
         let (words, problems) = self.files.poll(ctx);
         if let Some(words) = words {
-            self.say(words);
+            self.say(words::of_a_file(words));
         }
         if let Some((_, job)) = &mut self.guess {
             job.poll();
@@ -1179,6 +1179,30 @@ mod tests {
         screen.click("Keep it");
         assert!(!screen.sees("Keep it"));
         assert_eq!(screen.studio.workspace.list_projects().unwrap().len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_clips_of_one_recording_stand_in_their_order() {
+        let test = "the_clips_of_one_recording_stand_in_their_order";
+        if !crate::services::isolated(module_path!(), test) {
+            return;
+        }
+        let mut screen = Screen::open();
+        let make = |n| {
+            let ws = &screen.studio.workspace;
+            let name = format!("Talk clip {n}");
+            let made = ws.create_project(&name, VideoKind::Clips, Canvas::vertical());
+            made.unwrap().0
+        };
+        // As they were finished.
+        let projects = [2, 10, 1].map(make).to_vec();
+        screen.studio.show_first_cut(EditReport {
+            projects,
+            ..Default::default()
+        });
+        let names = ["Talk clip 1", "Talk clip 2", "Talk clip 10", "Earlier"];
+        assert_eq!(screen.names(), names);
     }
 
     #[test]

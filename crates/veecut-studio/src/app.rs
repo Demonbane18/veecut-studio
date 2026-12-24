@@ -338,7 +338,14 @@ impl Studio {
 
     fn refresh_projects(&mut self) {
         match project_cards(&self.workspace) {
-            Ok(cards) => self.projects = cards,
+            Ok(mut cards) => {
+                // The clips of one recording were finished in any order.
+                cards.sort_by_cached_key(|card| {
+                    let new = self.new_projects.contains(&card.path);
+                    (!new, new.then(|| (card.name.len(), card.name.clone())))
+                });
+                self.projects = cards;
+            }
             Err(error) => self.notice(format!("Could not list projects: {error:#}")),
         }
     }

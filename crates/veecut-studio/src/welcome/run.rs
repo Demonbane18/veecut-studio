@@ -463,7 +463,7 @@ impl Studio {
     }
 
     /// Saves the receipt with the draft and opens it, or lists every clip the run made.
-    fn show_first_cut(&mut self, report: EditReport) {
+    pub(super) fn show_first_cut(&mut self, report: EditReport) {
         // The receipt goes with the first project, where review lines have always gone.
         if let Some(dir) = report.projects.first()
             && let Err(error) = store_report(&self.workspace, dir, &report.summary, &report.review)

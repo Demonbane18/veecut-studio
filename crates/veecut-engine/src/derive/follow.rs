@@ -8,6 +8,7 @@ use super::made::{self, MadeFrom, Tool};
 use super::shake::{Move, Plane, Step, watch};
 use super::warp::{View, redraw};
 use super::{Job, Made, Shot, TimeMap, unwound};
+use crate::actions::NothingToDo;
 use crate::analyze;
 use crate::project::{Asset, Clip, FaceSample, Fit, Point, Project, Rect};
 
@@ -371,10 +372,11 @@ pub fn follow(job: &mut Job, project: &Project, item: &str) -> Result<Made> {
     let (share_x, share_y) = shares(&shot.asset, part, shape);
     // Of the part of the picture the clip uses.
     let (fills_x, fills_y) = (share_x / f64::from(part.w), share_y / f64::from(part.h));
-    ensure!(
-        fills_x.min(fills_y) < 0.98,
-        "The whole picture fits this shape already."
-    );
+    if fills_x.min(fills_y) >= 0.98 {
+        bail!(NothingToDo(
+            "The whole picture fits this shape already.".into()
+        ));
+    }
     let sideways = fills_x < fills_y;
     let (share, room) = if sideways {
         (share_x, (part.x, part.x + part.w))
@@ -398,7 +400,9 @@ pub fn follow(job: &mut Job, project: &Project, item: &str) -> Result<Made> {
     let what = match subject.seen {
         Seen::Face => "the face",
         Seen::Action => "the action",
-        Seen::Nothing => bail!("Nobody and nothing moves here, so there is nothing to follow."),
+        Seen::Nothing => bail!(NothingToDo(
+            "Nobody and nothing moves here, so there is nothing to follow.".into()
+        )),
     };
     let done = |said: String, next: &Project| -> Result<Made> {
         Ok(Made {

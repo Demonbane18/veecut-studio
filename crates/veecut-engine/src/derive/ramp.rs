@@ -13,6 +13,7 @@ use super::frames::Video;
 use super::made::{self, Tool};
 use super::sound::{Pcm, RATE};
 use super::{EPS, Job, Made, SPARE, Shot, Strength, seconds, unwound};
+use crate::actions::NothingToDo;
 use crate::project::Project;
 use crate::render::fx::par_rows;
 
@@ -190,7 +191,7 @@ pub fn ramp(
     let old = unwound(job, project, item, is_ramp)?;
     let (mut next, first) = match old {
         Some((next, moved)) => (next, moved),
-        None if curve.is_none() => bail!("This clip has no ramp."),
+        None if curve.is_none() => bail!(NothingToDo("This clip has no ramp.".into())),
         None => (project.clone(), TimeMap::default()),
     };
     let shot = Shot::of(&next, job.dir, item)?;

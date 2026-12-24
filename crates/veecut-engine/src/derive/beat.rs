@@ -9,6 +9,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::{EPS, Made, TimeMap, Tool, made, made_from};
+use crate::actions::NothingToDo;
 use crate::analyze::{self, Beats};
 use crate::project::{AssetKind, Item, ItemBody, Marker, Project, TrackKind};
 use crate::workspace::Workspace;
@@ -128,7 +129,7 @@ pub fn snap(
         items.push(next.main().items[right].id.clone());
     }
     if count.moved == 0 {
-        bail!(match count {
+        let why = match count {
             Snapped {
                 left: 0,
                 on_beat: 0,
@@ -136,7 +137,8 @@ pub fn snap(
             } => "There are no cuts here.",
             Snapped { left: 0, .. } => "Every cut is on the beat already.",
             _ => "No cut here can move to a beat without losing words or running out of footage.",
-        });
+        };
+        bail!(NothingToDo(why.into()));
     }
     next.normalize();
     let cuts = |n: usize| format!("{n} cut{}", if n == 1 { "" } else { "s" });

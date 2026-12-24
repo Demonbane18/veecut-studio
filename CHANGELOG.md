@@ -30,6 +30,18 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Make an edit a length you choose. VeeCut keeps the strongest whole sentences, in order.
 - Six caption looks by name, and fixing a misheard word everywhere it shows.
 - A quiet music bed in the built-in sounds, for when you have no music of your own.
+- A box under the picture where you ask an agent for a change. It shows the step the agent is on, then what changed, with Undo and Compare.
+- A menu for the shape of the video under the picture, and a menu on the project's name to rename it, open its folder or go back to an earlier version.
+- A Reduce motion switch in Settings. VeeCut follows your system until you use it.
+- Report a problem in the help menu copies the details and opens the page for them.
+
+### Changed
+
+- The editor has a new look, with icons, cards you can look at before you add them, and fewer words. A plus on every card puts it at the playhead.
+- Messages appear over the picture and go away by themselves. Errors stay until you close them.
+- Tracks with nothing on them stay hidden until you drag something in.
+- The keys for the tabs follow their new order: Cmd+1 Media, Cmd+2 Audio, Cmd+3 Text, Cmd+4 Captions, Cmd+5 Looks.
+- Settings for the selected item use one kind of row. Double-click a slider to reset it.
 
 ## [0.3.1](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.1) - 2026-12-24
 

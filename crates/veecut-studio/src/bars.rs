@@ -202,8 +202,12 @@ impl Studio {
                 self.report_problem(ui.ctx());
             }
             ui.separator();
-            let version = format!("  VeeCut Studio {}", crate::diagnostics::VERSION);
-            ui.small(egui::RichText::new(version).color(theme::TEXT_MUTED));
+            ui.horizontal(|ui| {
+                // In line with the rows.
+                ui.add_space(10.0);
+                let version = format!("VeeCut Studio {}", crate::diagnostics::VERSION);
+                ui.small(egui::RichText::new(version).color(theme::TEXT_MUTED));
+            });
         });
         let mut open = std::mem::take(&mut self.menus.steps);
         let act = kit::popover(&help, &mut open, 300.0, |ui| self.steps_ui(ui));
@@ -251,17 +255,16 @@ impl Studio {
                 self.save_setting(|config| config.studio.reduce_motion = Some(still));
             }
             ui.separator();
-            let connections = ui.button((Icon::PLUGS_CONNECTED, "Connections"));
-            let skills = ui.button((Icon::PUZZLE_PIECE, "Skills"));
-            if connections.clicked() {
-                self.services.open_connections(None);
-            }
-            if skills.clicked() {
-                self.services.open_manage_skills();
-            }
-            if connections.clicked() || skills.clicked() {
-                ui.close();
-            }
+            ui.horizontal(|ui| {
+                if ui.button((Icon::PLUGS_CONNECTED, "Connections")).clicked() {
+                    self.services.open_connections(None);
+                    ui.close();
+                }
+                if ui.button((Icon::PUZZLE_PIECE, "Skills")).clicked() {
+                    self.services.open_manage_skills();
+                    ui.close();
+                }
+            });
         });
         self.menus.settings = open;
     }

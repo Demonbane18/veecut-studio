@@ -7,7 +7,7 @@ use std::{path::PathBuf, sync::mpsc};
 use eframe::egui::{self, Color32, Rect, RichText, TextStyle, Ui, pos2, vec2};
 
 use crate::{
-    capture,
+    app::capture,
     icons::{self, Icon},
     kit::{self, Card, Tone, Unit},
     theme,

@@ -587,8 +587,11 @@ impl Services {
                         Ok(()) => "Agent finished.".into(),
                         Err(error) => error,
                     };
-                    self.transcript.result = Some(result.clone());
-                    self.notice = Some((format!("{result} {usage}"), self.transcript.failed));
+                    // The prompt box says what a request that went well did.
+                    if self.transcript.failed {
+                        self.notice = Some((format!("{result} {usage}"), true));
+                    }
+                    self.transcript.result = Some(result);
                 }
                 Event::AgentStopped => {
                     let usage = self.agent_finished();
@@ -1845,7 +1848,7 @@ impl Services {
                     Ok(generate::Outcome::Done(generated)) => {
                         state.imports.push((project, generated.path));
                         state.message = Some("Made with Higgsfield. Find it in Files.".into());
-                        if let Some(crate::capture::GenerateShot::Finished { done, .. }) =
+                        if let Some(crate::app::capture::GenerateShot::Finished { done, .. }) =
                             &mut state.capture
                         {
                             *done = true;

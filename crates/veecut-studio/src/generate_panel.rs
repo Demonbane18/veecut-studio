@@ -107,7 +107,7 @@ pub(crate) struct GeneratePanel {
     pub error: Option<String>,
     pub message: Option<String>,
     pub imports: Vec<(PathBuf, PathBuf)>,
-    pub capture: Option<crate::capture::GenerateShot>,
+    pub capture: Option<crate::app::capture::GenerateShot>,
     sign_out: bool,
     project: PathBuf,
     shape: [u32; 2],
@@ -232,10 +232,10 @@ impl GeneratePanel {
             return false;
         }
         match self.capture {
-            Some(crate::capture::GenerateShot::Quote) => {
+            Some(crate::app::capture::GenerateShot::Quote) => {
                 self.quote.value.is_some() || self.error.is_some()
             }
-            Some(crate::capture::GenerateShot::Finished { done, .. }) => done,
+            Some(crate::app::capture::GenerateShot::Finished { done, .. }) => done,
             _ => true,
         }
     }
@@ -250,12 +250,12 @@ impl GeneratePanel {
             return Some(Action::Models);
         }
         match &mut self.capture {
-            Some(crate::capture::GenerateShot::Quote)
+            Some(crate::app::capture::GenerateShot::Quote)
                 if self.quote.value.is_none() && self.error.is_none() =>
             {
                 Some(Action::Quote)
             }
-            Some(crate::capture::GenerateShot::Finished { requested, .. }) if !*requested => {
+            Some(crate::app::capture::GenerateShot::Finished { requested, .. }) if !*requested => {
                 *requested = true;
                 match self.jobs.first() {
                     Some(job) => Some(Action::Resume(job.job_id.clone())),

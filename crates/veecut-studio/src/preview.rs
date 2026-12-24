@@ -265,7 +265,7 @@ impl Studio {
         let shape = doc.project.canvas.aspect_name();
         let caret = Icon::CARET_DOWN.size(12.0);
         let button = ui.add(egui::Button::new((shape.as_str(), caret)));
-        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Shape"));
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Video shape"));
         let mut chosen = None;
         kit::menu(&button, |ui| {
             for (icon, aspect, words) in [

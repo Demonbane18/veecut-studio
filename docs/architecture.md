@@ -1667,7 +1667,8 @@ space. The far, middle and near disc go on to another of five arrangements when 
 (at most every 2.2 s), the near one farther and faster, and drift in between, so no second stands
 still. `subjects::topic` picks one of nine palettes by the things that are named; the letters of the
 script pick the first arrangement, and the palette when nothing is named. The track is drawn only
-where no main clip plays, has no length (`Project::duration` leaves it out) and records no click target.
+where no main clip plays and while the backdrop is a gradient, has no length (`Project::duration`
+leaves it out), records no click target, and its shapes are round in every canvas.
 Three flat shapes cost far less time and room than a light effect: 22 s in 1080x1920 is about 1.8 MB.
 
 #### What to search for (`recipes/subjects.rs`, `recipes/finding.rs`)

@@ -95,12 +95,10 @@ fn keys(starts: &[f64], total: f64, layer: usize, first: usize, aspect: f32) -> 
         let (x, y, size) = (mix(from.0, to.0), mix(from.1, to.1), mix(from.2, to.2));
         // Larger where the sides are far apart.
         let scale = size * if aspect > 1.0 { 1.4 } else { 1.0 };
-        // The shape fills the canvas; this makes it round.
         Key {
             x: x * mirrored,
             y,
             scale,
-            scale_x: 1.0 / aspect,
             ease: Ease::Linear,
             ..Key::default()
         }
@@ -144,7 +142,7 @@ pub(crate) fn lay(p: &mut Project, words: &[&str], starts: &[f64], total: f64) -
     let items = palette[1..].iter().enumerate().map(|(layer, &(from, to))| {
         let shape = Shape {
             kind: ShapeKind::Ellipse,
-            // The whole canvas, so that nothing else makes room for it.
+            // The whole canvas, so that nothing else makes room for it. Drawing makes it round.
             frame: None,
             fill: Some(Fill::Gradient {
                 from,

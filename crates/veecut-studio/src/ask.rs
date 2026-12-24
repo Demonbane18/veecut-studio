@@ -766,7 +766,13 @@ impl Studio {
         let Some(kind) = self.services.agent else {
             if self.reader() == Some(Reader::VeeCut) && !self.ask.narrow {
                 ui.add_space(7.0);
-                ui.small(egui::RichText::new("Free, on this computer").color(theme::TEXT_MUTED));
+                let steps = self.here().unwrap_or_default();
+                let words = if steps.iter().any(|step| actions::goes_online(&step.action)) {
+                    "Asks free picture sites"
+                } else {
+                    "Free, on this computer"
+                };
+                ui.small(egui::RichText::new(words).color(theme::TEXT_MUTED));
             }
             return;
         };

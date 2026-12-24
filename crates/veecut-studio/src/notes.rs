@@ -321,7 +321,12 @@ impl Note {
     /// What it cost, as far as anybody knows.
     pub fn price(&self) -> String {
         let Some(agent) = self.agent else {
-            return "Free, on this computer".into();
+            let online = |step: &Step| actions::goes_online(&step.action);
+            return if self.steps.iter().any(online) {
+                "Free, from picture sites".into()
+            } else {
+                "Free, on this computer".into()
+            };
         };
         match (self.cost, agent.cost_note()) {
             (Some(cost), Some(what)) => format!("${cost:.2} {what}"),

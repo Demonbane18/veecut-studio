@@ -194,12 +194,14 @@ pub(crate) fn render_at(
     let filled = (project.tracks.iter())
         .filter(|track| track.kind == TrackKind::Main && !track.hidden)
         .any(|track| track.items.iter().any(|item| item.contains(f.t)));
+    // Another background somebody chose takes the place of all of it.
+    let own_backdrop = matches!(project.canvas.backdrop, Some(Backdrop::Gradient { .. }));
     for (ti, track) in overlays() {
         if behind == Some(ti) {
             gfx.draw_behind(project, f.t, &mut pixmap.as_mut());
         }
         let scenery = track.id == SCENERY;
-        if scenery && filled {
+        if scenery && (filled || !own_backdrop) {
             continue;
         }
         // A click goes through it.
@@ -212,18 +214,25 @@ pub(crate) fn render_at(
                 ItemBody::Clip(_) => {
                     draw_overlay(&mut pixmap, &f, &track.items, i, pool, scratch, gfx)?
                 }
-                ItemBody::Shape(shape) => layer::draw_shape(
-                    &mut pixmap,
-                    item,
-                    shape,
-                    math::pose_at(item, f.t - item.start),
-                    animation_at(item, shape.anim, f.t),
-                    &mut scratch.rgba,
-                    &mut scratch.wipe,
-                    f.t,
-                    fps,
-                    gfx,
-                ),
+                ItemBody::Shape(shape) => {
+                    let mut pose = math::pose_at(item, f.t - item.start);
+                    if scenery {
+                        // It fills the canvas; this keeps it round in every shape of the video.
+                        pose.scale_x *= f.h as f32 / f.w as f32;
+                    }
+                    layer::draw_shape(
+                        &mut pixmap,
+                        item,
+                        shape,
+                        pose,
+                        animation_at(item, shape.anim, f.t),
+                        &mut scratch.rgba,
+                        &mut scratch.wipe,
+                        f.t,
+                        fps,
+                        gfx,
+                    )
+                }
                 ItemBody::Adjust(adjust) => {
                     let frame = frame_px(adjust.frame, f.w, f.h);
                     layer::adjust(
@@ -2509,8 +2518,27 @@ mod tests {
         let ends = p.main().items[0].end();
         crate::recipes::lay_scenery(&mut p, &["money"], &[0.0], ends + 2.0).unwrap();
         assert_eq!(rgb(&frame(&p, dir.path(), 0.5), 32, 32), [0, 250, 0]);
-        assert_ne!(rgb(&frame(&p, dir.path(), ends + 1.0), 32, 32), [0, 250, 0]);
+        let after = |p: &Project| frame(p, dir.path(), ends + 1.0);
+        assert_ne!(rgb(&after(&p), 32, 32), [0, 250, 0]);
         assert_eq!(p.duration(), ends);
+        // The bright disc is as wide as it is high, also once the video has another shape.
+        p.canvas.width = 128;
+        let wide = after(&p);
+        let bright = |x: u32, y: u32| rgb(&wide, x, y)[0] > 150;
+        let across = (0..64)
+            .map(|y| (0..128).filter(|&x| bright(x, y)).count())
+            .max();
+        let down = (0..128)
+            .map(|x| (0..64).filter(|&y| bright(x, y)).count())
+            .max();
+        assert!(
+            down.unwrap().abs_diff(across.unwrap()) <= 1,
+            "{across:?} {down:?}"
+        );
+        // A plain background somebody chooses is plain.
+        p.canvas.backdrop = None;
+        p.canvas.background = crate::project::Color::WHITE;
+        assert!(after(&p).data().iter().all(|value| *value == 255));
     }
 
     #[test]

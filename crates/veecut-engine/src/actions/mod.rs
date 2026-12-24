@@ -242,6 +242,11 @@ pub fn find(id: &str) -> Option<&'static Action> {
     all().iter().find(|action| action.id == id)
 }
 
+/// Whether an action asks a site on the web for something. Every other one stays on this computer.
+pub fn goes_online(action: &str) -> bool {
+    action == "find_pictures"
+}
+
 /// A run in progress: the working copy and what to report about it.
 struct Edit<'a> {
     scene: &'a Scene<'a>,

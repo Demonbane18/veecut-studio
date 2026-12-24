@@ -1390,6 +1390,12 @@ pub fn used_assets(project: &Project) -> BTreeSet<&str>;
 // that mention copyright, and Archive items with no licence outside Prelinger, are flagged too.
 
 // sfx: a synthesized sound kit and its placement grammar
+/// Music VeeCut plays itself (`beds.rs`), about -18 LUFS. The bars stretch a little so that the last
+/// chord falls where it has to and rings out to the end. A long bed is one round of its chords copied:
+/// the second round already has the first one ringing in it, so there is no seam.
+pub enum Bed { Pads, Plucks, Beat }
+pub fn bed(folder: &Path, bed: Bed, seconds: f64) -> Result<PathBuf>;   // 48 kHz stereo WAV of exactly that length
+pub fn lay_bed(ws: &Workspace, project: &mut Project, dir: &Path, bed: Bed) -> Result<PathBuf>;   // under the whole edit, in its media/ folder
 pub enum Sound {
     Click, Tick, PaneClick, Swish, Glitch, Riser, SubTone, SubBoom, Impact, Hit, Outro,
     Chiptune, Coin, Blip, TonalPop, Shimmer, ForestNight, HeartThud, BreathIn, BreathOut, TwigSnap,
@@ -2293,6 +2299,11 @@ veecut schema [OP]                    every op with its fields and types, one li
                                       schema; --json without OP is the full JSON schema
 veecut undo / veecut redo
 veecut render [--final] [--aspect A] [--range A-B] [--out FILE]
+veecut render --audio FILE [--range A-B]   the sound alone as .mp3, .m4a or .wav
+veecut record [--seconds N] [--at T] [--microphone NAME] | --list
+                                      a voice-over from the microphone after a count of three; people only
+veecut music [pads|plucks|beat] [--seconds N --out FILE.wav]
+                                      built-in music under the whole edit, or in a file; without a name the list
                                       draft to outbox/<slug>-v<n>.mp4, final to outbox/<slug>-final.mp4
                                       optional shape suffix before .mp4: -9x16, -16x9, -4x5 or -1x1;
                                       --range defaults to -v<n>[-shape]-section.mp4, even with --final.

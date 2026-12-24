@@ -116,6 +116,14 @@ VeeCut synthesizes its sound kit and writes the WAVs to `.veecut/sfx/v3/`. `veec
 
 The documentary edit places each hit 8 ms after its picture change at a fixed level under your voice (clicks 4.5 dB under). Other recipes use your files from `my-sounds/sfx/` when text lands, or the kit's tick when that folder is empty.
 
+## Built-in music
+
+VeeCut plays three calm beds itself: `veecut music pads` (soft chords), `plucks` (a gentle string) and `beat` (light drums and electric piano). A bed is made for the length of your edit and ends with a last chord, so run the command again after you change the length. Nobody holds rights in this music. `veecut music pads --seconds 30 --out intro.wav` saves one as a file.
+
+## Voice-overs from your microphone
+
+`veecut record` counts to three, records until you press Enter, and puts the take on the voice track after the one before; `--at 12` puts it at 12 seconds. Music under it goes down. Wear headphones when the video plays while you talk. The recordings are in the project's `media/` folder.
+
 ## The words check
 
 `veecut qa outbox/<slug>-v1.mp4 --words` transcribes the render again and compares it with your transcript. It lists words that went missing or came back different, and says whether a cut sits within 0.25 s or a sound or music clip starts within 0.15 s of each. Run it before a final: a click or the bed can mask a short word. It runs locally unless your config picked Groq.

@@ -24,6 +24,7 @@ use veecut_engine::workspace::Conflict;
 use crate::commands::*;
 use crate::generate_cmd::{check_agent_may_spend, check_agent_may_use};
 use crate::schema_cmd::{SchemaArgs, schema};
+use crate::sfx_cmd::MusicArgs;
 
 const SUPPORTED: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 const LATEST: &str = "2025-06-18";
@@ -180,6 +181,11 @@ fn tools() -> &'static [Tool] {
                 name: "ops",
                 description: "Apply Editor API operations atomically. Use add_item for shapes, adjustment layers or items with keyframed motion, effects and blending. Times are timeline seconds. `schema` lists the operations and their fields.",
                 schema: input_schema::<OpsCallArgs>(),
+            },
+            Tool {
+                name: "music",
+                description: "Put music VeeCut plays itself under the whole edit, in place of its music: pads (calm chords), plucks (a gentle string) or beat (light drums and piano). Nobody holds rights in it, and it ends when the edit does, so call it again after the length changed. It goes down while somebody speaks. Without a name: what there is.",
+                schema: input_schema::<MusicArgs>(),
             },
             Tool {
                 name: "add",
@@ -583,6 +589,7 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
     match name {
         "status" => project_call(ws, args, Ctx::status),
         "add" => project_call(ws, args, Ctx::add),
+        "music" => project_call(ws, args, Ctx::music),
         "relink" => project_call(ws, args, |ctx, mut args: RelinkArgs| {
             args.folders = args
                 .folders

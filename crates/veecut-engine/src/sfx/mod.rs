@@ -5,8 +5,10 @@
 //! under the voice) and the bed rules (a fixed trim under the voice, cut rather than ducked) come
 //! from NextPhase Editor V1's published measurements. None of its sounds or code are used.
 
+mod beds;
 mod synth;
 
+pub use beds::{BED_LUFS, Bed, bed, lay_bed};
 pub(crate) use synth::{Biquad, Pass};
 
 use std::collections::HashMap;

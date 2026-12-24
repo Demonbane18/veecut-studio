@@ -139,6 +139,9 @@ enum Command {
         #[arg(long)]
         regenerate: bool,
     },
+    /// Put calm music under the edit that VeeCut plays itself: pads, plucks or beat. No rights to
+    /// clear, and it ends with the edit.
+    Music(sfx_cmd::MusicArgs),
     /// Search free, licence-tracked footage and pictures; numbered results and a contact sheet.
     Find(footage_cmd::FindArgs),
     /// Download a found file into footage/ and add it to the project with its licence.
@@ -192,6 +195,10 @@ fn main() -> ExitCode {
         Command::Style { command } => Ctx::open(ws).and_then(|c| c.style(command)),
         Command::Skills { command } => skills(ws, command, &mut progress),
         Command::Sfx { regenerate } => Ctx::open(ws).and_then(|c| c.sfx(regenerate)),
+        Command::Music(args) if args.name.is_some() && args.out.is_none() => {
+            open_project().and_then(|c| c.music(args))
+        }
+        Command::Music(args) => Ctx::open(ws).and_then(|c| c.music(args)),
         Command::Find(args) => Ctx::open(ws).and_then(|c| c.find(args)),
         Command::Fetch(args) => open_project().and_then(|c| c.fetch(args, &mut progress)),
         Command::Sources(args) => open_project().and_then(|c| c.sources(args)),

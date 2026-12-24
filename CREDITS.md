@@ -106,7 +106,7 @@ A clip's clean-up uses [nnnoiseless](https://github.com/jneem/nnnoiseless) by Jo
 
 ## Sound effects
 
-The sound kit in `.veecut/sfx/` is synthesized by VeeCut's own code. It contains no recorded or third-party samples.
+The sound kit in `.veecut/sfx/` and the music of `veecut music` are synthesized by VeeCut's own code. They contain no recorded or third-party samples, and the music follows no existing song.
 
 ## Sample recording
 

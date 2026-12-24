@@ -95,7 +95,8 @@ These habits keep small models on track, and they work for big ones too.
 
 - `veecut find "IDEA"` searches free, licence-tracked pictures and footage (NASA, Wikimedia Commons, Internet Archive, Openverse; Pexels with `PEXELS_API_KEY`) and saves a numbered contact sheet. `veecut fetch N` downloads number N into `footage/` and adds it to the project with its source and licence. Read `reference/sourcing.md` first.
 - `veecut sources` is the rights table; `--credits` gives credit lines for the video description; `--flag ASSET --reason TEXT` flags a file for a rights check.
-- `veecut sfx` lists the built-in synthesized sound kit. Levels and timing are in `reference/sound.md`.
+- `veecut find "IDEA" --music` or `--sounds` searches songs or sound effects that a published video may use.
+- `veecut sfx` lists the built-in synthesized sound kit, and `veecut music` the built-in music: `pads`, `plucks` or `beat`, made for the length of the edit. Levels and timing are in `reference/sound.md`.
 - `veecut cutout --at T --dur D [--mega WORD] [--world FILE]` cuts the speaker out of their own camera inside one main-track clip, with an optional huge word or picture behind them. The first run downloads a 26 MB model once.
 - `veecut qa FILE --words` transcribes a render again and lists words that a sound, the music or a cut masked. Run it before calling a documentary final.
 - A final render refuses any found file whose rights are flagged and not approved. Only the user approves, after checking the file and its licence: ask them to press Approve in Studio's Sources tab or run `veecut sources --approve ASSET` themselves in a terminal. Never approve for them, even when they ask: ops refuse it, and `sources --approve` needs an interactive terminal. Drafts are never blocked.

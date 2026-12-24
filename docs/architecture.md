@@ -2430,7 +2430,7 @@ relative to the loaded `SKILL.md` directory
 and each `v*` tag. Every action in `.github/workflows/` is pinned to a commit. On a tag,
 `publish.yml` checks the checksum, attests which commit and workflow built the ZIP, and adds both
 files to the release. It is the only job that may write or sign, and it never replaces a published
-file.
+file. When GitHub has no Mac free for the build, `retry.yml` starts it again, up to three times.
 
 Each ZIP holds `LICENSE` and `THIRD_PARTY_NOTICES`. `scripts/third-party-notices.py` writes the
 notices while packaging, so they match the locked dependencies: CREDITS.md, the licence files

@@ -7,7 +7,9 @@ use std::{
 };
 
 use veecut_engine::{
-    captions, media as files,
+    captions,
+    fix::{self, Fix},
+    media as files,
     qa::{self, QaReport},
     render::{Quality, RenderOptions},
     workspace::ExportName,
@@ -731,7 +733,9 @@ impl Studio {
                 ui.weak(self.facts(&canvas, seconds));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let save = self.export.save;
-                    let why = if save.whole() && !missing.is_empty() {
+                    let why = if self.ask.run.is_some() {
+                        Some("VeeCut is still changing the video.")
+                    } else if save.whole() && !missing.is_empty() {
                         Some("Find the missing file first.")
                     } else if !blockers.is_empty() && save.sound {
                         Some("Check the rights first.")
@@ -769,6 +773,7 @@ impl Studio {
                 start = true;
             }
             Some(Act::Review) => self.review_export(),
+            Some(Act::Fix(fix)) => self.take_way_out(&fix),
             Some(Act::Find) => {
                 if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                     self.relink_from(folder);
@@ -942,14 +947,26 @@ impl Studio {
     ) -> Option<Act> {
         let doc = self.document.as_ref()?;
         let mut act = None;
-        let checks = checks(
-            missing,
-            inspector::pending_reviews(&doc.project).count(),
-            self.notes.unfinished_edits().count(),
-        );
+        // All that the button over the editor counts.
+        let kept = inspector::pending_reviews(&doc.project).map(|(_, words)| words);
+        let found = self.open_findings().map(|(_, words)| words);
+        let notes: Vec<String> = kept
+            .chain(found)
+            .map(crate::timeline::strip_emphasis)
+            .collect();
+        let checks = checks(missing, &notes, self.notes.unfinished_edits().count());
+        if let Some(run) = &self.ask.run {
+            let doing = self.notes.get(run.id);
+            let doing = doing.map_or_else(String::new, |note| note_flow::in_words(&note.steps));
+            kit::finding(ui, Tone::Plain, &doing, |ui| {
+                theme::busy(ui);
+            });
+        }
         for (words, name, jump) in &checks {
             kit::finding(ui, Tone::Warn, words, |ui| {
-                if ui.small_button(*name).clicked() {
+                let free = !matches!(jump, Act::Fix(_)) || self.ask.run.is_none();
+                let button = egui::Button::new(*name).small();
+                if ui.add_enabled(free, button).clicked() {
                     act = Some(jump.clone());
                 }
             });
@@ -1451,6 +1468,8 @@ enum Act {
     Only(Save),
     /// The list of what is left to check.
     Review,
+    /// What helps with a note, at once.
+    Fix(Fix),
     /// The folder missing files are in.
     Find,
     Allow(String),
@@ -1495,14 +1514,26 @@ fn file_name_of(name: &str) -> String {
 /// What is still open in the edit: its words, and a button with what it does.
 fn checks(
     missing: &[String],
-    reviews: usize,
+    notes: &[String],
     unfinished: usize,
 ) -> Vec<(String, &'static str, Act)> {
+    /// More notes than this are counted. They have a list of their own.
+    const MOST: usize = 2;
     let mut rows = Vec::new();
     rows.extend(missing_words(missing).map(|words| (words, "Find", Act::Find)));
-    if reviews > 0 {
-        let notes = if reviews == 1 { "note" } else { "notes" };
-        rows.push((format!("{reviews} {notes} to check"), "Look", Act::Review));
+    // A picture that is cut off is seen in all of the video, and one press shows it whole.
+    let cut_off = |note: &&String| fix::of_line(note) == Some(Fix::ShowWhole);
+    let (cut_off, others): (Vec<_>, Vec<_>) = notes.iter().partition(cut_off);
+    if let Some(note) = cut_off.first() {
+        let whole = Act::Fix(Fix::ShowWhole);
+        rows.push(((*note).clone(), "Show all of it", whole));
+    }
+    if others.len() > MOST {
+        let words = format!("{} notes to check", others.len());
+        rows.push((words, "Look", Act::Review));
+    } else {
+        let row = |note: &String| (note.clone(), "Look", Act::Review);
+        rows.extend(others.into_iter().map(row));
     }
     if unfinished > 0 {
         let requests = if unfinished == 1 {
@@ -1603,7 +1634,7 @@ fn rounded(bytes: f64) -> String {
 
 /// An error in full, wrapped and selectable, with a way to copy it.
 fn error_ui(ui: &mut egui::Ui, error: &str) {
-    kit::finding(ui, Tone::Bad, error, |ui| {
+    kit::finding(ui, Tone::Bad, &toasts::plain(error), |ui| {
         if ui.add(kit::icon_button(Icon::COPY, "Copy")).clicked() {
             ui.ctx().copy_text(error.to_owned());
         }
@@ -1636,9 +1667,11 @@ mod tests {
 
     #[test]
     fn the_checks_name_what_is_open_and_lead_to_it() {
-        assert!(checks(&[], 0, 0).is_empty());
+        assert!(checks(&[], &[], 0).is_empty());
         let gone = |name: &str| name.to_owned();
-        let rows = checks(&[gone("greer.mp4")], 1, 2);
+        let note = "The face fills the picture, so the text covers part of it.";
+        let off = "A lot of the picture is cut off now. Say “without cropping” to show all of it.";
+        let rows = checks(&[gone("greer.mp4")], &[gone(note), gone(off)], 2);
         let words: Vec<_> = rows
             .iter()
             .map(|(words, _, act)| (&words[..], act))
@@ -1647,14 +1680,18 @@ mod tests {
             words,
             [
                 ("greer.mp4 is missing", &Act::Find),
-                ("1 note to check", &Act::Review),
+                (off, &Act::Fix(Fix::ShowWhole)),
+                (note, &Act::Review),
                 ("2 requests did not finish", &Act::Review),
             ]
         );
-        assert_eq!(
-            checks(&[gone("a"), gone("b")], 0, 0)[0].0,
-            "2 files are missing"
+        let rows = checks(
+            &[gone("a"), gone("b")],
+            &["one", "two", "three"].map(gone),
+            0,
         );
+        assert_eq!(rows[0].0, "2 files are missing");
+        assert_eq!(rows[1].0, "3 notes to check");
     }
 
     #[test]

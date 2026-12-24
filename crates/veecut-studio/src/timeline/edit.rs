@@ -802,14 +802,39 @@ pub(crate) fn playing<'a>(
     })
 }
 
-/// The same changes, but a layer that gets slower and has no room for it on its track moves to
-/// one that has.
+/// The title a change puts an effect on that is not on an overlay track yet, which is where text
+/// with an effect is drawn.
+fn dressed<'a>(project: &'a Project, change: &Op) -> Option<&'a Item> {
+    let Op::Patch { item, patch } = change else {
+        return None;
+    };
+    patch.get("effects")?.as_array()?.first()?;
+    let (track, index) = project.find(item)?;
+    let track = &project.tracks[track];
+    (track.kind == TrackKind::Text).then(|| &track.items[index])
+}
+
+/// The same changes, but what has no room for them where it is moves to a track that has: a layer
+/// that gets slower, and a title that gets an effect.
 pub(crate) fn with_room(project: &Project, changes: Vec<Op>) -> Vec<Op> {
-    if !(changes.iter()).any(|change| matches!(change, Op::SetSpeed { .. })) {
+    if !(changes.iter())
+        .any(|change| matches!(change, Op::SetSpeed { .. }) || dressed(project, change).is_some())
+    {
         return changes;
     }
     let edit = worked(project, |p| {
         for change in &changes {
+            if let Some(title) = dressed(p, change) {
+                let (id, start, end) = (title.id.clone(), title.start, title.end());
+                let track = ops::free_track(p, TrackKind::Overlay, "Text", start, end)?;
+                let to = Op::Move {
+                    item: id,
+                    start: None,
+                    track: Some(track),
+                    index: None,
+                };
+                ops::apply(p, &to)?;
+            }
             if let Op::SetSpeed { item: id, speed } = change
                 && let Some((track, index)) = p.find(id).filter(|(track, _)| *track > 0)
                 && let item = &p.tracks[track].items[index]

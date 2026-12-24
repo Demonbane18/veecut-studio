@@ -236,13 +236,15 @@ fn main_track<'a>(
     // The end of the last kept stretch, while nothing new came after it.
     let mut last = Some(0.0);
     let mut latest: f64 = 0.0;
+    // In a crossfade the clip before goes on under this one.
+    let overlap = |item: &Item| item.clip().map_or(0.0, |clip| clip.overlap());
     for item in &new.main().items {
         let Some(was) = origin(new.main(), item) else {
             last = None;
             continue;
         };
         let piece = piece(was, item);
-        if piece.from < latest - SAME {
+        if piece.from < latest - overlap(was).max(overlap(item)) - SAME {
             swapped.insert(item.id.clone());
         }
         if let Some(end) = last {
@@ -487,6 +489,51 @@ mod tests {
         // A marker or a new name moves nothing.
         let (_, diff) = after(&old, &[patch("/name", "Other".into())]);
         assert!(diff.landing.is_none() && diff.changed.is_empty());
+    }
+
+    #[test]
+    fn after_a_crossfade_only_what_changed_is_marked() {
+        let crossfade = |id: &str, seconds: f64| Op::Patch {
+            item: id.into(),
+            patch: serde_json::json!({
+                "transition": { "kind": "crossfade", "duration": seconds }
+            }),
+        };
+        let title = Op::AddText {
+            text: "Space weather".into(),
+            start: 5.0,
+            duration: 2.0,
+            preset: Default::default(),
+            position: None,
+            style: None,
+            anim_in: None,
+            anim_out: None,
+            track: None,
+        };
+        let mut old = edit();
+        ops::apply_all(
+            &mut old,
+            &[crossfade("clip-1", 0.5), crossfade("clip-2", 0.5)],
+        )
+        .unwrap();
+        let ends = |project: &Project, n: usize| project.main().items[n].end();
+        assert!(
+            ends(&old, 0) > old.main().items[1].start + 0.4,
+            "they overlap"
+        );
+        let (new, diff) = after(&old, std::slice::from_ref(&title));
+        let titles = new.track_of_kind(TrackKind::Text).unwrap();
+        let added = new.tracks[titles].items[0].id.clone();
+        assert_eq!(diff.changed, HashSet::from([added]));
+        assert!(diff.seams.is_empty());
+        // Clips that change places are still told apart from ones that overlap.
+        let first = Op::Move {
+            item: "clip-2".into(),
+            start: None,
+            track: None,
+            index: Some(0),
+        };
+        assert!(!after(&old, &[first]).1.changed.is_empty());
     }
 
     #[test]

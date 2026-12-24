@@ -699,8 +699,18 @@ impl Studio {
         }
         let note = self.notes.get(id).context(GONE)?;
         let first = note.steps.first();
+        let note_steps: Vec<String> = note.steps.iter().map(|s| s.action.clone()).collect();
         self.ask.last = first.and_then(|step| Some(actions::find(&step.action)?.group));
-        self.ask.findings.extend(done.warnings.iter().cloned());
+        // Asked for again, it is only the last answer that counts.
+        let again = |note: u64| {
+            let steps = self.notes.get(note).map_or(&[][..], |old| &old.steps);
+            let mut steps = steps.iter();
+            steps.any(|old| note_steps.contains(&old.action))
+        };
+        self.ask.findings.retain(|finding| !again(finding.note));
+        let words = done.warnings.iter().cloned();
+        let found = words.map(|words| ask::Finding { words, note: id });
+        self.ask.findings.extend(found);
         let before = doc.project.clone();
         let (path_before, path_after) = (note.before(doc.dir()), note.after(doc.dir()));
         if done.project == before {

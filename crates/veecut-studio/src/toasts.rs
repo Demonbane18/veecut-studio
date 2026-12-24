@@ -1,7 +1,10 @@
-//! Messages over the lower left of the picture, each one sentence with what can be done about
-//! it. What went well leaves by itself; an error, missing files and an edit that could not be
-//! saved stay until they are dealt with or closed.
+//! Messages, each one sentence with what can be done about it. They stand in the free middle of
+//! the tool row, where they cover nothing, the newest one alone. In a narrow window that is under
+//! the tools, over the times. What went well leaves by itself; an error, missing files and an edit
+//! that could not be saved stay until they are dealt with or closed.
 use std::collections::VecDeque;
+
+use veecut_engine::actions::NothingToDo;
 
 use super::*;
 use crate::{icons::Icon, kit, kit::Tone};
@@ -30,10 +33,87 @@ impl Status {
     }
 }
 
+/// Something that did not work, as a person reads it and as it was said.
+struct Trouble {
+    says: String,
+    all: String,
+    at: Instant,
+}
+
 #[derive(Default)]
 pub(super) struct Notices {
     status: Option<Status>,
-    errors: VecDeque<String>,
+    errors: VecDeque<Trouble>,
+    /// What the tools leave free of their row, in this frame.
+    pub(super) gap: Option<egui::Rect>,
+}
+
+/// The least the middle of the tool row needs for a message.
+const LEAST: f32 = 380.0;
+
+/// Which message stands alone in the tool row.
+#[derive(Clone, Copy, PartialEq)]
+enum Line {
+    Status,
+    Error,
+    Waiting,
+}
+
+/// `message` without what is for programmers: the engine says which op it was and where in the
+/// file, and it calls things by their ids. What comes before that stays.
+pub(super) fn plain(message: &str) -> String {
+    const CODE: [&str; 17] = [
+        "at /",
+        "path \"/",
+        "would leave the project invalid",
+        "patch field",
+        "overlay track",
+        "main-track",
+        "text-track",
+        "src_in",
+        "invalid type",
+        "missing field",
+        "unknown field",
+        "unknown variant",
+        " column ",
+        "exit status",
+        "ffmpeg failed",
+        "ffprobe failed",
+        "panicked",
+    ];
+    const IDS: [&str; 10] = [
+        "clip", "text", "cap", "effect", "sticker", "shape", "asset", "overlay", "adjust", "look",
+    ];
+    let numbered = |word: &str, before: &str| {
+        let rest = word.strip_prefix(before).and_then(|w| w.strip_prefix('-'));
+        rest.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let code = |part: &str| {
+        // "op 1 (patch)", "add_item", "text-1"
+        let op = part.strip_prefix("op ").unwrap_or_default();
+        op.starts_with(|c: char| c.is_ascii_digit())
+            || part.contains('`')
+            || CODE.iter().any(|sign| part.contains(sign))
+            || part.split_whitespace().any(|word| {
+                let word = word.trim_matches(|c: char| c != '_' && !c.is_alphanumeric());
+                let op = || {
+                    ["add_", "set_", "cut_"]
+                        .iter()
+                        .any(|op| word.starts_with(op))
+                };
+                // With a dot it is a file.
+                !word.contains('.') && (op() || IDS.iter().any(|id| numbered(word, id)))
+            })
+    };
+    let parts: Vec<&str> = message.split(": ").collect();
+    let read = parts.iter().take_while(|part| !code(part)).count();
+    if read == parts.len() {
+        return message.to_owned();
+    }
+    if read == 0 {
+        return "That did not work. Nothing changed.".into();
+    }
+    format!("{}.", parts[..read].join(": ").trim_end_matches('.'))
 }
 
 impl Notices {
@@ -41,15 +121,26 @@ impl Notices {
         self.status = None;
     }
 
-    fn error(&mut self, message: String) {
-        if !self.errors.contains(&message) {
-            self.errors.push_back(message);
+    fn error(&mut self, says: String, all: String) {
+        if !self.errors.iter().any(|error| error.all == all) {
+            let at = Instant::now();
+            self.errors.push_back(Trouble { says, all, at });
         }
     }
 
-    /// The oldest error still showing.
+    /// The oldest error still showing, as it was said.
     pub(super) fn first_error(&self) -> Option<&str> {
-        self.errors.front().map(String::as_str)
+        self.errors.front().map(|error| error.all.as_str())
+    }
+
+    /// The newest one. What only waits for an answer comes last.
+    fn newest(&self) -> Line {
+        match (&self.status, self.errors.back()) {
+            (Some(status), Some(error)) if status.at < error.at => Line::Error,
+            (Some(_), _) => Line::Status,
+            (None, Some(_)) => Line::Error,
+            (None, None) => Line::Waiting,
+        }
     }
 }
 
@@ -63,12 +154,27 @@ enum Act {
 
 impl Studio {
     pub(super) fn notice(&mut self, message: impl Into<String>) {
-        self.notices.error(message.into());
+        let message = message.into();
+        self.notices.error(plain(&message), message);
+    }
+
+    /// Says `says` about something the engine refused. Copy has what it said itself.
+    pub(super) fn trouble(&mut self, says: impl Into<String>, error: &anyhow::Error) {
+        self.notices.error(says.into(), format!("{error:#}"));
+    }
+
+    /// Says why something was not done. That it is like that already is no error.
+    pub(super) fn refused(&mut self, error: &anyhow::Error) {
+        if error.is::<NothingToDo>() {
+            self.post_status(StatusKind::Status, error.to_string());
+        } else {
+            self.notice(format!("{error:#}"));
+        }
     }
 
     pub(super) fn post_status(&mut self, kind: StatusKind, message: impl Into<String>) {
         self.notices.status = Some(Status {
-            message: message.into(),
+            message: plain(&message.into()),
             kind,
             at: Instant::now(),
             exported: false,
@@ -86,41 +192,65 @@ impl Studio {
     pub(super) fn toasts(&mut self, ctx: &egui::Context) {
         self.find_missing(ctx);
         let window = ctx.content_rect();
-        let corner = match self.drops.picture {
-            Some(player) if self.document.is_some() => {
-                let below = if self.expanded_preview {
-                    preview::CONTROLS
-                } else {
-                    preview::CONTROLS + self.ask_height() + 8.0
-                };
-                player.left_bottom() + egui::vec2(8.0, -below - 8.0)
+        // Under a window the tools are out of reach.
+        let covered =
+            self.in_dialog() || self.comparison.is_some() || self.caption_review.is_some();
+        let gap = self.notices.gap.take();
+        let gap = gap.filter(|_| !covered && self.document.is_some());
+        let (pivot, place, width) = match gap {
+            Some(gap) if gap.width() >= LEAST => {
+                // As tall as the row with one line. More of them go on over the times.
+                let top = egui::pos2(gap.center().x, gap.top());
+                (egui::Align2::CENTER_TOP, top, gap.width())
             }
-            _ => window.left_bottom() + egui::vec2(12.0, -12.0),
+            Some(gap) => {
+                let top = gap.right_bottom() + egui::vec2(0.0, 2.0);
+                let width = (gap.right() - window.left() - 24.0).min(460.0);
+                (egui::Align2::RIGHT_TOP, top, width)
+            }
+            None => {
+                let corner = match self.drops.picture {
+                    Some(player) if self.expanded_preview => {
+                        player.left_bottom() + egui::vec2(8.0, -preview::CONTROLS - 8.0)
+                    }
+                    _ => window.left_bottom() + egui::vec2(12.0, -12.0),
+                };
+                (egui::Align2::LEFT_BOTTOM, corner, 460.0)
+            }
         };
-        // Room for the icon, the buttons and the cross beside the words.
-        let room = (window.right() - corner.x - 230.0).clamp(150.0, 320.0);
+        self.notices
+            .status
+            .take_if(|status| !status.active(Instant::now()));
+        let line = gap.map(|_| self.notices.newest());
+        let shows = |wanted| line.is_none_or(|line| line == wanted);
+        // The icon, the cross and what else stands beside the words.
+        let room = (width - 110.0).max(150.0);
         let mut act = None;
         let area = egui::Area::new(egui::Id::unique("toasts"))
             .kind(egui::UiKind::Popup)
             .order(egui::Order::Tooltip)
-            .pivot(egui::Align2::LEFT_BOTTOM)
-            .fixed_pos(corner)
+            .pivot(pivot)
+            .fixed_pos(place)
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 // What waits to be dealt with waits for the window over the editor too.
-                if !self.in_dialog() {
-                    act = self.edit_toast(ui, room).or(self.missing_toast(ui, room));
+                if !self.in_dialog() && shows(Line::Waiting) {
+                    act = self.edit_toast(ui, room - 70.0);
+                    if act.is_none() && (line.is_none() || self.unsaved.is_none()) {
+                        act = self.missing_toast(ui, width - 320.0);
+                    }
                 }
-                self.error_toast(ui, room);
+                if shows(Line::Error) {
+                    self.error_toast(ui, room);
+                }
                 if let Some(work) = self.work_line().filter(|_| self.document.is_none()) {
                     kit::toast(ui, Tone::Plain, &work, room, |ui| {
                         theme::busy(ui);
                     });
                 }
-                self.notices
-                    .status
-                    .take_if(|status| !status.active(Instant::now()));
-                if let Some(status) = self.notices.status.take() {
+                if shows(Line::Status)
+                    && let Some(status) = self.notices.status.take()
+                {
                     let tone = match status.kind {
                         StatusKind::Status => Tone::Plain,
                         StatusKind::Success => Tone::Good,
@@ -163,13 +293,13 @@ impl Studio {
 
     /// The oldest error, in full, with a way to copy it.
     fn error_toast(&mut self, ui: &mut egui::Ui, room: f32) {
-        let Some(message) = self.notices.errors.front() else {
+        let Some(error) = self.notices.errors.front() else {
             return;
         };
         let more = self.notices.errors.len() - 1;
-        let close = kit::toast(ui, Tone::Bad, message, room, |ui| {
+        let close = kit::toast(ui, Tone::Bad, &error.says, room, |ui| {
             if ui.add(kit::icon_button(Icon::COPY, "Copy")).clicked() {
-                ui.ctx().copy_text(message.clone());
+                ui.ctx().copy_text(error.all.clone());
             }
             if more > 0 {
                 kit::badge(ui, &format!("+{more}"));
@@ -194,6 +324,7 @@ impl Studio {
 
     /// Names the media the open project cannot find.
     fn missing_toast(&self, ui: &mut egui::Ui, room: f32) -> Option<Act> {
+        let room = room.max(150.0);
         let missing = &self.missing.as_ref()?.1;
         let one = match missing.as_slice() {
             [] => return None,
@@ -326,6 +457,60 @@ impl Studio {
     }
 }
 
+#[cfg(all(test, unix))]
+mod on_screen {
+    use super::super::tests::Rig;
+    use super::*;
+    use crate::{services::isolated, testing::find};
+
+    #[test]
+    fn messages_stand_clear_of_the_picture_and_the_newest_one_shows() {
+        let name = "messages_stand_clear_of_the_picture_and_the_newest_one_shows";
+        if !isolated(module_path!(), name) {
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let ws = Workspace::init(&home.join("videos")).unwrap();
+        let (dir, _) = ws
+            .create_project("Messages", VideoKind::default(), Canvas::landscape())
+            .unwrap();
+        let mut rig = Rig::on(dir.join(PROJECT_FILE));
+        let long = "Could not add the song: this file has no sound in it, or it is one that VeeCut cannot read.";
+        let steady = NothingToDo("This shot is steady already.".into());
+        for size in [[1440.0, 900.0], [1280.0, 800.0], [960.0, 640.0]] {
+            rig.size = size.into();
+            rig.studio.notice(long);
+            for _ in 0..3 {
+                rig.frame(vec![]);
+            }
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, rig.size);
+            let clear = |rig: &Rig, words: &str| {
+                let at = find(&rig.parts, words).unwrap_or_else(|| panic!("no {words:?}"));
+                let player = rig.studio.drops.picture.unwrap();
+                assert!(!player.intersects(at.rect), "{at:?} on {player:?}");
+                assert!(window.contains_rect(at.rect), "{at:?} at {size:?}");
+                for tool in ["Undo", "Split", "Record", "Send"] {
+                    let tool = find(&rig.parts, tool).unwrap();
+                    assert!(!tool.rect.intersects(at.rect), "{at:?} on {tool:?}");
+                }
+            };
+            clear(&rig, long);
+            // Good news is no error, and stands in for the older one while it shows.
+            rig.studio.refused(&steady.clone().into());
+            for _ in 0..3 {
+                rig.frame(vec![]);
+            }
+            clear(&rig, &steady.0);
+            assert!(!rig.sees(long));
+            assert_eq!(rig.studio.notices.errors.len(), 1);
+            rig.studio.notices.status = None;
+            rig.frame(vec![]);
+            clear(&rig, long);
+            rig.studio.notices.errors.clear();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,16 +527,44 @@ mod tests {
             }),
             ..Default::default()
         };
-        notices.error("Could not save.".into());
-        notices.error("Could not save.".into());
-        notices.error("Could not export.".into());
+        for words in ["Could not save.", "Could not save.", "Could not export."] {
+            notices.error(words.into(), words.into());
+        }
         let status = notices.status.as_ref().unwrap();
         assert!(status.active(now + Duration::from_secs(5)));
         assert!(!status.active(now + Duration::from_secs(61)));
-        assert_eq!(
-            notices.errors.pop_front().as_deref(),
-            Some("Could not save.")
-        );
+        assert_eq!(notices.first_error(), Some("Could not save."));
+        notices.errors.pop_front();
         assert_eq!(notices.first_error(), Some("Could not export."));
+    }
+
+    #[test]
+    fn nobody_reads_what_the_engine_says_to_programmers() {
+        let raw = "op 1 (patch): patch would leave the project invalid: at /tracks/2/items/0: item text-1: text-track items can use motion only; put effects and blend on an overlay track";
+        for (message, says) in [
+            (raw.to_owned(), "That did not work. Nothing changed."),
+            (format!("Could not add Neon: {raw}"), "Could not add Neon."),
+            (
+                "at 2x clip-3 would last until 9.000s and run into clip-4".into(),
+                "That did not work. Nothing changed.",
+            ),
+            (
+                "Could not read the sound of my_clip-1.mp4: ffmpeg failed: moov atom not found"
+                    .into(),
+                "Could not read the sound of my_clip-1.mp4.",
+            ),
+        ] {
+            assert_eq!(plain(&message), says);
+        }
+        // What was written for a person stays as it is, names of files and all.
+        for message in [
+            "clip-1.mp4 is missing. Its clips show nothing.",
+            "Could not save the project: No space left on device (os error 28)",
+            "VeeCut needs ffmpeg 5.1 or newer: this one is 4.4.",
+            "Split at 0:04.25.",
+            "Your unsaved edit is in /Users/jp/Movies/text-1.json",
+        ] {
+            assert_eq!(plain(message), message);
+        }
     }
 }

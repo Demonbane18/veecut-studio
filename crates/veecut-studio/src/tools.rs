@@ -164,6 +164,8 @@ impl Studio {
             }
         }
         let more = left.add(kit::tool(Icon::DOTS_THREE, "More"));
+        let free = more.rect.right() + 8.0..=right.min_rect().left() - 8.0;
+        self.notices.gap = Some(egui::Rect::from_x_y_ranges(free, row.y_range()));
         kit::menu(&more, |ui| {
             for (index, group) in std::iter::once(&hidden[..])
                 .filter(|group| !group.is_empty())
@@ -422,7 +424,7 @@ impl Studio {
                     self.selection.retain(|id| doc.project.find(id).is_some());
                 }
             }
-            Err(error) => self.notice(format!("{error:#}")),
+            Err(error) => self.refused(&error),
         }
     }
 

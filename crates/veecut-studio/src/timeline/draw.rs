@@ -19,7 +19,7 @@ use crate::{
     kit,
     landing::Seam,
     notes::{Notes, State},
-    strips::Pictures,
+    strips::{Pictures, stand_in},
     theme::{self, *},
 };
 
@@ -46,7 +46,29 @@ pub(super) struct Ink<'a> {
     pub pps: f32,
     pub waveforms: &'a HashMap<String, Vec<f32>>,
     pub pictures: &'a HashMap<String, Pictures>,
+    /// One picture of each file whose pictures are not read yet.
+    pub cards: &'a HashMap<String, egui::TextureHandle>,
     pub beats: &'a HashMap<String, Beats>,
+}
+
+/// What a file looks like: its pictures, or until they are read the one on its card.
+enum Face<'a> {
+    Pictures(&'a Pictures),
+    Card(&'a egui::TextureHandle),
+}
+
+impl<'a> Face<'a> {
+    fn of(clip: &Clip, ink: &Ink<'a>) -> Option<Self> {
+        let pictures = ink.pictures.get(&clip.asset).map(Self::Pictures);
+        pictures.or_else(|| ink.cards.get(&clip.asset).map(Self::Card))
+    }
+
+    fn paint(&self, painter: &egui::Painter, rect: Rect, clip: &Clip, per_point: f64) {
+        match self {
+            Self::Pictures(pictures) => pictures.paint(painter, rect, clip.src_in, per_point),
+            Self::Card(card) => stand_in(painter, rect, card),
+        }
+    }
 }
 
 /// How one item stands out.
@@ -126,7 +148,7 @@ pub(super) fn item(
         .clip()
         .filter(|_| matches!(kind, TrackKind::Main | TrackKind::Overlay))
         .filter(|_| rect.width() >= PICTURE_FROM)
-        .and_then(|clip| Some((clip, ink.pictures.get(&clip.asset)?)));
+        .and_then(|clip| Some((clip, Face::of(clip, ink)?)));
     // A sticker shows once, before its name.
     let mut name_from = rect.left();
     if let Some((clip, pictures)) = shown.filter(|_| sticker) {
@@ -138,7 +160,7 @@ pub(super) fn item(
         let at = rect.min + Vec2::splat(3.0);
         let once = Rect::from_min_size(at, Vec2::new((side * shape).floor() - 0.5, side));
         let inside = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-        pictures.paint(&inside, once, clip.src_in, 0.0);
+        pictures.paint(&inside, once, clip, 0.0);
         name_from = once.right();
     } else if let Some((clip, pictures)) = shown {
         let bottom = if heard {
@@ -147,7 +169,7 @@ pub(super) fn item(
             rect.bottom()
         };
         let body = rect.with_max_y(bottom);
-        pictures.paint(painter, body, clip.src_in, clip.speed / f64::from(pps));
+        pictures.paint(painter, body, clip, clip.speed / f64::from(pps));
         // The pictures have corners of their own. This covers them.
         let inside = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         let edge = Stroke::new(3.0, BG_PANEL);

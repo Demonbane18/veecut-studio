@@ -879,6 +879,11 @@ pub(crate) fn music_bed(
     Ok(())
 }
 
+/// Whether an edit has something for music to play under.
+pub fn has_content(project: &Project) -> bool {
+    ops::end_without_music(project) > 0.0
+}
+
 /// The music of an edit: the first music file that plays on an audio track.
 pub fn music(project: &Project) -> Option<&Asset> {
     project
@@ -914,7 +919,7 @@ pub fn remove_music(project: &mut Project) -> Result<()> {
 /// there. It ducks when someone speaks in the edit. Does not save.
 pub fn set_music(ws: &Workspace, project: &mut Project, dir: &Path, file: &Path) -> Result<()> {
     remove_music(project)?;
-    if project.duration() <= 0.0 {
+    if !has_content(project) {
         bail!("Add a clip first. Music follows the length of the edit.");
     }
     let ducked = !listen::speakers(project).is_empty();
@@ -959,14 +964,14 @@ fn lay_music(
             project,
             &Op::Patch {
                 item: first,
-                patch: serde_json::json!({ "fade_in": 1.5 }),
+                patch: serde_json::json!({ "fade_in": ops::MUSIC_FADE }),
             },
         )?;
         ops::apply(
             project,
             &Op::Patch {
                 item: last,
-                patch: serde_json::json!({ "fade_out": 1.5 }),
+                patch: serde_json::json!({ "fade_out": ops::MUSIC_FADE }),
             },
         )?;
     }

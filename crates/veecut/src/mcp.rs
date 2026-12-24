@@ -184,7 +184,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "add",
-                description: "Bring files (B-roll footage, music, sound effects, images) into the project as assets; returns their ids for add_clip ops. Paths or names of files in inbox/.",
+                description: "Bring files (B-roll footage, music, sound effects, images) into the project as assets; returns their ids for add_clip ops. Music is laid at once: under the whole edit, faded, repeated to the end of the video and never past it, quieter while someone speaks, instead of the music there. Give a narration role=voice. Paths or names of files in inbox/.",
                 schema: input_schema::<AddArgs>(),
             },
             Tool {

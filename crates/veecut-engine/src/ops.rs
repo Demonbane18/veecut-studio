@@ -22,6 +22,9 @@ pub(crate) use carry::speaks;
 
 const EPS: f64 = 1e-6;
 
+/// Seconds in which music comes in and goes out.
+pub(crate) const MUSIC_FADE: f64 = 1.5;
+
 fn punch() -> f32 {
     1.12
 }
@@ -68,7 +71,8 @@ pub enum Op {
     /// track move along).
     Duplicate { item: String },
     /// Put part of an asset on a track. Defaults: the track that suits the asset's role, the
-    /// end of the main track (or `start`), and the rest of the asset (3 s for images).
+    /// end of the main track (or `start`), and the rest of the asset (3 s for images). Music
+    /// stops where the rest of the edit ends.
     AddClip {
         asset: String,
         #[serde(default)]
@@ -355,6 +359,15 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
                 );
             }
             let mut clip = Clip::new(asset.clone(), *src_in);
+            let dur = if a.role == AssetRole::Music && p.tracks[ti].kind == TrackKind::Audio {
+                let room = music_room(p, start.unwrap_or(0.0))?;
+                if dur > room + EPS {
+                    clip.fade_out = MUSIC_FADE.min(room / 2.0);
+                }
+                dur.min(room)
+            } else {
+                dur
+            };
             clip.frame = *frame;
             if let Some(v) = volume {
                 clip.volume = *v;
@@ -497,6 +510,32 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
             Ok(applied(format!("added track {id}"), vec![id]))
         }
     }
+}
+
+/// Where the edit ends without its music, which plays under it and never makes it longer.
+pub(crate) fn end_without_music(p: &Project) -> f64 {
+    let music = |item: &Item| {
+        let asset = item.clip().and_then(|clip| p.asset(&clip.asset));
+        asset.is_some_and(|asset| asset.role == AssetRole::Music)
+    };
+    (p.tracks.iter().flat_map(|track| &track.items))
+        .filter(|item| !music(item))
+        .map(Item::end)
+        .fold(0.0, f64::max)
+}
+
+/// How long music from `start` can play before the edit ends. An edit that starts from its song
+/// has no end yet.
+fn music_room(p: &Project, start: f64) -> Result<f64> {
+    let end = end_without_music(p);
+    if end > 0.0 && start >= end - EPS {
+        bail!("the edit ends at {end:.3}s, so music from {start:.3}s would play over nothing");
+    }
+    Ok(if end > 0.0 {
+        end - start
+    } else {
+        f64::INFINITY
+    })
 }
 
 fn no_item(id: &str) -> anyhow::Error {
@@ -1552,6 +1591,46 @@ mod tests {
         .unwrap();
         assert!((p.tracks[2].items[0].start - 18.0).abs() < EPS);
         assert!((caption_words(&p)[0].1 - 3.0).abs() < EPS);
+    }
+
+    #[test]
+    fn music_ends_with_the_edit() {
+        let mut p = project();
+        let song = Asset {
+            id: "song".into(),
+            kind: AssetKind::Audio,
+            role: AssetRole::Music,
+            duration: 120.0,
+            ..p.assets[0].clone()
+        };
+        p.assets.push(song);
+        let add = |start: f64, duration: Option<f64>| -> Op {
+            serde_json::from_value(serde_json::json!({
+                "op": "add_clip", "asset": "song", "start": start, "duration": duration
+            }))
+            .unwrap()
+        };
+        let mut empty = Project::new("t", p.kind, p.canvas.clone());
+        empty.assets = p.assets.clone();
+        // The whole song, a part that is too long, and a part that fits.
+        for (op, length, fades) in [
+            (add(0.0, None), 20.0, true),
+            (add(12.0, Some(30.0)), 8.0, true),
+            (add(3.0, Some(5.0)), 5.0, false),
+        ] {
+            let done = apply(&mut p, &op).unwrap();
+            let item = p.item(&done.items[0]).unwrap();
+            assert_eq!(item.duration, length);
+            assert_eq!(item.clip().unwrap().fade_out > 0.0, fades);
+            assert_eq!(p.duration(), 20.0);
+        }
+        let before = p.clone();
+        let error = apply(&mut p, &add(20.0, None)).unwrap_err();
+        assert!(format!("{error:#}").contains("20.000s"), "{error:#}");
+        assert_eq!(p, before);
+        // An edit that starts from its song has nothing to end with yet.
+        apply(&mut empty, &add(0.0, None)).unwrap();
+        assert_eq!(empty.duration(), 120.0);
     }
 
     #[test]

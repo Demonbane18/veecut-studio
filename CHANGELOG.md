@@ -12,6 +12,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - VeeCut listens to the same recording only once, also for a new project or under another file name.
 - Several cuts in one list take out the parts you named. Before, each cut moved the ones after it onto other words.
 - A clip that loses its first part in a cut keeps its id.
+- Music never makes the video longer. `veecut add` and the MCP tool `add` put it under the whole edit the way Studio does: faded, repeated to the end and lower while someone speaks.
 - A clip you move to another place takes its captions, titles, overlays, sounds and notes along.
 
 ## [0.3.1](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.1) - 2026-12-24

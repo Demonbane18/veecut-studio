@@ -2209,7 +2209,9 @@ veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE...] 
 veecut status                         kind, length, tracks, items, style sources, drafts, sections, finals, open notes, missing media
                                       are marked MISSING (`missing` ids in --json)
 veecut add FILE... [--role source|broll|music|sfx|voice|image|logo]
-                                      bring files into the project as assets; prints ids for add_clip
+                                      bring files into the project as assets; prints ids for add_clip.
+                                      Music is laid at once by recipes::set_music, as in Studio; add_clip
+                                      ends music where the rest of the edit ends
 veecut relink [--in DIR]... [--dry-run]
 veecut relink --asset ID --file FILE  find missing media by file name (default: under the workspace) and point
                                       the assets at it again, one undo step; a different kind of media, or one

@@ -154,7 +154,8 @@ pub struct AddArgs {
     /// Files to bring into the project (paths, or names of files in inbox/).
     pub files: Vec<PathBuf>,
     /// What they are for: source, broll, music, sfx, voice, image or logo. Default: broll for
-    /// video, image for pictures, music for audio.
+    /// video, image for pictures, music for audio (sfx when it is under 3 s). Music plays under
+    /// the whole edit at once, instead of the music there.
     #[arg(long)]
     pub role: Option<String>,
     #[command(flatten)]
@@ -646,6 +647,9 @@ fn frame_output_path(ws: &Workspace, path: &Path) -> Result<PathBuf> {
     Ok(out)
 }
 
+/// Seconds under which a sound without a role is taken for an effect, not for music.
+const SHORT_SOUND: f64 = 3.0;
+
 pub(crate) const APPROVAL_IS_HUMAN: &str = "Approving or unflagging footage is your decision: use Studio's Sources tab or run `veecut sources --approve` in a terminal.";
 
 /// Every asset's id and resolved file; asset paths are relative to the project folder or absolute.
@@ -1090,24 +1094,41 @@ impl Ctx {
         let mut p = base.clone();
         let mut text = String::new();
         let mut added = Vec::new();
+        let mut song = None;
         for file in &args.files {
             let path = self.input(file)?;
             let info = media::probe(&path)?;
             let role = role.unwrap_or(match info.kind {
                 AssetKind::Video => AssetRole::Broll,
                 AssetKind::Image => AssetRole::Image,
+                AssetKind::Audio if info.duration < SHORT_SOUND => AssetRole::Sfx,
                 AssetKind::Audio => AssetRole::Music,
             });
-            let id = self.ws.add_asset(&mut p, &dir, &path, role)?;
+            let name = rel(&self.ws, &path);
+            // Music goes under the edit here and now, as it does for recipes and in Studio.
+            let playing = role == AssetRole::Music && song.is_none() && recipes::has_content(&p);
+            let id = if playing {
+                let old = recipes::music(&p).map(|old| old.path.clone());
+                recipes::set_music(&self.ws, &mut p, &dir, &path)?;
+                let mut line = format!("{name} plays under the whole edit");
+                if let Some(old) = old.as_deref().and_then(Path::file_name) {
+                    let _ = write!(line, " instead of {}", old.to_string_lossy());
+                }
+                song = Some(line + ", quieter while someone speaks.");
+                let new = recipes::music(&p).context("the music is not on the timeline")?;
+                new.id.clone()
+            } else {
+                self.ws.add_asset(&mut p, &dir, &path, role)?
+            };
             let _ = writeln!(
                 text,
-                "{id}: {} ({:?}, {:?}, {:.1} s)",
-                rel(&self.ws, &path),
-                info.kind,
-                role,
-                info.duration
+                "{id}: {name} ({:?}, {role:?}, {:.1} s)",
+                info.kind, info.duration
             );
-            added.push(json!({ "id": id, "path": rel(&self.ws, &path), "kind": info.kind, "role": role, "duration": info.duration }));
+            added.push(json!({
+                "id": id, "path": name, "kind": info.kind, "role": role,
+                "duration": info.duration, "playing": playing
+            }));
         }
         let list = media_ops(&base, &p);
         self.ws
@@ -1115,10 +1136,17 @@ impl Ctx {
                 apply_computed_ops(&dir, &base, current, &list)
             })
             .map_err(project_error)?;
-        if let Some(first) = added.first().and_then(|a| a["id"].as_str()) {
+        // One song plays at a time, so other music only waits in the project.
+        let waits = |a: &&Value| a["playing"] == false && (song.is_none() || a["role"] != "music");
+        let hint = added.iter().find(waits).and_then(|a| a["id"].as_str());
+        text += song.as_deref().unwrap_or_default();
+        if let Some(id) = hint {
+            if song.is_some() {
+                text.push('\n');
+            }
             let _ = write!(
                 text,
-                "Place it with an op, for example {{\"op\":\"add_clip\",\"asset\":\"{first}\",\"start\":5.0,\"duration\":3.0}}"
+                "Place it with an op, for example {{\"op\":\"add_clip\",\"asset\":\"{id}\",\"start\":5.0,\"duration\":3.0}}"
             );
         }
         Ok(Out::new(text, json!({ "added": added })))
@@ -3760,6 +3788,58 @@ pub(crate) mod tests {
             assert_eq!(std::fs::read(&file).unwrap(), before);
             assert_eq!(history(), steps);
         }
+    }
+
+    #[test]
+    fn added_music_plays_under_the_edit_and_never_makes_it_longer() {
+        if media::ffprobe().is_err() {
+            return;
+        }
+        let (_temp, ctx, dir) = speech_project();
+        let kit = veecut_engine::sfx::kit(&ctx.ws).unwrap();
+        let file = |sound| kit.iter().find(|k| k.sound == sound).unwrap().path.clone();
+        let (song, tick) = (
+            file(veecut_engine::sfx::Sound::Outro),
+            file(veecut_engine::sfx::Sound::Tick),
+        );
+        let add = |files: &[&PathBuf], role: Option<&str>| {
+            ctx.add(AddArgs {
+                files: files.iter().map(|&f| f.clone()).collect(),
+                role: role.map(Into::into),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let playing = || {
+            let project = Project::load(&dir.join(PROJECT_FILE)).unwrap();
+            assert_eq!(project.duration(), 10.0);
+            let music = project.track_index("music").unwrap();
+            let clips = project.tracks[music].items.iter();
+            clips
+                .map(|item| (item.clip().unwrap().asset.clone(), item.end()))
+                .collect::<Vec<_>>()
+        };
+        let before = Project::load(&dir.join(PROJECT_FILE)).unwrap();
+        let out = add(&[&song, &song], Some("music"));
+        let first = out.json["added"][0]["id"].as_str().unwrap().to_owned();
+        let laid = playing();
+        assert!(laid.iter().all(|(asset, _)| *asset == first), "{laid:?}");
+        assert_eq!(laid.last().unwrap().1, 10.0);
+        assert_eq!(out.json["added"][0]["playing"], true);
+        assert_eq!(out.json["added"][1]["playing"], false);
+        // Another song takes its place, in one undo step.
+        let next = add(&[&song], Some("music")).json["added"][0]["id"].clone();
+        assert!(playing().iter().all(|(asset, _)| *asset == next));
+        for _ in 0..2 {
+            ctx.undo(Default::default(), false).unwrap();
+        }
+        let undone = Project::load(&dir.join(PROJECT_FILE)).unwrap();
+        assert_eq!(undone.tracks, before.tracks);
+        // A click is no song: it waits for a place of its own.
+        let out = add(&[&tick], None);
+        assert_eq!(out.json["added"][0]["role"], "sfx");
+        assert_eq!(out.json["added"][0]["playing"], false);
+        assert!(playing().is_empty());
     }
 
     #[test]

@@ -102,7 +102,7 @@ Duplicating a recording does not copy the caption track. `veecut captions --rebu
 
 ### add_clip
 
-Puts part of an asset on a track. Without `track` it picks one by the asset's role: the main recording goes on `main`, other footage and images on `broll`, sound effects on `sfx` and other audio on `music`. Without `start` or `index` a main-track clip goes at the end; inserted earlier, it pushes later items on every track along. `src_in` is where in the source file the clip starts; `duration` defaults to the rest of the file, or 3 s for an image. `frame` places the clip on part of the canvas (picture in picture); without it the clip fills the canvas. `volume` is a linear gain (1.0 unchanged, 0.5 about -6 dB). `duck` lowers the clip while someone speaks; music is ducked by default.
+Puts part of an asset on a track. Without `track` it picks one by the asset's role: the main recording goes on `main`, other footage and images on `broll`, sound effects on `sfx` and other audio on `music`. Without `start` or `index` a main-track clip goes at the end; inserted earlier, it pushes later items on every track along. `src_in` is where in the source file the clip starts; `duration` defaults to the rest of the file, or 3 s for an image. `frame` places the clip on part of the canvas (picture in picture); without it the clip fills the canvas. `volume` is a linear gain (1.0 unchanged, 0.5 about -6 dB). `duck` lowers the clip while someone speaks; music is ducked by default. Music never makes the video longer: it stops, faded out, where everything else ends.
 
 ```json
 {"op":"add_clip","asset":"asset-1","track":"main","index":5,"src_in":31.2,"duration":2.4}
@@ -322,7 +322,9 @@ For an older editor that reads project formats 1 to 3, run `veecut copy --for-v3
 
 ## Bringing in a new file
 
-`veecut add FILE... [--role ROLE]` brings files into the project and prints their asset ids. FILE is a path or the name of a file in `inbox/`. Roles are `source`, `broll`, `music`, `sfx`, `voice`, `image` and `logo`; without `--role` a video becomes `broll`, a picture `image` and a sound `music`. Then place it with `add_clip`:
+`veecut add FILE... [--role ROLE]` brings files into the project and prints their asset ids. FILE is a path or the name of a file in `inbox/`. Roles are `source`, `broll`, `music`, `sfx`, `voice`, `image` and `logo`; without `--role` a video becomes `broll`, a picture `image` and a sound `music` (`sfx` when it is shorter than 3 s). Give a narration `--role voice`.
+
+Music is on the timeline at once, as in the recipes and in Studio: under the whole edit in place of the music there, faded in and out, repeated to the end of the video, and lower while someone speaks. Everything else is placed with `add_clip`:
 
 ```
 veecut add inbox/street.mp4 --json
@@ -360,6 +362,7 @@ Look up ids with `veecut status --json` and times with `veecut transcript --json
 | "Music too loud", "hinaan mo yung music" | Patch every item on the `music` track, for example `{"op":"patch","item":"clip-30","patch":{"volume":0.18}}`. For more dip only under speech, `{"op":"set","path":"/audio/duck_db","value":18}`. |
 | "No music" | `{"op":"set","path":"/tracks/4/muted","value":true}` after checking that track 4 is `music` |
 | "Add text here" | `{"op":"add_text","text":"...","start":12.0,"duration":2.5,"preset":"card"}` |
+| "Add this music", "Change the music" | `veecut add song.mp3 --role music` |
 | "Put B-roll here", "lagyan mo ng b-roll dito" | `veecut add FILE`, then `{"op":"add_clip","asset":"ID","track":"broll","start":12.0,"duration":2.5}` with the printed id |
 | "Zoom in on this" | `{"op":"add_zoom","at":12.0,"duration":2.0,"scale":1.15}` |
 | "Remove the zoom" | Patch the clip at that time: `{"op":"patch","item":"clip-6","patch":{"zooms":[]}}` |

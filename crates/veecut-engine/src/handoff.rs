@@ -586,7 +586,9 @@ mod tests {
             json!({"op":"add_clip","asset":"talk","track":"main","src_in":20.0,"duration":3.0}),
             json!({"op":"add_clip","asset":"view","track":overlay,"src_in":1.0,"duration":1.0,"start":2.5}),
             json!({"op":"add_clip","asset":"still","track":overlay,"duration":1.0,"start":4.0,"frame":{"x":0.5,"y":0.0,"w":0.5,"h":0.25}}),
-            json!({"op":"add_clip","asset":"song","track":music,"src_in":0.0,"duration":6.0,"start":0.0,"volume":0.5}),
+            json!({"op":"add_clip","asset":"song","track":music,"start":0.0,"volume":0.5}),
+            // Added music ends with the picture; someone pulled this one out by a second.
+            json!({"op":"trim","item":"clip-5","end":6.0}),
         ] {
             let op: Op = serde_json::from_value(op).unwrap();
             ops::apply(&mut project, &op).unwrap();

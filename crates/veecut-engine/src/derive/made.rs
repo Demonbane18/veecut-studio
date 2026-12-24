@@ -13,7 +13,7 @@ use super::shake::Move;
 use super::{Curve, Job, Shot, Strength};
 use crate::fsutil;
 use crate::ops::{self, Op};
-use crate::project::{Asset, AssetRole, FaceSample, Point, Project};
+use crate::project::{Asset, AssetRole, FaceSample, Point, Project, Rect};
 use crate::transcript::{Transcript, TranscriptWord};
 
 /// Part of every cache key: raise it when a tool's result changes.
@@ -66,8 +66,10 @@ pub enum Tool {
         shape: f64,
         /// The centre of the crop at seconds of the made file, in fractions of the source.
         way: Vec<(f64, Point)>,
-        /// The clip's focus before.
+        /// The clip's focus and crop before.
         focus: Option<Point>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        crop: Option<Rect>,
     },
 }
 

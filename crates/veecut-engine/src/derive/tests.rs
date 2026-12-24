@@ -288,6 +288,31 @@ fn a_freeze_does_not_jump_under_a_crop_a_zoom_and_a_grade() {
     ]));
     let step = 1.0 / FPS;
     let shown = 39.0 * step;
+    // The clip as it is, and mirrored, with a crop of its own, and whole inside that crop.
+    let crop = serde_json::json!({"x": 0.1, "y": 0.05, "w": 0.62, "h": 0.8});
+    let plain = edit.p.clone();
+    for patch in [
+        serde_json::json!({"flip_x": true}),
+        serde_json::json!({"crop": crop}),
+        serde_json::json!({"crop": crop, "flip_x": true, "fit": "contain"}),
+    ] {
+        edit.p = plain.clone();
+        edit.ops(serde_json::json!([{"op": "patch", "item": "clip-1", "patch": patch}]));
+        let made = edit.run(|job, p| freeze(job, p, "clip-1", shown, 1.0));
+        let held = edit.seen(&made.project, shown + 5.0 * step);
+        let (most, off) = difference(&edit.seen(&edit.p, shown), &held);
+        // Where a letterboxed picture ends may be off by part of a pixel, on both of its edges.
+        let edges = patch.get("fit").is_some();
+        assert!(
+            if edges {
+                off < 0.3
+            } else {
+                most <= 8 && off < 0.05
+            },
+            "{patch}: {most} of 255 off, {off} on average"
+        );
+    }
+    edit.p = plain;
     let made = edit.run(|job, p| freeze(job, p, "clip-1", shown, 1.0));
     let after = &made.project;
     let before = edit.seen(&edit.p, shown);
@@ -628,7 +653,7 @@ fn a_detached_sound_is_heard_exactly_as_before() {
         {"op": "add_clip", "asset": clip, "src_in": 11.0, "duration": 2.0},
         {"op": "add_clip", "asset": clip, "src_in": 1.0, "duration": 3.0},
         {"op": "patch", "item": "clip-2", "patch": {"volume": 0.7, "speed": 1.5, "fade_out": 0.4,
-            "transition": {"kind": "crossfade", "duration": 0.5}}},
+            "clean": 0.5, "voice": "deep", "transition": {"kind": "crossfade", "duration": 0.5}}},
         {"op": "add_clip", "asset": song, "track": "music", "start": 0.0, "duration": 4.0}
     ]));
     let made = edit.run(|job, p| sound::sound(job, p, "clip-2"));
@@ -819,6 +844,25 @@ fn a_tall_crop_follows_what_moves_and_stays_when_it_does_not() {
             .unwrap_or_else(|| panic!("the box is gone at frame {n}"));
         assert!((20.0..=160.0).contains(&x), "at {x} of 180 on frame {n}");
     }
+    // With a crop of its own the clip never shows what that left out, and gets it back.
+    let mut cropped = Edit { ..edit };
+    let whole = cropped.p.clone();
+    cropped.ops(
+        serde_json::json!([{"op": "patch", "item": "clip-1", "patch":
+        {"crop": {"x": 0.25, "y": 0.0, "w": 0.75, "h": 1.0}}}]),
+    );
+    let inside = cropped.run(|job, p| follow(job, p, "clip-1"));
+    let edge = |p: &Project, t| cropped.seen(p, t).pixel(1, 160).unwrap().red();
+    assert_eq!(edge(&inside.project, 0.0), edge(&cropped.p, 0.0));
+    for n in (40..120).step_by(10) {
+        let (x, _) = middle(&cropped.seen(&inside.project, f64::from(n) / FPS))
+            .unwrap_or_else(|| panic!("the box is gone at frame {n}"));
+        assert!((10.0..=170.0).contains(&x), "at {x} of 180 on frame {n}");
+    }
+    let edit = Edit {
+        p: whole,
+        ..cropped
+    };
     let again = Edit {
         p: made.project,
         ..edit

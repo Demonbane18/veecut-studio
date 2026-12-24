@@ -414,6 +414,34 @@ fn captions_come_go_and_change_their_look() {
 }
 
 #[test]
+fn bigger_captions_are_bigger_on_every_page() {
+    let mut desk = desk();
+    // Words that have hardly room as they are.
+    desk.keep("fix_word wrong=recording right=misunderstanding");
+    desk.keep("fix_word wrong=sample right=uncomfortably");
+    let mut graphics = Graphics::new();
+    let mut sizes = |p: &Project| -> Vec<f32> {
+        let pages = graphics.caption_placements(p);
+        let at = |t: f64| {
+            pages
+                .iter()
+                .find(|page| page.start <= t + 0.01 && t < page.end)
+        };
+        shown(p)
+            .iter()
+            .map(|word| at(word.1).map_or(0.0, |page| page.size))
+            .collect()
+    };
+    let small = sizes(&desk.p);
+    desk.keep("caption_size size=bigger");
+    let big = sizes(&desk.p);
+    assert_eq!(small.len(), big.len());
+    for (word, (small, big)) in shown(&desk.p).iter().zip(small.iter().zip(&big)) {
+        assert!(*big > 1.08 * small, "{}: {small} → {big}", word.0);
+    }
+}
+
+#[test]
 fn a_misheard_word_is_fixed_everywhere_it_shows() {
     let mut desk = desk();
     desk.keep("add_title text=The sample, explained");
@@ -734,6 +762,23 @@ fn a_new_shape_keeps_the_face_and_clears_it() {
             .flat_map(|t| &t.items)
             .find(|i| i.clip().is_some_and(|c| c.asset == "asset-2"));
         off_the_face(&desk.p, picture.unwrap());
+    }
+}
+
+#[test]
+fn captions_go_under_a_picture_that_does_not_fill_a_tall_video() {
+    let mut desk = desk();
+    desk.keep("change_shape shape=16:9");
+    desk.keep("change_shape shape=9:16 fill=whole");
+    // The recording is 16:9.
+    let bottom = 0.5 + 0.5 * (9.0f32 / 16.0).powi(2);
+    let pages = Graphics::new().caption_placements(&desk.p);
+    assert!(!pages.is_empty());
+    for page in pages {
+        // The box has room for the shadow over the letters.
+        let letters = page.bounds.y + 0.66 * page.size;
+        assert!(letters > bottom - 0.01, "{page:?}");
+        assert!(page.size > 0.04, "{page:?}");
     }
 }
 

@@ -8,9 +8,9 @@ use super::{Edit, Report, clock, length_change, nothing, quote, seconds};
 use crate::analyze::{self, CutPlan, CutReason, CutSettings};
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, AssetKind, AssetRole, Clip, Item, Point, Project, TextPreset, TrackKind, VideoKind,
+    Anim, AssetKind, AssetRole, Clip, Item, Project, TextPreset, TrackKind, VideoKind,
 };
-use crate::recipes::{count, speed_label};
+use crate::recipes::{count, speed_label, speed_place};
 use crate::transcript::TranscriptWord;
 
 /// A cut that saves less than this is a splice for nothing, and running the action again would
@@ -400,6 +400,7 @@ pub(super) fn speed_silence(edit: &mut Edit) -> Result<Report> {
         })
         .collect();
     edit.reshape(&spans, false)?;
+    let place = speed_place(&edit.p.canvas);
     for span in &spans {
         let Change::Speed { by, .. } = span.change else {
             continue;
@@ -412,7 +413,7 @@ pub(super) fn speed_silence(edit: &mut Edit) -> Result<Report> {
                 start,
                 duration: (span.to - span.from) / by,
                 preset: TextPreset::Label,
-                position: Some(Point::new(0.5, 0.92)),
+                position: Some(place),
                 style: Some(speed_label()),
                 anim_in: Some(Anim::Fade),
                 anim_out: Some(Anim::Fade),

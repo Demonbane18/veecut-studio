@@ -129,6 +129,19 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - The ratio of the video has its menu under the picture in the smallest window and with large text too.
 - "Give me the best moments as shorts" makes short clips, and words VeeCut did not understand on the first screen wait in the prompt box after the first cut. Several clips stand in their order in Projects.
 - The cameras of a podcast count once in "10:00 → 8:35", and a lyrics file counts only the lines that are sung.
+- Captions have one size through the whole video. A long word made its own caption smaller, so the size jumped from one caption to the next. Lines use the width there is, end where a phrase does and are at most three.
+- **Bigger captions** makes every caption bigger, or says that there is no room.
+- Words with a hyphen such as mag-ipon, i-check and araw-araw stay on one line, and so does a web address in a title.
+- A faceless video without pictures shows one to three big words in one size, over nearly the whole width.
+- Titles, quotes and counters no longer get a black box in front of a light shot. Words that would be hard to read there get an outline.
+- The small captions of a documentary can be read on every picture, also where dark things lie in a light one.
+- Large numbers have thick strokes. A "40" read as "10".
+- The peso sign is as bold as the letters beside it in every font.
+- Captions and large words keep off people in pictures and in B-roll, not only off the speaker.
+- Making room for captions no longer zooms in until the mouth is off the picture.
+- A new title goes over the head, not on the neck.
+- A long line of a song becomes two captions, one after the other, not eight rows.
+- Captions of a tutorial are larger, with a wider outline, and stay at the bottom. In a tall video they go under the picture.
 - **Cut the pauses**, **Speed up the silence** and **Make it shorter** no longer take out a voice-over, or the voice in a video laid over yours. A stretch is quiet only when nobody is heard in it.
 - Captions stay on their words, and nothing is said twice, when you cut, trim, split, reorder, freeze or change the speed of clips with crossfades between them.
 - Recordings you add later are listened to before anything is cut from them, and **Add captions** adds the ones that are missing.

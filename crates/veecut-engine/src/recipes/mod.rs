@@ -211,7 +211,10 @@ pub fn edit_until(
             "generated pictures are supported for explainer, promo, music-video and documentary edits"
         );
     }
-    choose::check(ws, req)?;
+    // A script is its own narration; `narrate` checks what else it needs before it speaks.
+    if req.script.is_none() {
+        choose::check(ws, req)?;
+    }
     let style = Style::load(&ws.style_path())?;
     let mut report = EditReport::default();
     let narrated = match &req.script {

@@ -228,6 +228,9 @@ fn fault(sound: &Sound, line: &Line) -> Option<Fault> {
     /// Letters a second. The slowest voice reads 8, the fastest 20.
     const SLOWEST: f64 = 5.0;
     const FASTEST: f64 = 32.0;
+    if peak(&sound.samples) < NOISE {
+        return Some(Fault::Silent);
+    }
     let quiet = analyze::quiet_threshold(&sound.samples, sound.rate);
     let pauses: f64 = analyze::silences(&sound.samples, sound.rate, quiet, 0.25)
         .iter()
@@ -244,21 +247,25 @@ fn fault(sound: &Sound, line: &Line) -> Option<Fault> {
     }
 }
 
+/// A voice whose highest peak is under this said nothing; there is only noise.
+const NOISE: f32 = 0.01;
+
+fn peak(samples: &[f32]) -> f32 {
+    samples.iter().fold(0.0, |peak, s| peak.max(s.abs()))
+}
+
 /// Cuts the silence around a line and brings it to the loudness of speech, because the lines of
 /// one voice come out up to 15 dB apart. Returns how many seconds it cut from the start, too.
 pub(super) fn tidy(sound: Sound) -> (Sound, f64) {
     /// The level of speech, about -20 dBFS, and the highest peak.
     const LEVEL: f32 = 0.1;
     const PEAK: f32 = 0.89;
-    /// Under this there is only noise.
-    const NOISE: f32 = 0.01;
     let Sound { mut samples, rate } = sound;
     for sample in &mut samples {
         if !sample.is_finite() {
             *sample = 0.0;
         }
     }
-    let peak = |samples: &[f32]| samples.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
     let highest = peak(&samples);
     if highest < NOISE {
         return (Sound { samples, rate }, 0.0);

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 
+use super::contrast::Dress;
 use super::raster::{self, Layout, Spec};
 use super::timing::{active_caption, page_span, pop_peak};
 use super::{
@@ -15,7 +16,7 @@ use super::{
 use crate::ops::Op;
 use crate::project::{
     Anim, Asset, AssetKind, Canvas, CaptionMode, CaptionStyle, Clip, FaceSample, Item, ItemBody,
-    LoopAnim, Point, Project, Rect, TextPreset, Track, TrackKind, Zoom,
+    LoopAnim, Point, Project, Rect, TextPreset, Track, TrackKind, Word, Zoom,
 };
 use crate::render::canvas_rect;
 use crate::render::layer::affine;
@@ -25,6 +26,8 @@ use crate::render::math::pose_at;
 const HOLD: f64 = 1.0;
 /// Clear space kept between a caption box and the zone, as a fraction of the canvas height.
 const GAP: f32 = 0.006;
+/// A face in a picture that is narrower than this, as a fraction of the canvas width, moves no caption.
+const SMALL_FACE: f32 = 0.08;
 /// Face/text fitting stops at this font size (fraction of canvas height) to keep words readable.
 const MIN_FIT_SIZE: f32 = 0.025;
 
@@ -54,7 +57,8 @@ pub enum FaceFit {
     Moved,
     /// No clear band fits at a readable size. Reframe the shot or move the text.
     Hidden,
-    /// It lies on a face or other text, where the user put the captions (`captions.fixed`).
+    /// It lies on a face or other text, where the user put the captions (`captions.fixed`), or on
+    /// somebody in a picture that leaves no room.
     Kept,
 }
 
@@ -165,10 +169,14 @@ pub(super) struct CaptionUnit {
 
 #[derive(Default)]
 struct Zone {
+    /// Of the speaker.
     faces: Vec<Rect>,
+    /// Of people in still pictures and in footage over the speaker.
+    others: Vec<Rect>,
     seen: bool,
     gaps: bool,
-    center_outside: bool,
+    /// The largest share of a face that is off the picture, up and down or to a side.
+    lost: f32,
 }
 
 fn union(a: Rect, b: Rect) -> Rect {
@@ -197,15 +205,57 @@ fn nearest(faces: &[FaceSample], t: f64) -> Option<&FaceSample> {
         .filter(|s| (s.t - t).abs() <= HOLD)
 }
 
-/// Face samples on the canvas during this page, using the picture's crop, focus and zoom.
-fn face_zone(project: &Project, a: f64, b: f64) -> Zone {
+/// Face samples on the canvas during this page, using the picture's crop, focus and zoom. A picture
+/// or footage over the whole canvas, `except` for one item, hides what is under it.
+fn face_zone(project: &Project, (a, b): (f64, f64), except: &str) -> Zone {
     let mut zone = Zone::default();
+    let mut open = vec![(a, b)];
+    let over = (project.tracks.iter().rev())
+        .filter(|track| track.kind == TrackKind::Overlay && !track.hidden)
+        .flat_map(|track| &track.items)
+        .filter(|item| item.id != except && item.start < b && item.end() > a);
+    for item in over {
+        let Some(clip) = item.clip().filter(|clip| clip.frame.is_none()) else {
+            continue;
+        };
+        let mut left = Vec::new();
+        for (from, to) in open {
+            let (start, end) = (item.start.max(from), item.end().min(to));
+            if start >= end {
+                left.push((from, to));
+                continue;
+            }
+            let mut shown = Zone::default();
+            sample_clip_faces(project, item, clip, (start, end), &mut shown);
+            zone.others.append(&mut shown.faces);
+            zone.seen |= shown.seen;
+            if clip.cut_out() {
+                left.push((from, to));
+            } else {
+                left.extend(
+                    [(from, start), (end, to)]
+                        .iter()
+                        .filter(|p| p.1 - p.0 > 1e-6),
+                );
+            }
+        }
+        open = left;
+    }
     if project.main().hidden {
         return zone;
     }
     for item in &project.main().items {
-        if let Some(clip) = item.clip() {
-            sample_clip_faces(project, item, clip, (a, b), &mut zone);
+        let Some(clip) = item.clip() else { continue };
+        let still = (project.asset(&clip.asset)).is_some_and(|a| a.kind == AssetKind::Image);
+        for &part in &open {
+            if still {
+                let mut shown = Zone::default();
+                sample_clip_faces(project, item, clip, part, &mut shown);
+                zone.others.append(&mut shown.faces);
+                zone.seen |= shown.seen;
+            } else {
+                sample_clip_faces(project, item, clip, part, &mut zone);
+            }
         }
     }
     zone
@@ -214,7 +264,14 @@ fn face_zone(project: &Project, a: f64, b: f64) -> Zone {
 /// Where detected faces are on the canvas between timeline seconds `a` and `b`. Empty when no face
 /// data covers that stretch, which is not the same as no face.
 pub(crate) fn faces_between(project: &Project, a: f64, b: f64) -> Vec<Rect> {
-    face_zone(project, a, b).faces
+    faces_without(project, (a, b), "")
+}
+
+/// The same as if item `except` were not over the video.
+pub(super) fn faces_without(project: &Project, span: (f64, f64), except: &str) -> Vec<Rect> {
+    let mut zone = face_zone(project, span, except);
+    zone.faces.append(&mut zone.others);
+    zone.faces
 }
 
 fn sample_clip_faces(
@@ -234,7 +291,7 @@ fn sample_clip_faces(
     let Some(asset) = project.asset(&clip.asset) else {
         return;
     };
-    if asset.kind != AssetKind::Video || asset.width == 0 || asset.height == 0 {
+    if asset.kind == AssetKind::Audio || asset.width == 0 || asset.height == 0 {
         return;
     }
     let canvas = (project.canvas.width, project.canvas.height);
@@ -277,7 +334,10 @@ fn sample_clip_faces(
                 local = normalized(moved, canvas);
             }
         }
-        zone.center_outside |= !(0.0..=1.0).contains(&(local.y + local.h / 2.0));
+        let off = |from: f32, len: f32| (-from).max(from + len - 1.0) / len.max(1e-3);
+        zone.lost = (zone.lost)
+            .max(off(local.x, local.w))
+            .max(off(local.y, local.h));
         let x0 = local.x.clamp(0.0, 1.0);
         let y0 = local.y.clamp(0.0, 1.0);
         let x1 = (local.x + local.w).clamp(0.0, 1.0);
@@ -291,6 +351,22 @@ fn sample_clip_faces(
             });
         }
     };
+    if asset.kind == AssetKind::Image {
+        // Every face is there all the time. Zooms and slow moves go straight from one end to the other.
+        let zooms = clip.zooms.iter().flat_map(|z| {
+            let ease = z.ease.clamp(0.0, z.duration * 0.5);
+            [0.0, ease, z.duration - ease, z.duration].map(|edge| item.start + z.at + edge)
+        });
+        let keys = item.motion.iter().flat_map(|m| &m.keys);
+        let keys = keys.map(|key| item.start + key.time(item.duration));
+        for t in zooms.chain(keys).filter(|t| *t > from && *t < to) {
+            faces.iter().for_each(|face| probe(t, Some(face)));
+        }
+        for t in [from, to.next_down()] {
+            faces.iter().for_each(|face| probe(t, Some(face)));
+        }
+        return;
+    }
     probe(from, nearest(faces, source(from)));
     probe(to.next_down(), nearest(faces, source(to.next_down())));
     for key in item.motion.iter().flat_map(|m| &m.keys) {
@@ -337,7 +413,8 @@ fn sample_clip_faces(
 }
 
 /// Keep the existing camera move if a vertical pan is enough. Next try gentler punch-ins;
-/// the final option is a steady crop with the lowest scale that makes room.
+/// the final option is a steady crop with the lowest scale that makes room. The face stays as far
+/// inside the picture as it was: a caption without a place is better than a mouth off the screen.
 fn reframe(
     project: &Project,
     item: &Item,
@@ -347,11 +424,11 @@ fn reframe(
     let mut zone = Zone::default();
     let mut blocked = |candidate: &Clip, page: &CaptionPlacement| {
         zone.faces.clear();
-        zone.center_outside = false;
+        zone.lost = 0.0;
         sample_clip_faces(project, item, candidate, (page.start, page.end), &mut zone);
         (
             zone.faces.iter().any(|&face| touches(page.bounds, face)),
-            zone.center_outside,
+            zone.lost,
         )
     };
     let original: Vec<_> = pages.iter().map(|p| blocked(clip, p)).collect();
@@ -364,8 +441,8 @@ fn reframe(
     let mut best = None;
     let mut trial = clip.clone();
     // ponytail: bounded pan/scale grid for recipe shots, not a subject-tracking optimizer.
-    // Keep the speaker in frame; an extreme crop that loses them is not a fix.
-    'moves: for variant in 0..=63 {
+    // Up to a scale of 1.3; closer, nobody would frame a speaker.
+    'moves: for variant in 0..=9 {
         for step in 0..=40 {
             if variant == 0 && step == 0 {
                 continue;
@@ -400,15 +477,15 @@ fn reframe(
                 trial.zooms.push(Zoom {
                     at: 0.0,
                     duration: item.duration,
-                    scale: (1.0 + (variant - 3) as f32 * 0.05).min(4.0),
+                    scale: 1.0 + (variant - 3) as f32 * 0.05,
                     focus: None,
                     ease: 0.0,
                 });
             }
             let mut count = 0;
-            for (&page, &(was_blocked, was_outside)) in pages.iter().zip(&original) {
-                let (collides, outside) = blocked(&trial, page);
-                if (collides && !was_blocked) || (outside && !was_outside) {
+            for (&page, &(was_blocked, was_lost)) in pages.iter().zip(&original) {
+                let (collides, lost) = blocked(&trial, page);
+                if (collides && !was_blocked) || lost > was_lost + 0.02 {
                     count = best_count;
                     break;
                 }
@@ -428,6 +505,7 @@ fn reframe(
 
 struct DraftPage<'a> {
     id: &'a str,
+    words: &'a [Word],
     start: f64,
     end: f64,
     units: Vec<CaptionUnit>,
@@ -435,57 +513,71 @@ struct DraftPage<'a> {
     obstacles: Vec<Rect>,
     /// Font size in canvas pixels.
     size: f32,
+    /// What the room around the letters takes over and under them, in their sizes, once a page has
+    /// so little room that only the letters count.
+    trim: (f32, f32),
+    /// It may lie on people in pictures, since there is no room beside them.
+    lenient: bool,
 }
 
 impl DraftPage<'_> {
-    fn bounds(&self, mode: CaptionMode, anchor: f32, safe: Rect, w: u32, h: u32, pop: f32) -> Rect {
-        self.units
+    fn bounds(&self, frame: Frame, anchor: f32) -> Rect {
+        let Frame { mode, canvas, pop } = frame;
+        let bounds = self
+            .units
             .iter()
             .map(|unit| {
                 let g = unit.layout.geometry;
+                let at = caption_position(mode, anchor, g, canvas);
                 layer_box(
                     g.width,
                     g.height,
-                    w,
-                    h,
-                    caption_position(mode, anchor, g, safe, h),
-                    Some(safe),
+                    canvas.width,
+                    canvas.height,
+                    at,
+                    None,
                     pop,
                 )
             })
             .reduce(union)
-            .expect("each caption page has at least one layout")
+            .expect("each caption page has at least one layout");
+        let (left, right) = (bounds.x.max(0.0), (bounds.x + bounds.w).min(1.0));
+        let (over, under) = self.trim;
+        let em = self.size * pop / canvas.height as f32;
+        Rect {
+            x: left,
+            y: bounds.y + over * em,
+            w: right - left,
+            h: bounds.h - (over + under) * em,
+        }
     }
 
     fn blocked(&self, bounds: Rect) -> bool {
+        let others = if self.lenient {
+            &[][..]
+        } else {
+            &self.zone.others
+        };
         self.zone
             .faces
             .iter()
             .chain(&self.obstacles)
+            .chain(others)
             .any(|r| touches(bounds, *r))
     }
 
-    fn resize(&mut self, fonts: &mut cosmic_text::FontSystem, size: f32) {
-        self.size = size;
-        for unit in &mut self.units {
-            if unit.layout.geometry.size != size {
-                unit.spec.size = size;
-                unit.layout = raster::layout(fonts, &unit.spec);
-            }
-        }
+    /// How much of the people in pictures the page covers there.
+    fn covers(&self, bounds: Rect) -> f32 {
+        let others = self.zone.others.iter();
+        others
+            .map(|&face| super::clear::overlap(bounds, face))
+            .sum()
     }
 
-    fn clear_anchor(
-        &self,
-        mode: CaptionMode,
-        anchor: f32,
-        safe: Rect,
-        w: u32,
-        h: u32,
-        pop: f32,
-    ) -> Option<f32> {
-        let bounds = self.bounds(mode, anchor, safe, w, h, pop);
-        if !self.blocked(bounds) {
+    fn clear_anchor(&self, frame: Frame, anchor: f32) -> Option<f32> {
+        let safe = safe_area(frame.canvas);
+        let bounds = self.bounds(frame, anchor);
+        if !self.blocked(bounds) && self.covers(bounds) == 0.0 {
             return Some(anchor);
         }
         let above = anchor - bounds.y;
@@ -494,7 +586,7 @@ impl DraftPage<'_> {
         let lower = (safe.y + safe.h - below).max(upper);
         // A nearest clear position touches a safe-area or obstacle edge. Leave one pixel
         // beyond GAP so rounding cannot turn that edge into a collision.
-        let gap = GAP + 1.0 / h as f32;
+        let gap = GAP + 1.0 / frame.canvas.height as f32;
         // ponytail: quadratic in this page's obstacles; merge intervals if dense tracks need it.
         [upper, lower]
             .into_iter()
@@ -503,12 +595,24 @@ impl DraftPage<'_> {
                     .faces
                     .iter()
                     .chain(&self.obstacles)
+                    .chain(&self.zone.others)
                     .flat_map(|r| [r.y - gap - below, r.y + r.h + gap + above]),
             )
             .map(|y| y.clamp(upper, lower))
-            .filter(|&y| !self.blocked(self.bounds(mode, y, safe, w, h, pop)))
-            .min_by(|a, b| (a - anchor).abs().total_cmp(&(b - anchor).abs()))
+            .filter(|&y| !self.blocked(self.bounds(frame, y)))
+            .min_by(|&a, &b| {
+                let bad = |y: f32| self.covers(self.bounds(frame, y)) * 100.0 + (y - anchor).abs();
+                bad(a).total_cmp(&bad(b))
+            })
     }
+}
+
+/// What the box of a page depends on besides its words.
+#[derive(Clone, Copy)]
+struct Frame<'a> {
+    mode: CaptionMode,
+    canvas: &'a Canvas,
+    pop: f32,
 }
 
 fn keyed_text_boxes(
@@ -602,7 +706,8 @@ impl Graphics {
                     continue;
                 }
                 let defaults = Preset::for_kind(text.preset, safe);
-                let Some(layer) = self.text_layer(item, text, &defaults, safe, w, h, false) else {
+                let Some(layer) = self.text_layer(item, text, &defaults, safe, w, h, Dress::Own)
+                else {
                     continue;
                 };
                 let (position, bounds) = text_place(text, &defaults, safe);
@@ -675,7 +780,6 @@ impl Graphics {
         let safe = safe_area(&project.canvas);
         let fps = project.canvas.fps;
         let requested = requested_y(style, safe);
-        let size = (asked_size(style) * h as f32).max(1.0);
         let pop = if mode == CaptionMode::WordPop {
             pop_peak()
         } else {
@@ -703,42 +807,28 @@ impl Graphics {
                 let end = pages.get(i + 1).map_or(end, |next| end.min(next.2));
                 let mut obstacles = Vec::new();
                 self.text_boxes(project, start, end, safe, w, h, &mut |r| obstacles.push(r));
-                let units = if mode == CaptionMode::WordPop {
-                    words.chunks(1)
-                } else {
-                    words.chunks(words.len())
-                };
-                let units = units
-                    .map(|words| {
-                        let spec = self.caption_spec(words, style, size, safe, canvas);
-                        let layout = raster::layout(&mut self.fonts, &spec);
-                        CaptionUnit { spec, layout }
-                    })
-                    .collect();
+                let fit = (asked_size(style), false);
+                let (own, units) = self.set_page(words, style, &project.canvas, fit);
                 drafts.push(DraftPage {
                     id,
+                    words,
                     start,
                     end,
                     units,
                     obstacles,
-                    size,
+                    size: own,
+                    trim: (0.0, 0.0),
+                    lenient: false,
                     zone: if project.faces.is_empty() {
                         Zone::default()
                     } else {
-                        face_zone(project, start, end)
+                        let mut zone = face_zone(project, (start, end), "");
+                        // Nobody minds a line of words on a small face in a crowd.
+                        zone.others.retain(|face| face.w >= SMALL_FACE);
+                        zone
                     },
                 });
             }
-        }
-
-        // Pages wrap. One with a word that is wider than the canvas, or with more lines than it
-        // has room for, gets smaller, by itself and as a whole.
-        for page in &mut drafts {
-            page.size = (page.units.iter())
-                .map(|unit| unit.layout.geometry.size)
-                .fold(size, f32::min);
-            let fitted = page.size;
-            page.resize(&mut self.fonts, fitted);
         }
 
         let (above, below) =
@@ -758,6 +848,11 @@ impl Graphics {
                         below.max((height - top) / h as f32),
                     )
                 });
+        let frame = Frame {
+            mode,
+            canvas: &project.canvas,
+            pop,
+        };
         let upper = safe.y + above;
         let lower = (safe.y + safe.h - below).max(upper);
         let home = requested.clamp(upper, lower);
@@ -774,7 +869,7 @@ impl Graphics {
             .min_by_key(|&(_, y)| {
                 drafts
                     .iter()
-                    .filter(|p| p.blocked(p.bounds(mode, y, safe, w, h, pop)))
+                    .filter(|p| p.blocked(p.bounds(frame, y)))
                     .count()
             })
             .unwrap();
@@ -783,36 +878,54 @@ impl Graphics {
             .into_iter()
             .map(|mut page| {
                 let (mut slot, mut anchor) = (slot, anchor);
-                let mut bounds = page.bounds(mode, anchor, safe, w, h, pop);
+                let mut bounds = page.bounds(frame, anchor);
                 if page.blocked(bounds) && !style.fixed {
-                    let mut fit = page.clear_anchor(mode, anchor, safe, w, h, pop);
+                    let mut fit = page.clear_anchor(frame, anchor);
                     let own = page.size;
+                    if fit.is_none() {
+                        // The room for the shadow may lie on a chin, the letters may not.
+                        page.trim = self.trim(&page);
+                        fit = page.clear_anchor(frame, anchor);
+                    }
+                    if fit.is_none() {
+                        self.resize(&mut page, own, style, &project.canvas);
+                        fit = page.clear_anchor(frame, anchor);
+                    }
+                    if fit.is_none() && !page.zone.others.is_empty() {
+                        // Nobody has to miss a line for a face in a picture.
+                        page.lenient = true;
+                        fit = page.clear_anchor(frame, anchor);
+                    }
                     let minimum = own.min(MIN_FIT_SIZE * h as f32);
                     if fit.is_none() && minimum < own {
-                        page.resize(&mut self.fonts, minimum);
-                        fit = page.clear_anchor(mode, anchor, safe, w, h, pop);
+                        self.resize(&mut page, minimum, style, &project.canvas);
+                        fit = page.clear_anchor(frame, anchor);
                         let (mut low, mut high) = (minimum, own);
                         // Keep the largest clear size, within one canvas pixel.
                         while fit.is_some() && high - low > 1.0 {
                             let trial = (low + high) / 2.0;
-                            page.resize(&mut self.fonts, trial);
-                            if let Some(y) = page.clear_anchor(mode, anchor, safe, w, h, pop) {
+                            self.resize(&mut page, trial, style, &project.canvas);
+                            if let Some(y) = page.clear_anchor(frame, anchor) {
                                 low = trial;
                                 fit = Some(y);
                             } else {
                                 high = trial;
                             }
                         }
-                        page.resize(&mut self.fonts, if fit.is_some() { low } else { own });
+                        let size = if fit.is_some() { low } else { own };
+                        self.resize(&mut page, size, style, &project.canvas);
                     }
                     if let Some(y) = fit {
                         anchor = y;
                         slot = if y < 0.5 { Slot::Upper } else { Slot::Lower };
+                    } else {
+                        page.trim = (0.0, 0.0);
                     }
-                    bounds = page.bounds(mode, anchor, safe, w, h, pop);
+                    bounds = page.bounds(frame, anchor);
                 }
-                let face = if page.blocked(bounds) {
-                    if style.fixed {
+                let covers = page.lenient && page.covers(bounds) > 0.0;
+                let face = if covers || page.blocked(bounds) {
+                    if covers || style.fixed {
                         FaceFit::Kept
                     } else {
                         FaceFit::Hidden
@@ -854,6 +967,63 @@ impl Graphics {
             input: Some(Inputs::new(project)),
             pages,
         };
+    }
+
+    /// Sets the words of a page, all in one size, also when they come one by one: the one of `fit`
+    /// unless a word is too wide for the picture, or there are more lines than it has room for.
+    /// Returns it in canvas pixels. See [`super::wrap::set`].
+    fn set_page(
+        &mut self,
+        words: &[Word],
+        style: &CaptionStyle,
+        canvas: &Canvas,
+        fit: (f32, bool),
+    ) -> (f32, Vec<CaptionUnit>) {
+        let set = self.set_words(words, style, canvas, fit);
+        let mut size = (fit.0 * canvas.height as f32 * set.scale).max(1.0);
+        let single = style.mode == CaptionMode::WordPop;
+        loop {
+            let units: Vec<CaptionUnit> = words
+                .chunks(if single { 1 } else { words.len() })
+                .map(|words| {
+                    let starts = if single { &[][..] } else { &set.starts };
+                    let spec = self.caption_spec(words, starts, style, (size, set.width), canvas);
+                    let layout = raster::layout(&mut self.fonts, &spec);
+                    CaptionUnit { spec, layout }
+                })
+                .collect();
+            let sizes = units.iter().map(|unit| unit.layout.geometry.size);
+            let fitted = sizes.fold(size, f32::min);
+            if fitted == size {
+                return (size, units);
+            }
+            size = fitted;
+        }
+    }
+
+    /// Sets a page anew in letters of `size` canvas pixels, on as few lines as it can.
+    fn resize(&mut self, page: &mut DraftPage, size: f32, style: &CaptionStyle, canvas: &Canvas) {
+        let fit = (size / canvas.height as f32, true);
+        (page.size, page.units) = self.set_page(page.words, style, canvas, fit);
+        if page.trim != (0.0, 0.0) {
+            page.trim = self.trim(page);
+        }
+    }
+
+    /// The empty rows over and under the letters of a page, in their sizes.
+    fn trim(&mut self, page: &DraftPage) -> (f32, f32) {
+        if page.units.iter().any(|unit| unit.spec.background.is_some()) {
+            return (0.0, 0.0);
+        }
+        let insets = page.units.iter().map(|unit| {
+            let (spec, layout) = (&unit.spec, &unit.layout);
+            let (over, under) = raster::inset(&mut self.fonts, &mut self.swash, spec, layout);
+            let size = layout.geometry.size;
+            (over / size, under / size)
+        });
+        insets
+            .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1)))
+            .unwrap_or_default()
     }
 
     /// Every caption page as drawn, in time order. Pages are not drawn at all while captions
@@ -937,7 +1107,7 @@ impl Graphics {
 }
 
 /// The size captions are set in when their words fit, as a fraction of the canvas height.
-fn asked_size(style: &CaptionStyle) -> f32 {
+pub(crate) fn asked_size(style: &CaptionStyle) -> f32 {
     let size = fraction(style.size, 0.033);
     if style.mode == CaptionMode::Subtitle {
         size * 0.72

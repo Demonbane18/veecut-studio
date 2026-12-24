@@ -8,13 +8,14 @@ use super::documentary::{black_at, past_opening};
 use super::speech::lay_explainer_visuals;
 use super::{Job, SAMPLE_RATE, add_captions, audio_files, audio_track, pcm, place_audio, text_sfx};
 use crate::analyze;
+use crate::captions;
 use crate::fix::Fix;
 use crate::generate::PictureLine;
 use crate::media;
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, AssetKind, AssetRole, Caption, Item, ItemBody, KenBurns, Point, Project, TextPreset,
-    TrackKind, Transition, TransitionKind, VideoKind, Word,
+    Anim, AssetKind, AssetRole, KenBurns, Point, Project, TextPreset, TrackKind, Transition,
+    TransitionKind, VideoKind,
 };
 
 /// The beat grid of the music, or a steady 120 BPM grid when no beat is found.
@@ -192,50 +193,24 @@ fn lay_pictures(
     Ok(())
 }
 
-/// Lyric lines as caption pages, words spread evenly across each line.
+/// Lyric lines as caption pages, all in one size, words spread evenly across each line.
 fn lyric_captions(p: &mut Project, lines: &[(f64, String)], length: f64) -> Result<usize> {
-    let Some(track) = p.tracks.iter().position(|t| t.kind == TrackKind::Captions) else {
+    if p.track_of_kind(TrackKind::Captions).is_none() {
         return Ok(0);
-    };
-    let mut items = Vec::new();
-    for (i, (t, text)) in lines.iter().enumerate() {
-        let end = lines
-            .get(i + 1)
-            .map(|l| l.0)
-            .unwrap_or(length)
-            .min(t + 6.0)
-            .min(length);
-        let words: Vec<&str> = text.split_whitespace().collect();
-        if words.is_empty() || end - t < 0.3 {
-            continue;
-        }
-        let step = (end - t) / words.len() as f64;
-        let words = words
-            .iter()
-            .enumerate()
-            .map(|(k, w)| Word {
-                text: (*w).into(),
-                start: k as f64 * step,
-                end: (k as f64 + 0.9) * step,
-                emphasis: false,
-            })
-            .collect();
-        items.push(Item::new(
-            format!("cap-{}", items.len() + 1),
-            *t,
-            end - t,
-            ItemBody::Caption(Caption { words }),
-        ));
     }
-    let count = items.len();
-    ops::apply(
-        p,
-        &Op::Set {
-            path: format!("/tracks/{track}/items"),
-            value: serde_json::to_value(items)?,
-        },
-    )?;
-    Ok(count)
+    let ends = lines.iter().skip(1).map(|line| line.0).chain([length]);
+    let lines: Vec<(f64, f64, &str)> = (lines.iter().zip(ends))
+        .map(|((from, text), end)| (*from, end.min(from + 6.0).min(length), text.trim()))
+        .filter(|(from, to, text)| !text.is_empty() && to - from >= 0.3)
+        .collect();
+    let (size, pages) = captions::settle(p, |p, rows| Ok(captions::lyrics(p, &lines, rows)))?;
+    let mut changes = captions::replacement_ops(p, pages)?;
+    changes.push(Op::Set {
+        path: "/captions/size".into(),
+        value: serde_json::json!(size),
+    });
+    ops::apply_all(p, &changes)?;
+    Ok(lines.len())
 }
 
 pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> {
@@ -514,6 +489,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
                             job.pictures(&dir, &mut p, &picture_lines, topic, progress)?;
                         lay_pictures(&mut p, &picture_lines, &pictures)?;
                     }
+                    super::find_picture_faces(job, &mut p)?;
                     let n = lyric_captions(&mut p, &l, total)?;
                     job.report.summary.push(format!("{n} timed lyric lines"));
                 }
@@ -578,6 +554,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project::ItemBody;
 
     #[test]
     fn shots_land_on_beats() {

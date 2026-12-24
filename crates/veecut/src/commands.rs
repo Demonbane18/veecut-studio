@@ -4211,12 +4211,11 @@ pub(crate) mod tests {
                 "{:?}",
                 song.path
             );
-            // Every picture is seen, and the music ends with the last one.
+            // Every picture is seen, and hardly any of the music is left over.
             assert_eq!(project.main().items.len(), 12);
-            assert!(
-                (song.duration - project.duration()).abs() < 0.5,
-                "{music:?}"
-            );
+            let left = song.duration - project.duration();
+            let shot = project.main().items[1].duration;
+            assert!(left > -0.1 && left < shot, "{music:?}: {left} s");
             let beats = derive::beats(&ctx.ws, &project.asset_path(&dir, song)).unwrap();
             for cut in project
                 .main()

@@ -4428,7 +4428,8 @@ pub(crate) mod tests {
         let file = dir.join(PROJECT_FILE);
         let mut project = Project::load(&file).unwrap();
         project.kind = VideoKind::Clips;
-        project.tracks[0].items[0].duration = 4.0;
+        project.tracks[0].items[0].duration = 3.0;
+        project.tracks[0].items[0].clip_mut().unwrap().src_in = 1.0;
         project.save(&file).unwrap();
 
         let search = |phrase: &str, source: bool| {
@@ -4453,7 +4454,7 @@ pub(crate) mod tests {
         assert_eq!(found.len(), 2, "{}", hello.text);
         assert_eq!(
             (&found[0]["timeline"], &found[1]["timeline"]),
-            (&json!(1.123), &json!(null))
+            (&json!(0.123), &json!(null))
         );
         assert!(search("rockets", true).text.starts_with("Nobody says"));
         let words = |source| {

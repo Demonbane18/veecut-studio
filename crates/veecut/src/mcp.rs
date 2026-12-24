@@ -1449,6 +1449,7 @@ mod tests {
             return;
         }
         let (_temp, ctx, _dir) = crate::commands::tests::speech_project();
+        std::fs::create_dir_all(ctx.ws.inbox()).unwrap();
         std::fs::write(ctx.ws.inbox().join("words.txt"), "Sun\nSea\n").unwrap();
         let args = json!({"files": ["inbox/words.txt"], "kind": "music-video"});
         let result = tool_result(call(&Some(ctx.ws.root.clone()), "edit", &args));

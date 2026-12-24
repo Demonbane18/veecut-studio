@@ -7,6 +7,7 @@ usage: uv run --with resvg-py --with pillow python scripts/brand.py
   icon.png              the window icon on Windows and Linux, the tile almost filling it
   icon-mac.png          the Dock icon when the editor is started without its app bundle
   word.png              mark and name for dark backgrounds, 22 points high at three pixels a point
+  mark.png              the mark alone, the way home in the editor, 20 points high
 
 Change the logo in the SVGs, run this again, and commit what it makes.
 """
@@ -60,6 +61,7 @@ def main():
     draw(BRAND / "icon.svg", width=256).save(BRAND / "icon-mac.png", optimize=True)
     word = draw(BRAND / "lockup.svg", height=22 * 3)
     word.crop(word.getbbox()).save(BRAND / "word.png", optimize=True)
+    draw(BRAND / "mark.svg", height=20 * 3).save(BRAND / "mark.png", optimize=True)
 
 
 if __name__ == "__main__":

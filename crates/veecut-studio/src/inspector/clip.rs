@@ -15,15 +15,10 @@ pub(super) fn form(
     if !state.many {
         changed |= size::form(ui, state, scene, kind, item);
     }
+    if stickers::is_sticker(project, item) {
+        return sticker(ui, item) | changed;
+    }
     let own = item.clip().and_then(|clip| Footage::of(scene, item, clip));
-    // A clip that fills the picture leaves nothing of the background to see.
-    let covers = kind == TrackKind::Main
-        && scene.place(kind, item).is_some_and(|place| {
-            place.width >= 0.999 && place.height >= 0.999 && place.rotate == 0.0
-        })
-        && item
-            .clip()
-            .is_some_and(|clip| clip.mask.is_none() && clip.key.is_none() && clip.shape.is_none());
     let ItemBody::Clip(clip) = &mut item.body else {
         return changed;
     };
@@ -33,16 +28,54 @@ pub(super) fn form(
         changed |= cut::form(ui, state, scene, kind, own.clone(), clip);
     }
     if kind == TrackKind::Main {
-        let covering = covers.then_some(&mut *clip);
-        changed |= backdrop::form(ui, state, project, own, covering, ops);
+        let before = item.clone();
+        backdrop::form(ui, state, project, own, Some(item), ops);
+        changed |= *item != before;
     }
-    changed |= cut::shape(ui, project, kind, clip);
+    if let Some(clip) = item.clip_mut() {
+        changed |= cut::shape(ui, project, kind, clip);
+    }
     if kind == TrackKind::Overlay {
-        changed |= section(ui, "Mix", item.blend != Blend::default(), |ui| {
-            effects::blend(ui, &mut item.blend)
-        });
+        changed |= effects::blend(ui, &mut item.blend);
     }
-    changed | effects::form(ui, &mut item.effects)
+    changed | effects::form(ui, &mut item.effects, &project.canvas)
+}
+
+/// What a sticker has besides its size and place: how it keeps moving, and which way it looks.
+fn sticker(ui: &mut Ui, item: &mut Item) -> bool {
+    let all = [
+        (Some(LoopAnim::None), "Still"),
+        (Some(LoopAnim::Pulse), "Pulse"),
+        (Some(LoopAnim::Float), "Float"),
+        (Some(LoopAnim::Wiggle), "Wiggle"),
+    ];
+    let now =
+        Some(stickers::repeat(item)).filter(|now| all.iter().any(|(kind, _)| *kind == Some(*now)));
+    let mut repeat = now;
+    let mut changed = choices(ui, "Move", &mut repeat, &all);
+    if let Some(repeat) = repeat.filter(|_| changed) {
+        moves::keep_doing(item, repeat);
+    }
+    let Some(clip) = item.clip_mut() else {
+        return changed;
+    };
+    ui.add_space(4.0);
+    changed |= kit::row(ui, "Flip", |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        flips(ui, clip)
+    });
+    changed
+}
+
+/// Upside down and mirrored, from the right.
+fn flips(ui: &mut Ui, clip: &mut Clip) -> bool {
+    let up = kit::tool(Icon::FLIP_VERTICAL, "Upside down").on(clip.flip_y);
+    let up = ui.add(up).clicked();
+    let mirror = kit::tool(Icon::FLIP_HORIZONTAL, "Mirror").on(clip.flip_x);
+    let mirror = ui.add(mirror).clicked();
+    clip.flip_y ^= up;
+    clip.flip_x ^= mirror;
+    up || mirror
 }
 
 /// How the picture stands in its box: filling it or whole, cropped, mirrored, with round corners.
@@ -53,26 +86,15 @@ fn fit(
     kind: TrackKind,
     clip: &mut Clip,
 ) -> bool {
-    let mut changed = kit::row(ui, "Fit", |ui| {
-        let fits = [(Fit::Cover, "Fill"), (Fit::Contain, "Whole")];
-        kit::segments(ui, &mut clip.fit, &fits)
-    });
-    if changed && clip.fit == Fit::Contain {
-        show_whole(clip);
-    }
+    // Footage in the shape of its box is whole when it fills it.
+    let mut changed = !backdrop::same_shape(project, kind, clip)
+        && kit::row(ui, "Fit", |ui| {
+            let fits = [(Fit::Cover, "Fill"), (Fit::Contain, "Whole")];
+            kit::segments(ui, &mut clip.fit, &fits)
+        });
     changed |= kit::row(ui, "Picture", |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        let mut changed = false;
-        let up = kit::tool(Icon::FLIP_VERTICAL, "Upside down").on(clip.flip_y);
-        if ui.add(up).clicked() {
-            clip.flip_y = !clip.flip_y;
-            changed = true;
-        }
-        let mirror = kit::tool(Icon::FLIP_HORIZONTAL, "Mirror").on(clip.flip_x);
-        if ui.add(mirror).clicked() {
-            clip.flip_x = !clip.flip_x;
-            changed = true;
-        }
+        let changed = flips(ui, clip);
         if !state.many {
             let crop = kit::tool(Icon::CROP, "Crop").on(clip.crop.is_some());
             if ui.add(crop).clicked() {
@@ -90,11 +112,4 @@ fn fit(
         changed |= size_slider(ui, "Corners", &mut clip.radius, 0.0..=half.max(0.01), width);
     }
     changed
-}
-
-/// All of the footage in the middle of the picture. What the filled picture looked at would push
-/// it aside.
-pub(super) fn show_whole(clip: &mut Clip) {
-    clip.fit = Fit::Contain;
-    clip.focus = None;
 }

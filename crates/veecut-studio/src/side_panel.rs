@@ -111,8 +111,12 @@ impl Studio {
             Wish::Backdrop => {
                 let dialog = rfd::FileDialog::new().add_filter("Picture", PICTURES);
                 if let Some(file) = dialog.pick_file() {
-                    self.use_backdrop(file);
+                    self.use_backdrop(file, one);
                 }
+                return;
+            }
+            Wish::Beat => {
+                self.cut_to_the_beat();
                 return;
             }
             Wish::Lut => {
@@ -152,22 +156,27 @@ impl Studio {
 
     /// What several selected items can do together. What they have in common is set below it.
     fn group_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading(format!("{} items", self.selection.len()));
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            use shortcuts::Command;
-            for (icon, word, command) in [
-                (Icon::COPY, "Duplicate", Command::Duplicate),
-                (Icon::TRASH, "Delete", Command::Delete),
-            ] {
-                if ui.button((icon, word)).clicked() {
-                    self.run_command(command, ui.ctx());
-                }
+        use shortcuts::Command;
+        let project = self.document.as_ref().map(|doc| &doc.project);
+        let apart = project
+            .is_some_and(|project| crate::timeline::edit::can_group(project, &self.selection));
+        let (icon, word, command) = if apart {
+            (Icon::LINK, "Group", Command::Group)
+        } else {
+            (Icon::LINK_BREAK, "Ungroup", Command::Ungroup)
+        };
+        let title = format!("{} items", self.selection.len());
+        // The button first: its width is not up to the title.
+        let right = egui::Layout::right_to_left(egui::Align::Center);
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 30.0), right, |ui| {
+            if ui.button((icon, word)).clicked() {
+                self.run_command(command, ui.ctx());
             }
-            if ui.button((Icon::CHAT_CIRCLE_DOTS, "Ask")).clicked() {
-                self.ask_selection(ui.ctx());
-            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.heading(title);
+            });
         });
+        ui.add_space(4.0);
     }
 
     /// How much waits for a look: notes of the first cut, what VeeCut found since, and requests

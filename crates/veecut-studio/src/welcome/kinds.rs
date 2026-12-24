@@ -9,7 +9,7 @@ use veecut_engine::project::VideoKind;
 
 use crate::{icons::Icon, theme};
 
-pub(super) struct About {
+pub(crate) struct About {
     pub name: &'static str,
     /// What it is made from.
     pub needs: &'static str,
@@ -19,7 +19,7 @@ pub(super) struct About {
 }
 
 /// In the order people look for them.
-pub(super) const ORDER: [VideoKind; 10] = [
+pub(crate) const ORDER: [VideoKind; 10] = [
     VideoKind::TalkingHeadShort,
     VideoKind::TalkingHeadLong,
     VideoKind::Explainer,
@@ -32,7 +32,7 @@ pub(super) const ORDER: [VideoKind; 10] = [
     VideoKind::Documentary,
 ];
 
-pub(super) fn about(kind: VideoKind) -> About {
+pub(crate) fn about(kind: VideoKind) -> About {
     let about = |name, needs, icon, [a, b]: [u32; 2]| About {
         name,
         needs,
@@ -200,6 +200,11 @@ impl Pen<'_> {
 
 /// The picture of `kind`, filling `rect` with the corners of a card.
 pub(super) fn paint(ui: &egui::Ui, rect: Rect, kind: VideoKind) {
+    paint_at(ui, rect, rect.center(), kind);
+}
+
+/// The same with the drawing around `middle`.
+pub(crate) fn paint_at(ui: &egui::Ui, rect: Rect, middle: Pos2, kind: VideoKind) {
     let [from, to] = about(kind).wash;
     let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
     let back = egui::epaint::RectShape::filled(rect, theme::RADIUS + 1, Color32::WHITE);
@@ -207,7 +212,7 @@ pub(super) fn paint(ui: &egui::Ui, rect: Rect, kind: VideoKind) {
     ui.painter().add(back);
     let pen = Pen {
         painter: ui.painter(),
-        middle: rect.center(),
+        middle,
         h: rect.height(),
     };
     let glass = Color32::from_white_alpha(46);

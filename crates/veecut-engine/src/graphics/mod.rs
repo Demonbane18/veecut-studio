@@ -650,6 +650,14 @@ impl Graphics {
             let size = fraction(text.style.size.unwrap_or(defaults.size), defaults.size) * h as f32;
             // Glyphs alone, whatever else the style says, unless it speaks of a shadow.
             let bare = text.preset == TextPreset::Plain && text.style.shadow.is_none();
+            let background =
+                if bare || matches!(text.preset, TextPreset::Marker | TextPreset::Meter) {
+                    None
+                } else if text.preset == TextPreset::BlackCard {
+                    Some(Color::rgba(0, 0, 0, 0))
+                } else {
+                    text.style.background.or(defaults.background)
+                };
             let spec = Spec {
                 spans,
                 font,
@@ -667,18 +675,13 @@ impl Graphics {
                     text.preset,
                     TextPreset::Marker | TextPreset::Meter | TextPreset::Plain
                 )),
-                background: if bare || matches!(text.preset, TextPreset::Marker | TextPreset::Meter)
-                {
-                    None
-                } else if text.preset == TextPreset::BlackCard {
-                    Some(Color::rgba(0, 0, 0, 0))
-                } else {
-                    text.style.background.or(defaults.background)
-                },
-                edge: matches!(
-                    text.preset,
-                    TextPreset::Card | TextPreset::Callout | TextPreset::Cta
-                ),
+                background,
+                // The edge of a box that was taken away would be a pale box of its own.
+                edge: background.is_some_and(|color| color.a > 0)
+                    && matches!(
+                        text.preset,
+                        TextPreset::Card | TextPreset::Callout | TextPreset::Cta
+                    ),
                 accent,
                 preset: Some(text.preset),
                 weight: text.style.weight.unwrap_or(defaults.weight),

@@ -242,6 +242,9 @@ pub(crate) struct Part {
     pub name: String,
     #[cfg(test)]
     pub role: Role,
+    /// What a number box or a field holds.
+    #[cfg(test)]
+    pub value: String,
     pub rect: egui::Rect,
     pub enabled: bool,
     pub focusable: bool,
@@ -271,6 +274,8 @@ pub(crate) fn parts(output: &egui::FullOutput) -> Vec<Part> {
                 name: name.unwrap_or_default(),
                 #[cfg(test)]
                 role: node.role(),
+                #[cfg(test)]
+                value: node.value().unwrap_or_default().to_owned(),
                 rect: egui::Rect::from_min_max(
                     egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
                     egui::pos2(bounds.x1 as f32, bounds.y1 as f32),

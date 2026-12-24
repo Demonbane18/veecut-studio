@@ -35,17 +35,67 @@ impl Behind {
 const FROM: Color = Color::rgb(0x6C, 0x5A, 0xE8);
 const TO: Color = Color::rgb(0xF0, 0x68, 0x7F);
 
-/// Shows and changes the background. `covers` is the clip in front of it when that leaves nothing
-/// to see: choosing one then shows the whole picture with the background beside it.
+/// Whether what a clip shows has the shape of its box, so that it fills that also when it is whole.
+pub(super) fn same_shape(project: &Project, kind: TrackKind, clip: &Clip) -> bool {
+    let part = clip.crop.unwrap_or(Rect::FULL);
+    let fills = part.w / part.h / crop::fill_ratio(project, kind, clip);
+    (fills - 1.0).abs() < 0.01
+}
+
+/// Whether a main clip leaves nothing to see of what is behind it.
+fn covers(project: &Project, item: &Item) -> bool {
+    let Some(clip) = item.clip() else {
+        return false;
+    };
+    let still = Key::default();
+    let mut keys = item.motion.iter().flat_map(|motion| &motion.keys);
+    let moved = keys.any(|key| {
+        key.scale * key.scale_x.min(1.0) < 0.999
+            || (key.x, key.y, key.rotate) != (still.x, still.y, still.rotate)
+    });
+    let cut_out = clip.mask.is_some() || clip.key.is_some() || clip.shape.is_some();
+    !moved && !cut_out && (clip.fit == Fit::Cover || same_shape(project, TrackKind::Main, clip))
+}
+
+/// Shows a clip that covers the background whole, with the background beside it.
+fn uncover(project: &Project, item: &mut Item) {
+    if covers(project, item)
+        && let Some(clip) = item.clip_mut()
+    {
+        clip.fit = Fit::Contain;
+    }
+}
+
+/// Makes room for the background of a video, beside the clip `only` or beside all of them.
+pub(crate) fn show_background(project: &mut Project, only: &str) {
+    let before = project.clone();
+    let items = project.main_mut().items.iter_mut();
+    for item in items.filter(|item| only.is_empty() || item.id == only) {
+        uncover(&before, item);
+    }
+}
+
+/// Shows and changes the background. A clip that covers it is shown whole once one is chosen, and
+/// fills the video again without one: `one` if that is what is selected, else every main clip.
 pub(super) fn form(
     ui: &mut Ui,
     state: &mut Inspector,
     project: &Project,
     own: Option<Footage>,
-    covers: Option<&mut Clip>,
+    one: Option<&mut Item>,
     ops: &mut Vec<Op>,
-) -> bool {
+) {
     let mut canvas = project.canvas.clone();
+    let seen = Behind::of(&canvas) != Behind::Nothing
+        || project.main().items.iter().any(|item| {
+            let clip = item.clip();
+            !covers(project, item)
+                || clip.is_some_and(|clip| !same_shape(project, TrackKind::Main, clip))
+        });
+    if !seen {
+        // Footage in the shape of the video hides whatever is chosen here.
+        return;
+    }
     let mut chosen = None;
     let changed = section(ui, "Canvas", true, |ui| {
         let now = Behind::of(&canvas);
@@ -76,7 +126,7 @@ pub(super) fn form(
                 }
                 Behind::Picture => icon(ui, rect, Icon::IMAGE),
             });
-            if card.card.clicked() {
+            if card.card.clicked() && (behind != now || behind == Behind::Picture) {
                 chosen = Some(behind);
             }
         });
@@ -121,12 +171,26 @@ pub(super) fn form(
     if changed || canvas != project.canvas {
         ops.push(set("/canvas", json!(canvas)));
     }
-    let shows = chosen.is_some_and(|behind| behind != Behind::Nothing);
-    if let Some(clip) = covers.filter(|_| shows) {
-        clip::show_whole(clip);
-        return true;
+    let fit = |item: &mut Item| match chosen {
+        // The file is chosen first, and `show_background` follows it.
+        None | Some(Behind::Picture) => {}
+        Some(Behind::Nothing) => {
+            if let Some(clip) = item.clip_mut()
+                && clip.crop.is_none()
+            {
+                clip.fit = Fit::Cover;
+            }
+        }
+        Some(_) => uncover(project, item),
+    };
+    match one {
+        Some(item) => fit(item),
+        None => ops.extend(project.main().items.iter().filter_map(|item| {
+            let mut next = item.clone();
+            fit(&mut next);
+            patch_op(item, &next)
+        })),
     }
-    false
 }
 
 pub(super) fn icon(ui: &Ui, rect: egui::Rect, icon: Icon) {

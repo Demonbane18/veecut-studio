@@ -86,6 +86,13 @@ impl Moves {
     }
 }
 
+/// Makes something keep doing `repeat` for as long as it is there.
+pub(super) fn keep_doing(item: &mut Item, repeat: LoopAnim) {
+    if let Some(moves) = Moves::of(&item.body) {
+        Moves { repeat, ..moves }.write(item);
+    }
+}
+
 /// The moves that show on this kind of thing. A meter is drawn bar by bar and only fades or wipes;
 /// a picture has no letters to type.
 fn enters(body: &ItemBody) -> Vec<Anim> {

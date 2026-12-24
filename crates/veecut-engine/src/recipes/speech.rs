@@ -14,7 +14,8 @@ use crate::fix::Fix;
 use crate::media;
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, AssetKind, AssetRole, CaptionMode, KenBurns, Point, Project, TextPreset, VideoKind, Zoom,
+    Anim, AssetKind, AssetRole, CaptionMode, Color, KenBurns, Point, Project, TextPreset,
+    TextStyle, VideoKind, Zoom,
 };
 use crate::transcribe;
 use crate::transcript::Transcript;
@@ -314,8 +315,9 @@ pub(super) fn talking_head(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Res
         }
     }
     if kind == VideoKind::Tutorial && p.captions.mode != CaptionMode::Off {
-        // The screen is the content: plain subtitles low in the frame.
-        p.captions.mode = CaptionMode::Subtitle;
+        // The screen is the content: small, plain captions low in the frame.
+        p.captions.mode = CaptionMode::Highlight;
+        p.captions.size *= 0.72;
         p.captions.position = 0.88;
         p.captions.uppercase = false;
         p.captions.max_words = 10;
@@ -403,7 +405,7 @@ fn lay_tutorial(
                 duration,
                 preset: TextPreset::Label,
                 position: Some(Point::new(0.5, 0.92)),
-                style: None,
+                style: Some(speed_label()),
                 anim_in: Some(Anim::Fade),
                 anim_out: Some(Anim::Fade),
                 track: None,
@@ -411,6 +413,14 @@ fn lay_tutorial(
         )?;
     }
     Ok(())
+}
+
+/// How "8× SPEED" looks over a stretch that runs fast.
+pub(crate) fn speed_label() -> TextStyle {
+    TextStyle {
+        color: Some(Color::WHITE),
+        ..TextStyle::unboxed()
+    }
 }
 
 /// 100 Hz loudness envelope in dB (floored at -70). Decibels make a microphone's quiet bleed
@@ -1055,7 +1065,7 @@ fn add_explainer_headings(
                 duration: (end - start).min(4.0),
                 preset: TextPreset::Card,
                 position: Some(Point::new(0.5, 0.18)),
-                style: None,
+                style: Some(TextStyle::unboxed()),
                 anim_in: Some(Anim::SlideUp),
                 anim_out: Some(Anim::Fade),
                 track: None,

@@ -37,6 +37,18 @@ pub(crate) fn center(r: Rect) -> Point {
     Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0)
 }
 
+/// Who a clip shows at second `at` of its file: a face found about there, else what the clip is
+/// framed around.
+pub(crate) fn subject(project: &Project, clip: &Clip, at: f64) -> Option<Point> {
+    let faces = project.faces.get(&clip.asset).into_iter().flatten();
+    let away = |face: &FaceSample| (face.t - at).abs();
+    faces
+        .filter(|face| away(face) < 5.0)
+        .min_by(|a, b| away(a).total_cmp(&away(b)))
+        .map(|face| Point::new(face.x + face.w / 2.0, face.y + face.h / 2.0))
+        .or(clip.focus)
+}
+
 /// The part of the file that shows, in fractions of it, before any camera move or zoom.
 pub(crate) fn window(project: &Project, kind: TrackKind, clip: &Clip) -> Rect {
     let part = clip.crop.unwrap_or(Rect::FULL);

@@ -625,6 +625,10 @@ pub struct CaptionStyle {
     /// (0.25 upper third, 0.5 middle, 0.75 lower third).
     #[serde(default = "default_caption_position")]
     pub position: f32,
+    /// The user chose `position` by hand: every page stays there, also over a face or a title.
+    /// Without it a page that would cover one moves to a free place.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fixed: bool,
     /// Most words shown at once (WordPop shows one regardless).
     #[serde(default = "default_caption_words")]
     pub max_words: u8,
@@ -672,6 +676,7 @@ impl Default for CaptionStyle {
             ink_on_light: false,
             uppercase: true,
             position: default_caption_position(),
+            fixed: false,
             max_words: default_caption_words(),
             max_chars: default_caption_chars(),
         }
@@ -1051,10 +1056,10 @@ pub struct Effect {
     pub fx: Fx,
     #[serde(default = "one_f32")]
     pub amount: f32,
-    /// Fraction of the canvas height, with meaning set by the effect.
+    /// Fraction of the canvas height, with meaning set by the effect. 0 is its usual size.
     #[serde(default)]
     pub size: f32,
-    /// Updates per second, with zero updating every frame unless specified otherwise.
+    /// Updates per second. 0 is the effect's usual speed, for the older ones every frame.
     #[serde(default)]
     pub speed: f32,
     #[serde(default)]
@@ -1086,8 +1091,7 @@ pub enum Fx {
     Sketch,
     /// Reduces tonal levels. Higher amounts produce fewer levels.
     Posterize,
-    // Since format 5 (`Item::needs_v5` goes by the order). Where size or speed is 0 these use the
-    // default that `params` lists.
+    // Since format 5 (`Item::needs_v5` goes by the order).
     /// An old video tape: colors smear sideways and a noisy band rolls through. Speed sets how
     /// many times a second it comes by, seed the pattern.
     Vhs,
@@ -1220,13 +1224,16 @@ impl Fx {
         use ParamField::*;
 
         const STRENGTH: Param = Param::number(Amount, "Strength", 1.0, 1.0);
-        const RADIUS: Param = Param::number(Size, "Radius", 0.1, 0.0);
-        const PITCH: Param = Param::number(Size, "Spacing", 0.05, 0.0);
-        const OFFSET: Param = Param::number(Size, "Offset", 0.1, 0.0);
-        const RATE: Param = Param::number(Speed, "Refresh rate", 120.0, 0.0);
+        const BLUR: Param = Param::number(Size, "Size", 0.1, 0.01);
+        const GLOW: Param = Param::number(Size, "Size", 0.1, 0.02);
+        const PITCH: Param = Param::number(Size, "Size", 0.05, 0.0015);
+        const LINES: Param = Param::number(Size, "Size", 0.05, 0.006);
+        const JOLT: Param = Param::number(Size, "Size", 0.1, 0.025);
+        const OFFSET: Param = Param::number(Size, "Size", 0.1, 0.008);
+        // 0 is every frame of the video.
+        const RATE: Param = Param::number(Speed, "Speed", 120.0, 0.0);
         const RANDOM_SEED: Param = Param::number(Seed, "Seed", u32::MAX as f64, 0.0);
-        const LINE_WEIGHT: Param = Param::number(Size, "Line weight", 0.02, 0.0);
-        const BOIL_RATE: Param = Param::number(Speed, "Boil rate", 120.0, 0.0);
+        const LINE_WEIGHT: Param = Param::number(Size, "Size", 0.02, 0.003);
         const TINT: Param = Param {
             field: Color,
             label: "Tint",
@@ -1251,15 +1258,15 @@ impl Fx {
         const BLOCK: Param = Param::number(Size, "Size", 0.2, 0.03);
 
         match self {
-            Self::Blur => &[STRENGTH, RADIUS],
+            Self::Blur => &[STRENGTH, BLUR],
             Self::Grain => &[STRENGTH, PITCH, RATE, RANDOM_SEED],
             Self::Tone => &[STRENGTH, TINT],
-            Self::Shake => &[STRENGTH, OFFSET, RATE, RANDOM_SEED],
+            Self::Shake => &[STRENGTH, JOLT, RATE, RANDOM_SEED],
             Self::Flicker => &[STRENGTH, RATE, RANDOM_SEED],
-            Self::Glow => &[STRENGTH, RADIUS, TINT],
+            Self::Glow => &[STRENGTH, GLOW, TINT],
             Self::RgbSplit => &[STRENGTH, OFFSET],
-            Self::Scanlines => &[STRENGTH, PITCH],
-            Self::Sketch => &[STRENGTH, LINE_WEIGHT, BOIL_RATE],
+            Self::Scanlines => &[STRENGTH, LINES],
+            Self::Sketch => &[STRENGTH, LINE_WEIGHT, RATE],
             Self::Posterize => &[STRENGTH],
             Self::Vhs => &[STRENGTH, ROLL],
             Self::Fisheye | Self::Mirror | Self::Vignette | Self::Sharpen => &[STRENGTH],
@@ -1340,8 +1347,8 @@ impl ShapeKind {
             Self::Star => "Star",
             Self::Triangle => "Triangle",
             Self::Heart => "Heart",
-            Self::Bubble => "Speech bubble",
-            Self::Tick => "Check mark",
+            Self::Bubble => "Bubble",
+            Self::Tick => "Tick",
         }
     }
 }
@@ -2129,22 +2136,31 @@ impl TextPreset {
             Self::Hook => "Hook",
             Self::Title => "Title",
             Self::Card => "Card",
-            Self::LowerThird => "Lower third",
+            Self::LowerThird => "Name tag",
             Self::Callout => "Callout",
             Self::Counter => "Counter",
             Self::Label => "Label",
             Self::Quote => "Quote",
             Self::List => "List",
-            Self::Kinetic => "Kinetic",
-            Self::Cta => "Call to action",
+            Self::Kinetic => "One word",
+            Self::Cta => "End card",
             Self::Keyword => "Keyword",
             Self::Chapter => "Chapter",
             Self::Shock => "Shock",
-            Self::BlackCard => "Black card",
-            Self::Mega => "Mega",
+            Self::BlackCard => "On black",
+            Self::Mega => "Behind you",
             Self::Marker => "Marker",
             Self::Meter => "Meter",
             Self::Plain => "Plain",
+        }
+    }
+
+    /// What a new text of this kind starts with. A name tag and an end card stand on the picture
+    /// without a box; the dark one their preset has is for the edits that were made with it.
+    pub fn new_style(self) -> TextStyle {
+        match self {
+            Self::LowerThird | Self::Cta => TextStyle::unboxed(),
+            _ => TextStyle::default(),
         }
     }
 
@@ -2330,6 +2346,17 @@ pub struct TextStyle {
     /// also shows `stroke` and `background` once this is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<bool>,
+}
+
+impl TextStyle {
+    /// Letters that read on any picture by their outline and shadow, without a box.
+    pub fn unboxed() -> Self {
+        Self {
+            background: Some(Color::BLACK.with_alpha(0)),
+            stroke: Some(0.09),
+            ..Self::default()
+        }
+    }
 }
 
 /// On-screen text. Wrap words in `*asterisks*` to draw them in the accent color.
@@ -2694,6 +2721,7 @@ impl Project {
     fn needs_v5(&self) -> bool {
         self.canvas.backdrop.is_some()
             || self.look.filter.is_some()
+            || self.captions.fixed
             || self.assets.iter().any(|a| a.kind == AssetKind::Lut)
             || self.tracks.iter().any(|track| {
                 track.locked || track.items.iter().any(|item| item.needs_v5(track.kind))

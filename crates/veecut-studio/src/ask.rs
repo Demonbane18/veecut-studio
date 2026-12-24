@@ -611,7 +611,13 @@ impl Studio {
             ([], [one]) => match doc.project.find(one) {
                 Some((track, item)) => {
                     let track = &doc.project.tracks[track];
-                    let kind = notes::kind(track, &track.items[item]);
+                    let item = &track.items[item];
+                    let sticker = veecut_engine::stickers::is_sticker(&doc.project, item);
+                    let kind = if sticker {
+                        "sticker"
+                    } else {
+                        notes::kind(track, item)
+                    };
                     format!("What should change in this {kind}?")
                 }
                 None => "What should change?".into(),

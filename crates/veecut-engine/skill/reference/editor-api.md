@@ -167,19 +167,19 @@ Any item can have a `group`: items with the same name move, duplicate and delete
 
 #### Effects
 
-`effects` is an array of up to eight objects, run in order. Each takes an `fx` slug. `amount` defaults to `1` (range `0` to `1`); `size`, `speed` and `seed` default to `0`. Sizes are fractions of canvas height; `speed` is in updates per second (up to `120`, with `0` using the effect's default). `seed` is an unsigned 32-bit integer for reproducible variation. Optional `color` is `#RRGGBB` or `#RRGGBBAA`. `veecut list effects` prints the names with their settings.
+`effects` is an array of up to eight objects, run in order. Each takes an `fx` slug. `amount` defaults to `1` (range `0` to `1`); `size`, `speed` and `seed` default to `0`. Sizes are fractions of canvas height, and `0` is the default in the table; `speed` is in updates per second (up to `120`), and `0` is the default in the table or every frame. `seed` is an unsigned 32-bit integer for reproducible variation. Optional `color` is `#RRGGBB` or `#RRGGBBAA`. `veecut list effects` prints the names with their settings.
 
 | `fx` | Parameters |
 | --- | --- |
-| `blur` | `amount` mixes in the blur; `size` sets the radius (up to `0.1`). |
-| `grain` | `amount` sets noise strength; `size` sets grain spacing (up to `0.05`); `speed` sets refresh rate; `seed` sets the pattern. |
+| `blur` | `amount` mixes in the blur; `size` sets the radius (up to `0.1`, default `0.01`). |
+| `grain` | `amount` sets noise strength; `size` sets grain spacing (up to `0.05`, default `0.0015`); `speed` sets refresh rate; `seed` sets the pattern. |
 | `tone` | `amount` mixes in a tint set by `color`. |
-| `shake` | `amount` scales the jitter; `size` sets its offset (up to `0.1`); `speed` sets refresh rate; `seed` sets the pattern. |
+| `shake` | `amount` scales the jitter; `size` sets its offset (up to `0.1`, default `0.025`); `speed` sets refresh rate; `seed` sets the pattern. |
 | `flicker` | `amount` sets exposure variation; `speed` sets refresh rate; `seed` sets the pattern. |
-| `glow` | `amount` sets bloom strength; `size` sets the radius (up to `0.1`); `color` tints the glow. |
-| `rgb_split` | `amount` mixes in separated channels; `size` sets their offset (up to `0.1`). |
-| `scanlines` | `amount` sets contrast; `size` sets line pitch (up to `0.05`). |
-| `sketch` | `amount` mixes in edges and hatching; `size` sets line weight (up to `0.02`); `speed` sets the rate of the line animation. |
+| `glow` | `amount` sets bloom strength; `size` sets the radius (up to `0.1`, default `0.02`); `color` tints the glow. |
+| `rgb_split` | `amount` mixes in separated channels; `size` sets their offset (up to `0.1`, default `0.008`). |
+| `scanlines` | `amount` sets contrast; `size` sets line pitch (up to `0.05`, default `0.006`). |
+| `sketch` | `amount` mixes in edges and hatching; `size` sets line weight (up to `0.02`, default `0.003`); `speed` sets the rate of the line animation. |
 | `posterize` | `amount` sets how far to reduce tonal levels; higher values leave fewer levels. |
 | `vhs` | Old video tape; `speed` sets how often the noisy band rolls by each second (up to `2`, default `0.25`); `seed` sets the pattern. |
 | `fisheye` | Bulges the middle like a very wide lens. |
@@ -205,7 +205,7 @@ Adds on-screen text. Wrap words in `*asterisks*` to draw them in the accent colo
 {"op":"add_text","text":"Maria Santos\nFounder","start":1.0,"duration":4.0,"preset":"lower_third","anim_in":"slide_up","anim_out":"fade"}
 ```
 
-- `preset`: `hook` (big text in the first seconds), `title`, `card` (the default, a rounded card with a line or two), `lower_third` (name and role), `callout` (a label pointing at something), `counter` (a big number or step count like "STEP 2/5"), `label` (a small pill), `quote`, `list` (one line per `\n`, revealed one by one), `kinetic` (one or two words slammed full screen) and `cta` (end card).
+- `preset`: `hook` (big text in the first seconds), `title`, `card` (the default, a rounded card with a line or two), `lower_third` (name and role), `callout` (a label pointing at something), `counter` (a big number or step count like "STEP 2/5"), `label` (a small pill), `quote`, `list` (one line per `\n`, revealed one by one), `kinetic` (one or two words slammed full screen) and `cta` (end card). `lower_third` and `cta` come without a box behind the words; give `style.background` only when the user wants one. `card`, `callout`, `label` and `list` always draw one, so use `title` unless a box was asked for.
 - Documentary presets, sized from NextPhase Editor V1's measurements: `keyword` (the stressed word, big white sans at 0.14 of the height that blurs in), `chapter` (a chapter name or proper title in italic serif, 0.126), `shock` (one word in red serif capitals, 0.163, once or twice a minute at most), `black_card` (a small word alone on a black frame) and `mega` (a huge red word at 0.52, drawn under the overlay tracks so a cut-out of the speaker stands in front of it; see `veecut cutout`).
 - `marker` puts a terracotta highlight band behind dark text and wipes the band left to right over 0.35 s. `meter` draws a twelve-segment story-progress bar with an optional label; its fill follows the item's own start/end. It defaults to the top-left safe area.
 - `plain` draws glyphs without a box, shadow or default animation, and respects an explicit `position` without a safe-area clamp.
@@ -343,7 +343,8 @@ Captions (`/captions/...`, one style for every caption page):
 | --- | --- |
 | `/captions/mode` | `word_pop`, `highlight`, `pills`, `subtitle`, `reveal` (small words appear one by one in their final places as they are said; the documentary look), `off` |
 | `/captions/size` | fraction of the height; 0.035 small, 0.045 medium, 0.06 large |
-| `/captions/position` | vertical center as a fraction of the height; 0.25 upper third, 0.5 middle, 0.75 lower third |
+| `/captions/position` | vertical center as a fraction of the height; 0.25 upper third, 0.5 middle, 0.75 lower third. A page that would cover a face or a title moves to a free place |
+| `/captions/fixed` | `true` keeps every page at `position`, also over a face or a title: only when the user wants the captions exactly there |
 | `/captions/color` | text color, `#RRGGBB` |
 | `/captions/highlight` | color of the spoken word or key words and pills |
 | `/captions/stroke` | outline width as a fraction of the font size; 0 turns it off (default 0.12) |

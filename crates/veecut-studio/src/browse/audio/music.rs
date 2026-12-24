@@ -186,11 +186,6 @@ impl Studio {
             self.music_in_edit(ui);
             self.own_music(ui);
             self.loops_ui(ui);
-            if let Some(doc) = &self.document {
-                ui.add_space(6.0);
-                let changes = inspector::mix(ui, &doc.project);
-                self.apply(changes);
-            }
         });
     }
 

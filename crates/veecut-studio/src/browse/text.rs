@@ -97,6 +97,13 @@ fn styles() -> Vec<(Part, Style)> {
         "Name tag",
         "Ana Cruz\nReporter",
         Preset::LowerThird,
+        &|t| t.style = t.preset.new_style(),
+    );
+    add(
+        Basic,
+        "Name in a box",
+        "Ana Cruz\nReporter",
+        Preset::LowerThird,
         &as_is,
     );
     add(Basic, "Quote", "So good.", Preset::Quote, &as_is);
@@ -159,12 +166,15 @@ fn styles() -> Vec<(Part, Style)> {
     add(Titles, "Shock", "What", Preset::Shock, &as_is);
     add(
         Titles,
-        "Black screen",
+        "On black",
         "Later that day",
         Preset::BlackCard,
         &as_is,
     );
     add(Titles, "Behind you", "Big", Preset::Mega, &as_is);
+    add(Titles, "End card", "Follow for more", Preset::Cta, &|t| {
+        t.style = t.preset.new_style();
+    });
 
     let moves: [(&str, &str, Color, Anim, LoopAnim); 14] = [
         (

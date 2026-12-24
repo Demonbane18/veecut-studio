@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 
 use image::RgbaImage;
 
-use crate::project::{Color, Effect, Fx};
+use crate::project::{Color, Effect, Fx, ParamField};
 
 use super::effects;
 
@@ -109,14 +109,8 @@ pub(crate) fn apply_effect_at_height(
         return;
     }
     let (w, h) = img.dimensions();
-    let size = |default| {
-        let fraction = if effect.size > 0.0 {
-            effect.size
-        } else {
-            default
-        };
-        fraction.min(1.0) * canvas_h as f32
-    };
+    let size = effects::or_default(effect, ParamField::Size, effect.size).min(1.0);
+    let size = size * canvas_h as f32;
     let random = || {
         let frame = (t * fps).round();
         let tick = if effect.speed > 0.0 {
@@ -128,9 +122,9 @@ pub(crate) fn apply_effect_at_height(
     };
     match effect.fx {
         Fx::Blur => ITEM_WORK.with_borrow_mut(|work| {
-            effect_blur(img, work, size(0.01), a);
+            effect_blur(img, work, size, a);
         }),
-        Fx::Grain => grain(img, a, size(0.0015).round().max(1.0) as usize, random()),
+        Fx::Grain => grain(img, a, size.round().max(1.0) as usize, random()),
         Fx::Tone => {
             let tint = effect.color.unwrap_or(Color::rgb(116, 90, 67));
             let a = a * f32::from(tint.a) / 255.0;
@@ -138,7 +132,7 @@ pub(crate) fn apply_effect_at_height(
         }
         Fx::Shake => ITEM_WORK.with_borrow_mut(|work| {
             let mut rng = Rng::new(random());
-            let r = size(0.025);
+            let r = size;
             let (mut dx, dy) = (
                 rng.range(-r, r).round() as i32,
                 rng.range(-r, r).round() as i32,
@@ -156,10 +150,10 @@ pub(crate) fn apply_effect_at_height(
             map_rgb(img, |_, v| (f32::from(v) * gain).round() as u8);
         }
         Fx::Glow => ITEM_WORK.with_borrow_mut(|work| {
-            glow(img, work, size(0.02), a, effect.color);
+            glow(img, work, size, a, effect.color);
         }),
         Fx::RgbSplit => ITEM_WORK.with_borrow_mut(|work| {
-            let dx = size(0.008).round().max(1.0) as i32;
+            let dx = size.round().max(1.0) as i32;
             sample_effect(img, &mut work.edge, |src, x, y, dst| {
                 if dst[3] == 0 {
                     return;
@@ -170,12 +164,12 @@ pub(crate) fn apply_effect_at_height(
                 dst[2] = mix_byte(dst[2], b[2], a * f32::from(b[3]) / 255.0);
             });
         }),
-        Fx::Scanlines => scanlines(img, a, size(0.006).round().max(2.0) as usize),
+        Fx::Scanlines => scanlines(img, a, size.round().max(2.0) as usize),
         Fx::Sketch => ITEM_WORK.with_borrow_mut(|work| {
             sketch(
                 img,
                 &mut work.edge,
-                size(0.003).round().max(1.0) as i32,
+                size.round().max(1.0) as i32,
                 a,
                 random(),
             );

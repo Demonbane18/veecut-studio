@@ -1,9 +1,12 @@
-//! The project: its shape, what is behind the picture, its colour and its sound.
+//! The project: its shape, what is behind the picture and its sound. Its colours are in the Looks
+//! tab, whose rows are here too.
 use super::*;
+use crate::app::welcome::kinds;
 use pictures::Footage;
 
 pub(super) fn form(ui: &mut Ui, state: &mut Inspector, scene: &Scene, ops: &mut Vec<Op>) {
     let project = scene.project;
+    head(ui, project.kind);
     let mut canvas = project.canvas.clone();
     let shapes = ["9:16", "16:9", "4:5", "1:1"];
     let now = canvas.aspect_name();
@@ -21,16 +24,13 @@ pub(super) fn form(ui: &mut Ui, state: &mut Inspector, scene: &Scene, ops: &mut 
     if ch {
         ops.push(set("/canvas", json!(canvas)));
     }
+    if project.main().items.is_empty() {
+        // Nothing shows behind a video that is not there, and nothing is heard.
+        return;
+    }
     let first = project.main_at(scene.playhead).map(|(_, item)| item);
     let own = first.and_then(|item| Footage::of(scene, item, item.clip()?));
-    backdrop::form(ui, state, project, own.clone(), None, ops);
-    section(ui, "Filter", project.look.filter.is_some(), |ui| {
-        let mut filter = project.look.filter.clone();
-        if color::filter(ui, state, project, &mut filter, own) {
-            ops.push(set("/look/filter", json!(filter)));
-        }
-        false
-    });
+    backdrop::form(ui, state, project, own, None, ops);
     sound::levels(ui, project, ops);
     section(ui, "Details", false, |ui| {
         let mut name = project.name.clone();
@@ -43,10 +43,11 @@ pub(super) fn form(ui: &mut Ui, state: &mut Inspector, scene: &Scene, ops: &mut 
             ops.push(set("/name", json!(name)));
         }
         let mut kind = project.kind;
-        let kinds = VideoKind::ALL.iter().copied();
-        if pick(ui, "Kind", &mut kind, kinds, VideoKind::label) {
+        let name = |kind| kinds::about(kind).name;
+        if pick(ui, "Kind", &mut kind, kinds::ORDER, name) {
             ops.push(set("/kind", json!(kind)));
         }
+        sound::loudness(ui, project, ops);
         let mut canvas = project.canvas.clone();
         let pixels = Unit::new(1.0, 0, " px");
         let mut ch = drag(ui, "Width", &mut canvas.width, 16..=8192, 2.0, pixels);
@@ -62,6 +63,26 @@ pub(super) fn form(ui: &mut Ui, state: &mut Inspector, scene: &Scene, ops: &mut 
         }
         false
     });
+}
+
+/// The picture of its kind from the start screen, with its name beside it.
+fn head(ui: &mut Ui, kind: VideoKind) {
+    let name = kinds::about(kind).name;
+    let width = ui.available_width();
+    let size = egui::vec2(width, (width * 0.27).round());
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, name));
+    let tall = rect.height();
+    let middle = egui::pos2(rect.right() - tall * 0.85, rect.center().y);
+    kinds::paint_at(ui, rect, middle, kind);
+    // In two lines where the card is narrow.
+    let room = middle.x - tall * 0.65 - rect.left() - 14.0;
+    let font = theme::semibold(15.0);
+    let white = egui::Color32::WHITE;
+    let name = ui.painter().layout(name.to_owned(), font, white, room);
+    let at = egui::pos2(rect.left() + 14.0, rect.center().y - name.size().y / 2.0);
+    ui.painter().galley(at, name, white);
+    ui.add_space(6.0);
 }
 
 const LOOKS: &[LookPreset] = &[

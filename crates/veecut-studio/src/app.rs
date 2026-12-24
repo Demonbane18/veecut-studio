@@ -80,7 +80,7 @@ mod tools;
 #[path = "versions.rs"]
 mod versions;
 #[path = "welcome/mod.rs"]
-mod welcome;
+pub(crate) mod welcome;
 
 use ask::note_field;
 use bars::Menus;

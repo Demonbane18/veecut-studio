@@ -17,7 +17,7 @@ pub use listen::{NobodySpeaks, heard, listen, unheard};
 pub(crate) use listen::{known, listen_downloads, no_words, speakers};
 pub(crate) use receipt::{REVIEW_PREFIX, SUMMARY_PREFIX};
 pub use receipt::{open_notes, save_edit_receipt};
-pub(crate) use speech::{Camera, punch_between};
+pub(crate) use speech::{Camera, punch_between, speed_label};
 
 use std::path::{Path, PathBuf};
 

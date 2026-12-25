@@ -258,27 +258,20 @@ mod tests {
     #[test]
     fn a_black_frame_between_two_pictures_is_found_and_a_dip_is_not() {
         let dir = tempfile::tempdir().unwrap();
-        let film = |name: &str, pictures: &[(&str, &str)]| {
+        let film = |name: &str, black: &str| {
             let file = dir.path().join(name);
             let mut cmd = media::ffmpeg_command().unwrap();
-            for (color, seconds) in pictures {
-                let picture = format!("color=c={color}:s=160x90:r=30:d={seconds}");
-                cmd.args(["-f", "lavfi", "-i", &picture]);
-            }
-            let fades = match pictures.len() {
-                2 => "[0]fade=out:st=0.7:d=0.3[a];[1]fade=in:st=0:d=0.3[b];[a][b]concat",
-                _ => "concat=n=3",
-            };
-            cmd.args(["-filter_complex", fades, "-pix_fmt", "yuv420p"]);
+            cmd.args(["-f", "lavfi", "-i", "color=c=gray:s=160x90:r=30:d=2"]);
+            cmd.args(["-vf", black, "-pix_fmt", "yuv420p"]);
             media::run(cmd.arg(&file)).unwrap();
             check(&file).unwrap().problems.join("\n")
         };
-        let flash = film(
-            "flash.mp4",
-            &[("gray", "1"), ("black", "0.03"), ("gray", "1")],
-        );
+        let flash = film("flash.mp4", "drawbox=c=black:t=fill:enable='eq(n,30)'");
         assert!(flash.contains("flashes black at 0:01"), "{flash}");
-        let dip = film("dip.mp4", &[("gray", "1"), ("gray", "1")]);
+        let dip = film(
+            "dip.mp4",
+            "fade=out:st=0.7:d=0.3:enable='lt(t,1)',fade=in:st=1:d=0.3:enable='gte(t,1)'",
+        );
         assert!(!dip.contains("black"), "{dip}");
     }
 }

@@ -1584,6 +1584,8 @@ mod tests {
         assert!(editor.rig.studio.style_trial.is_some());
     }
 
+    // GitHub's Linux has no sound card, and playback waits for one.
+    #[cfg_attr(target_os = "linux", ignore = "needs a sound card")]
     #[test]
     fn a_click_while_playing_pauses_and_stale_boxes_are_ignored() {
         if !crate::services::isolated(

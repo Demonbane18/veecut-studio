@@ -1276,6 +1276,8 @@ esac
             .env("HOME", home.path())
             .env("VEECUT_HOME", home.path())
             .env("PATH", &programs)
+            .envs(veecut_engine::media::ffmpeg().map(|path| ("VEECUT_FFMPEG", path)))
+            .envs(veecut_engine::media::ffprobe().map(|path| ("VEECUT_FFPROBE", path)))
             .current_dir(home.path())
             .output()
             .unwrap();

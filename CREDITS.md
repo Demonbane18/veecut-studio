@@ -129,7 +129,7 @@ The smoothing in `crates/veecut-engine/src/render/skin.rs` is a guided filter af
 
 Asis, O. P. (2026). *Offline Filipino Speech on iOS with Quantized VoxCPM2* [Preprint]. Zenodo. https://doi.org/10.5281/zenodo.24022272
 
-The Gemini and ElevenLabs voices run at Google and ElevenLabs with the user's own key and under their terms. ElevenLabs' free plan asks for a credit and allows no commercial use.
+The Gemini and ElevenLabs voices run at Google and ElevenLabs with the user's own key and under their terms. ElevenLabs' free plan asks for a credit and allows no commercial use. Higgsfield's voices, songs and sounds are made by its service for the user's own credits under [its terms](https://higgsfield.ai/terms-of-use-agreement); nothing of them is bundled.
 
 ## Voice clean-up
 

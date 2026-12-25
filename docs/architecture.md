@@ -692,7 +692,8 @@ Taglish:
 ### `speak`
 
 ```rust
-pub enum Engine { Phonon /* English, in process */, Zonos /* Filipino and eight more, llama-server */, Gemini, ElevenLabs }
+pub enum Engine { Phonon /* English, in process */, Zonos /* Filipino and eight more, llama-server */, Gemini, ElevenLabs, Higgsfield /* for credits */ }
+impl Engine { pub fn key(self) -> Option<&'static str>; pub fn company(self) -> Option<&'static str>; pub fn is_free(self) -> bool; }
 pub enum State { Ready, Download { bytes: u64 }, NeedsKey { name: &'static str } }
 pub struct Voice { pub id: String, pub name: String, pub about: &'static str, pub engine: Engine, pub languages: Vec<&'static str>, pub state: State, pub credit: Option<&'static str> }
 pub fn voices() -> Vec<Voice>; // a few stat calls: cheap enough for a list on screen
@@ -700,9 +701,13 @@ pub fn voices_for(text: &str) -> Vec<Voice>; // those that speak its language, f
 pub fn language(text: &str) -> &'static str; // its code, one of LANGUAGES
 pub fn voices_in(language: &str) -> Vec<Voice>;
 impl Voice { pub fn sample(&self) -> Option<Sample>; } // Bundled(&[u8]) or File(PathBuf), to hear it before a download
-pub struct Speak { pub text: String, pub voice: Option<String> /* name or id */, pub language: Option<String>, pub speed: f64 /* 0.5 to 2 */, pub download: bool /* the person agreed */ }
+pub struct Speak { pub text: String, pub voice: Option<String> /* name or id */, pub language: Option<String>, pub speed: f64 /* 0.5 to 2 */, pub download: bool /* the person agreed */, pub credits: Option<f64> /* what the person agreed to pay */ }
 pub struct Spoken { pub wav: PathBuf, pub transcript: Transcript, pub seconds: f64, pub voice: Voice, pub review: Vec<String> /* sentences to listen to */ }
 pub struct NeedsDownload { pub voice: String, pub bytes: u64 } // travels inside anyhow::Error; downcast_ref::<NeedsDownload>()
+pub struct NeedsCredits { pub voice: String, pub credits: f64 } // the same, for a voice of Higgsfield without an agreed price
+pub fn price(request: &Speak, cancel: &generate::Stop) -> Result<Option<f64>>; // None costs nothing; slow, sends the words to Higgsfield
+pub fn refresh_voices() -> Result<()>; // asks Higgsfield at most once a day, only when connected; slow. voices_are_old() says whether it would
+pub fn find_voice(name: &str) -> Option<Voice>; // by name or id; a name both have is the free one
 pub fn speak(request: &Speak, progress: &mut dyn FnMut(&str), cancel: &generate::Stop) -> Result<Spoken>; // slow: call it off the UI thread
 /// One undo step: the clip on the track named "Voice" at `at` or after the last voice-over, music under it ducked, and
 /// caption pages at its times when asked. Returns the clip id.
@@ -733,6 +738,17 @@ it refuses a voice of a service with a key (`voices::refuse_paid` names a free o
 `[voices] agents_may_pay` is on, also when the person saved that voice for every script. An agent that
 VeeCut started has nobody to ask, so its `download` counts for nothing and it gets `NeedsDownload`;
 the agent of an outside MCP client can ask its person.
+
+The voices of Higgsfield (`speak/higgsfield.rs`) are the ones of the account, from
+`higgsfield voices list`, kept for a day in `higgsfield-voices.json` in VeeCut's home and listed only while it
+is connected. `speak` is the one place that spends: it quotes the lines it has not read yet, all at once,
+checks them against the person's limits, and stops with `NeedsCredits` until `Speak::credits` is that total.
+`price` is `speak` without credits. So a saved voice, a request, a recipe or an agent cannot pay by accident,
+and every surface asks in its own way: a button, a dialog, `--yes`, or `credits` over MCP. Each line is one
+job of `generate`, read once: a wrong length or other words go to `review`, not to a second paid reading.
+Its jobs and recordings are in a room of their own, `higgsfield-voices/` in VeeCut's home, laid out
+like a workspace. A line whose job is there and did not fail is resumed or taken from disk, whatever
+happened to VeeCut meanwhile. Word times come from the listener, as for Gemini.
 
 Requests to a voice follow no redirect, because ureq would take `x-goog-api-key` and `xi-api-key`
 along, and the ones to the server on this computer ignore proxy settings (`speak::client`).
@@ -1092,7 +1108,7 @@ The official CLI owns browser sign-in and its credentials. VeeCut inherits the c
 but removes names ending in `_API_KEY`, `_TOKEN`, `_SECRET` or `_PASSWORD`, except `HIGGSFIELD_*`.
 
 ```rust
-pub enum Media { Video, Image }
+pub enum Media { Video, Image, Song, Sound, Voice } // Higgsfield calls the last three "audio"; the model's name tells them apart
 pub enum Readiness { Ready { plan: String, credits: f64 }, NotInstalled, SignedOut, NoWorkspace, CheckFailed(String) }
 pub struct Model { pub id: String, pub name: String }
 pub struct Param { pub name: String, pub kind: String, pub default: serde_json::Value, pub required: bool, pub choices: Vec<serde_json::Value> }
@@ -1109,6 +1125,9 @@ impl Higgsfield {
     pub fn workspaces(&self) -> Result<Vec<(String, String)>>;
     pub fn set_workspace(&self, id: &str) -> Result<()>;
     pub fn models(&self, media: Media) -> Result<Vec<Model>>;
+    pub fn listed_with(&self, media: Media) -> Result<Vec<(Media, Model)>>; // the whole list `media` is in
+    pub fn media_of(&self, model: &str) -> Result<Option<Media>>;
+    pub fn voices(&self) -> Result<Vec<TheirVoice>>; // id, name, voice_type
     pub fn params(&self, model: &str) -> Result<Vec<Param>>;
     pub fn quote(&self, job: &Job) -> Result<f64>;
 }
@@ -1129,6 +1148,7 @@ pub fn recovery_candidates(hf: &Higgsfield) -> Result<Option<RecoveryReview>>;
 pub fn reconcile(hf: &Higgsfield, confirmation: Option<RecoveryConfirmation<'_>>) -> Result<Vec<String>>; // None is automatic
 pub fn import(ws: &Workspace, project: &mut Project, project_dir: &Path,
               generated: &Generated, at: Option<f64>) -> Result<String>; // None imports only; Some places B-roll
+pub fn song_seconds(project: &Project) -> f64; // as long as the edit, within what the model makes
 pub struct PictureLine<'a> { pub text: &'a str, pub start: f64, pub end: f64 }
 pub struct PictureQuote { pub count: usize, pub credits: f64, pub balance: f64, pub remaining_today: f64 }
 pub struct Picture { pub path: PathBuf, pub asset: String }
@@ -1142,7 +1162,9 @@ pub fn picture_estimate(hf: &Higgsfield, canvas: &Canvas) -> Result<f64>;
 
 `prepare_job` checks the current model list and parameter schema. Pictures default to
 `gpt_image_2_6`; videos to `seedance_2_5`, draft, 5 seconds, 720p. A start image selects
-`omni_reference` for Seedance. The nearest supported aspect ratio follows the project canvas
+`omni_reference` for Seedance. Songs default to `elevenlabs_music_v2_5` with `force_instrumental`
+unless there are lyrics, sounds to `mirelo_text_to_sfx_2`, 3 seconds. `import` gives a song the music
+role and lays it as `recipes::set_music` does, and a sound its own clip at the time. The nearest supported aspect ratio follows the project canvas
 (4:5 becomes 3:4 when that model has no 4:5). Missing defaults name the current models instead
 of silently switching. Additional parameters are scalar schema fields; file/reference fields
 and `@file` values are refused. Start media uses the separate typed path.
@@ -1174,11 +1196,13 @@ matched from local paths, so it needs a human choice unless returned IDs were al
 Known returned IDs are recovered directly. Existing ledger entries are not charged twice.
 A recovered job is resumed or reported before any new creation, including a retried request
 whose private upload snapshot has a different path.
-An ambiguous or unavailable list keeps spending blocked;
+When the list reaches back past the attempt, the attempt is two minutes old and no job for the same model and
+prompt is near it, nothing was made and the record goes by itself (`made_nothing`); an hour of slack covers two
+clocks that differ. An ambiguous or unavailable list keeps spending blocked;
 `veecut generate jobs --reconcile` lists candidates and asks the person in a terminal to choose.
 The person can also enter a job ID checked in Higgsfield when the recent list is incomplete or
 unavailable. A free `generate get` must verify that ID, model and prompt before it is recorded.
-Selecting `none` explicitly confirms no job was created; it is never an automatic guess.
+Selecting `none` confirms by hand that no job was created.
 Each creation has a stored fingerprint, shown with the recovery candidates. Confirmation carries
 that identity back to the engine, which compares it under the spend lock before changing the
 record or ledger. If another session resolved or replaced the creation, the stale answer is
@@ -1207,9 +1231,17 @@ still spend credits on generated media.
 Some routes lose part of the new connections, and the CLI waits 30 seconds on a lost one. So
 `Higgsfield::ask` sends a free request (account, workspaces, models, a price, job lookups) again
 when it has been silent for four seconds, up to six times beside each other, and takes the first
-answer. The time limit is the same as for one try. An answer such as "signed out" ends it at once.
+answer. The time limit is the same as for one try. An answer such as "signed out" ends it at once;
+"Higgsfield API request failed", which says nothing, is asked for twice more. What a model takes is
+asked once in ten minutes, and what a voice-over costs once in two; a job is priced afresh under the lock
+before it is made.
 No try is cut short, because the CLI may be renewing its sign-in. Creating a job, a price with a
 start image (which uploads it) and account changes go out once.
+
+Typed requests never spend. `actions::paid(words, scene)` reads "make a song about my cat", "gawa ka ng tunog
+ng aso" and "use a Higgsfield voice", after `understand` found nothing free for them, and a voice-over in a
+voice that costs credits. Studio opens the form with the words in it; `do` answers with the command, or over MCP
+with the tool.
 
 `pictures_for_lines` quotes one default-model image for each ordered timed line. Its prompt
 joins the style, the topic (the recipe's opening line or the track name, as "A scene about
@@ -1301,7 +1333,8 @@ pub struct Config { .. }    // Config::load(), save(); skills, agent commands an
 // [agent] fallback = ["codex", "opencode"]; Config.agent.fallback_for(first) is the chain: known names in order, without `first`, no repeats.
 // [higgsfield] connected = true lets Studio start the Higgsfield CLI.
 // [speak] voice = "Ximena": the voice of a script that names none, in the languages it speaks.
-// [voices] agents_may_pay = true lets agents use the voices of a service with the person's key (default false).
+// [voices] agents_may_pay = true lets agents use the voices of a service with the person's key (default false);
+// voices of Higgsfield cost credits and follow [higgsfield] agents_may_spend instead.
 // [studio] guide = false keeps Studio's First steps from opening by itself (Config.studio.guide, default true).
 // [studio] reduce_motion = true | false overrides the system's setting (Config.studio.reduce_motion).
 // [studio] text_size = "small" | "medium" | "large" (TextSize::zoom: 1.0, 1.15, 1.3); Settings in the top bar saves it.
@@ -2163,7 +2196,7 @@ existing import worker and ops/undo path, never replacing edits made during gene
 for another project stays in workspace history. Files shows its provenance badge and prompt,
 and Export counts generated timeline clips with a platform-label reminder.
 
-`VEECUT_STUDIO_TAB=generate` captures this tab.
+`VEECUT_STUDIO_TAB=generate` captures this tab, `song` and `sound` the forms of Audio.
 `VEECUT_STUDIO_HIGGSFIELD=connection|quote|finished`, which needs `[higgsfield] connected = true` in
 the capture's `config.toml`, selects a readiness check, a prompt-only quote, or resuming the newest
 recorded job. The quote prompt comes from `VEECUT_STUDIO_QUERY`. These hooks never create a job or
@@ -2207,6 +2240,10 @@ during playback. "This clip" means the selected clip, or else the main clip unde
   Another sound or the edit's own playback stops it, and tests and captures hear nothing.
 - `voice.rs` keeps nothing of a voice but what is typed and chosen. `speak::Sample` says hello before
   any download: 20 short Ogg files in the engine, or the person's own recording.
+- `maker.rs` is the form for a song or a sound of Higgsfield, in place of the list while it is open. A price belongs
+  to exactly the words and settings it was asked for. The work goes through `Studio::make`, which may run its
+  closure twice, so the finished file is kept beside the closure and never paid twice. Jobs of the project
+  that are not in it, because VeeCut was closed or stopped, stand at the end of the list (`Maker::left`).
 - `record.rs` counts, starts the picture and the microphone together, and lists takes. `mic.rs` holds
   the open microphone; its `Drop` saves what it heard. A take is a file `media/voice-over-N.wav` from
   its first second on, shown as long as the project does not use it, so undo makes a kept one a take
@@ -3169,7 +3206,7 @@ veecut sample                         put the sample recording in inbox/ (drawn 
 veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE...] [--music FILE|NAME]
             [--voice FILE] [--copy TEXT|FILE] [--name NAME] [--hook TEXT] [--language CODE]
             [--clips N] [--about WORDS] [--no-render] [--find] [--motion hold|push|glide]
-            [--generate-pictures [--picture-style TEXT] [--yes]]
+            [--generate-pictures [--picture-style TEXT]] [--yes]
                                       run the recipe for kind K on the files, or the newest inbox video;
                                       without K, recipes::choose looks at the files and says what it chose; a
                                       folder stands for the media and text in it; what is missing is named
@@ -3251,9 +3288,11 @@ veecut captions [--rebuild [--keep-matching]] [--mode word_pop|highlight|pills|s
 veecut voices [--my-voice FILE --consent | --forget-my-voice]
                                       the voices, their languages and what they still need; --my-voice adds the
                                       person's own, and neither flag runs inside an agent run
-veecut say "TEXT"|FILE [--voice NAME] [--speed S] [--at T] [--captions] [--download] [--out FILE.wav]
+veecut say "TEXT"|FILE [--voice NAME] [--speed S] [--at T] [--captions] [--download] [--cost|--yes] [--out FILE.wav]
                                       speaks it and adds it to the project as one undo step, or only saves the WAV;
-                                      a voice that is not here yet names its size and stops until --download
+                                      a voice that is not here yet names its size and stops until --download;
+                                      --voice higgsfield:NAME costs credits and asks first: --cost only says the
+                                      price, --yes agrees to it (also for `edit --script`)
 veecut edit --script "TEXT"|FILE [--voice NAME] [--download] [--kind explainer|documentary]
                                       speaks the narration of an edit; the files and --broll are its pictures
 veecut handoff [--out FILE.fcpxml]    FCPXML for Final Cut Pro or DaVinci Resolve plus the captions as SRT;
@@ -3333,7 +3372,8 @@ MCP tools: `status`, `add`, `copy_project`, `relink` (search folders inside the 
 `generate_quote`, `generate`, `generate_wait`. Generation requires `[higgsfield] agents_may_spend`
 and the quoted `credits` the person accepted; `wait_seconds` defaults to 120 and must be 1
 through 600. `add_to_project`
-imports the result and optional `at` places it on B-roll. All generation tools confine start
+imports the result and optional `at` places it: `media` is image, video, song or sound. `say` and `edit`
+take `credits` for a voice of Higgsfield; without it they answer with the price. All generation tools confine start
 media to the workspace. `do` takes `request` (plain words) or `action`, either with `inputs`, plus `at`,
 `dry_run` and `download` (the person agreed to the download it named); a request it does not fully
 understand is an error that says why and what to send instead, or names the closest actions, and

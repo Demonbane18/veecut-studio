@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use clap::Args;
 use serde_json::{Value, json};
 use veecut_engine::actions::{
-    self, Action, Done, Group, InputKind, Inputs, Match, NothingToDo, Scene, Suggestion,
+    self, Action, Done, Group, InputKind, Inputs, Match, NothingToDo, Paid, Scene, Suggestion,
 };
 use veecut_engine::generate::Stop;
 use veecut_engine::project::{Access, PROJECT_FILE, Project};
@@ -245,7 +245,12 @@ impl Ctx {
             None if ask.words.is_empty() => bail!(
                 "Say what to do as well, for example: veecut do \"blur the background\" from=0:05 to=0:10"
             ),
-            None => actions::understand_with(&ask.words, &ask.inputs, &scene)?,
+            None => {
+                if let Some(paid) = actions::paid(&ask.words, &scene) {
+                    bail!(costs_credits(&paid, place.mcp));
+                }
+                actions::understand_with(&ask.words, &ask.inputs, &scene)?
+            }
         };
         if steps.is_empty() {
             // "cut_pauses tight"
@@ -393,6 +398,47 @@ fn not_understood(text: &str, scene: &Scene, mcp: bool) -> String {
         let _ = write!(out, "\nAn agent can try: veecut agent {}", quoted(text));
     }
     out
+}
+
+/// How to have made what was asked for, once somebody saw its price.
+fn costs_credits(paid: &Paid, mcp: bool) -> String {
+    const FIRST: &str = "costs Higgsfield credits, so typed words do not start it";
+    let make = |what: &str, media: &str, words: &str| {
+        let prompt = if words.is_empty() {
+            "WHAT IT IS"
+        } else {
+            words
+        };
+        match mcp {
+            true => format!(
+                "{what} {FIRST}. Call `generate_quote` with {} and tell the person the price.",
+                json!({ "media": media, "prompt": prompt })
+            ),
+            false => format!(
+                "{what} {FIRST}. This says the price and asks you:\n  veecut generate {media} --prompt {} --add",
+                quoted(prompt)
+            ),
+        }
+    };
+    match paid {
+        Paid::Song(words) => make("A song", "song", words),
+        Paid::Sound(words) => make("A sound", "sound", words),
+        Paid::Voice { text, voice } => {
+            let voice = voice.as_deref().unwrap_or("higgsfield/NAME");
+            let voice = voice.replacen('/', ":", 1);
+            let text = if text.is_empty() { "WHAT TO SAY" } else { text };
+            match mcp {
+                true => format!(
+                    "This voice {FIRST}. Call `say` with {}: it answers with the price. `voices` has the names.",
+                    json!({ "text": text, "voice": voice })
+                ),
+                false => format!(
+                    "This voice {FIRST}. This says the price and asks you:\n  veecut say {} --voice {voice}\n`veecut voices` has the names.",
+                    quoted(text)
+                ),
+            }
+        }
+    }
 }
 
 fn says(next: &Suggestion) -> String {

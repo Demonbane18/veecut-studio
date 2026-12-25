@@ -1,9 +1,10 @@
 //! What becomes of a request: pointing at what it is about, sending it, doing it with the engine's
 //! simple edits or an agent, saying what came of it, and taking it back.
 use veecut_engine::{
-    actions::{self, Match, NothingToDo, Scene},
+    actions::{self, Match, NothingToDo, Paid, Scene},
     agent::AgentKind,
     fix::Fix,
+    generate::Media,
 };
 
 use super::ask::{Change, Says, mind};
@@ -312,6 +313,29 @@ impl Studio {
         mind::fit(&self.ask.mind.answer.matches, &self.note_draft.things)
     }
 
+    /// What Higgsfield could make of the words in the box, when they are about nothing else.
+    pub(super) fn paid(&self) -> Option<&Paid> {
+        let alone = self.note_draft.section.is_none() && self.note_draft.things.is_empty();
+        self.ask.mind.answer.paid.as_ref().filter(|_| alone)
+    }
+
+    /// Opens the form for something that costs credits, with the words in it. Nothing is asked or
+    /// spent before a press there.
+    fn open_paid(&mut self, paid: Paid) {
+        self.expanded_preview = false;
+        self.browse.tab = Tab::Audio;
+        let (part, media, words) = match paid {
+            Paid::Song(words) => ("music", Media::Song, words),
+            Paid::Sound(words) => ("sounds", Media::Sound, words),
+            Paid::Voice { text, voice } => {
+                self.browse.audio.go_to("voice", String::new());
+                return self.browse.audio.voice.prepare(text, voice);
+            }
+        };
+        self.browse.audio.go_to(part, String::new());
+        self.open_maker(media, &words);
+    }
+
     /// Sends what is in the box, as soon as VeeCut knows whether it can do it itself.
     pub(super) fn send(&mut self, ctx: &egui::Context) {
         self.apply(inspector::take_draft(ctx));
@@ -322,6 +346,13 @@ impl Studio {
     fn decide(&mut self, ctx: &egui::Context) {
         let words = self.services.prompt.trim().to_owned();
         if words.is_empty() {
+            return;
+        }
+        if let Some(paid) = self.paid() {
+            self.open_paid(paid.clone());
+            self.services.prompt.clear();
+            self.ask.emptied();
+            self.ask.close(ctx);
             return;
         }
         let here = self.here();
@@ -369,7 +400,7 @@ impl Studio {
         let words = self.services.prompt.trim();
         // Quotes to fill in, or one word, are the start of something.
         let begun = words.split_whitespace().count() < 2 || words.contains("“”");
-        let fits = self.here().is_some() || self.offers(ctx);
+        let fits = self.here().is_some() || self.paid().is_some() || self.offers(ctx);
         if self.services.agent.is_some() || !self.ask.is_open() || asks || begun || fits {
             self.ask.unsure = None;
         } else if let Some(left) = PAUSE.checked_sub(since.elapsed()) {

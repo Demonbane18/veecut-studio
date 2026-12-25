@@ -292,7 +292,7 @@ impl Studio {
                 flow.go(Step::Box);
             }
             Step::Box => {
-                self.make_first_cut(false);
+                self.make_first_cut(None);
                 flow.go(Step::Making);
             }
             Step::Making => flow.go(Step::Draft),

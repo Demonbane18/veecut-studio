@@ -11,7 +11,7 @@ use crate::{
 pub(crate) type Paint<'a> = dyn FnMut(&egui::Ui, egui::Rect, &Path) -> bool + 'a;
 
 /// "1 credit", "4 credits".
-fn price_words(price: f64) -> String {
+pub(crate) fn price_words(price: f64) -> String {
     match credits(price).as_str() {
         "1" => "1 credit".into(),
         number => format!("{number} credits"),
@@ -89,7 +89,7 @@ impl GeneratePanel {
             let kinds = [(Media::Image, "Picture"), (Media::Video, "Video")];
             if kit::segments(ui, &mut self.media, &kinds) {
                 changed = true;
-                self.model = default_model(self.media).into();
+                self.model = self.media.usual_model().into();
                 self.models.clear();
                 self.params.clear();
                 self.models_due = true;
@@ -113,7 +113,7 @@ impl GeneratePanel {
         let words = ui.add(words).accessible_name("What to make");
         changed |= words.changed();
 
-        let default = default_model(self.media);
+        let default = self.media.usual_model();
         let mut models: Vec<(&str, &str)> = self
             .models
             .iter()
@@ -403,10 +403,13 @@ impl GeneratePanel {
                     }
                     let icon = if failed {
                         Icon::WARNING.tint(theme::WARN)
-                    } else if job.media == Media::Video {
-                        Icon::FILM_STRIP
                     } else {
-                        Icon::IMAGE
+                        match job.media {
+                            Media::Video => Icon::FILM_STRIP,
+                            Media::Image => Icon::IMAGE,
+                            Media::Song => Icon::MUSIC_NOTES,
+                            Media::Sound | Media::Voice => Icon::WAVEFORM,
+                        }
                     };
                     let icon = icon.size(22.0);
                     icon.paint(ui.painter(), area.center(), theme::TEXT_FAINT);

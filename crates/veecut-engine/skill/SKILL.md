@@ -123,6 +123,7 @@ Each takes a clip id, or `--at SECONDS` for the main-track clip playing then, ma
 - Write the words as they should be said and shown: captions repeat them exactly. Numbers, dates and pesos are read out by themselves. An empty line is a longer pause. A made-up spelling helps with a name the voice gets wrong, but the captions show it too.
 - **Ask before a download.** A voice that is not on the computer yet stops with its size. Tell the user the size, and add `--download` (MCP `download: true`) only after they say yes.
 - Gemini and ElevenLabs voices send the words to those companies and may charge the user. Use one only when the user names it.
+- Voices under `higgsfield` cost credits of the user's account. Use one only when the user names it, as `higgsfield:NAME`. `say` stops with the price: tell the user, and pass it as `credits` only after they say yes, where agents may spend at all.
 - You cannot hear the result. Ask the user to listen, above all to the sentences under `review`, and never say how it sounds. To redo a sentence, reword it.
 - "My voice" is the user's own, and only they can add it, in their terminal: `veecut voices --my-voice FILE --consent`. Never offer to copy someone else's voice.
 
@@ -147,7 +148,7 @@ Explainer `edit` accepts optional `"motion":"hold"`, `"push"` or `"glide"` along
 ordered `broll`, narration supplied through `voice` or `files`, and optional `music`. Other kinds reject
 `motion`; omitting it preserves the recipe default.
 
-For missing visuals, B-roll or explainers without footage, read `reference/higgsfield.md`.
+For missing visuals, B-roll, explainers without footage, or a song or sound made to order, read `reference/higgsfield.md`.
 `higgsfield_status`, `generate_models`, `generate_quote`, `generate` and `generate_wait`
 use the user's Higgsfield CLI sign-in without reading tokens. Tell the human the quoted price;
 only they can spend credits unless they let agents. A start image is uploaded to Higgsfield even

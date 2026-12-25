@@ -191,6 +191,116 @@ esac
     refused(&veecut(&root, true, &price), "Higgsfield is not connected");
 }
 
+/// A voice, a song and a sound cost credits however they are asked for, and typed words cost none.
+#[cfg(unix)]
+#[test]
+fn a_voice_or_a_song_for_credits_says_its_price_and_waits_for_a_yes() {
+    use std::os::unix::fs::PermissionsExt;
+    let (temp, root) = setup();
+    titles(&root);
+    let fake = temp.path().join("higgsfield");
+    std::fs::write(
+        &fake,
+        r#"#!/bin/sh
+printf '%s %s\n' "$1" "$2" >> "${0%/*}/calls"
+case "$1 $2" in
+  'voices list') echo '{"items":[{"id":"v-1","name":"Grady","voice_type":"preset"}]}' ;;
+  'model list') echo '[{"job_type":"elevenlabs_music_v2_5","display_name":"Music"}]' ;;
+  'model get')
+    case "$3" in
+      *music*) echo '{"display_name":"Music","type":"audio","params":[{"name":"prompt","type":"string"},{"name":"duration","type":"number"},{"name":"force_instrumental","type":"boolean"}]}' ;;
+      *) echo '{"display_name":"Speech","type":"audio","params":[{"name":"prompt","type":"string"},{"name":"variant","type":"string"},{"name":"voice_id","type":"string"},{"name":"voice_type","type":"string"}]}' ;;
+    esac ;;
+  'generate cost') echo '{"credits":0.3}' ;;
+  'generate create') echo '["job-1"]' ;;
+  'generate wait') echo '{"status":"running"}' ;;
+  *) exit 91 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = temp.path().join("home/config.toml");
+    let connected = "[skills]\nauto_sync_hours = 0\n[higgsfield]\nconnected = true\n";
+    std::fs::write(&config, connected).unwrap();
+    let calls = || std::fs::read_to_string(temp.path().join("calls")).unwrap_or_default();
+    let created = || calls().matches("generate create").count();
+    let voice = "higgsfield:Grady";
+    let read = json!({ "text": "Hello there", "voice": voice });
+
+    // Typed words name the command or the tool, with what was asked for in it.
+    let song = "make a song about my cat";
+    refused(
+        &veecut(&root, false, &["do", song]),
+        "veecut generate song --prompt 'song about my cat' --add",
+    );
+    let result = mcp(&root, "do", &json!({ "request": song }));
+    assert!(answer(&result).contains("generate_quote"), "{result}");
+    assert_eq!(calls(), "");
+
+    // An agent gets the price. It hears that only the person can pay, or how to after a yes.
+    let say = |arguments: &Value| mcp(&root, "say", arguments);
+    let mut agreed = read.clone();
+    agreed["credits"] = 0.3.into();
+    let result = say(&read);
+    for part in ["Grady reads this for 0.3", "agents may not spend"] {
+        assert!(answer(&result).contains(part), "{result}");
+    }
+    let why = "agents_may_spend = true under [higgsfield]";
+    assert!(answer(&say(&agreed)).contains(why));
+    let edit = json!({ "script": "Hello there", "voice": voice, "credits": 0.3 });
+    assert!(answer(&mcp(&root, "edit", &edit)).contains(why));
+    let paid = ["say", "Hello there", "--voice", voice, "--yes"];
+    refused(&veecut(&root, true, &paid), "Agents may not spend");
+    assert_eq!(created(), 0);
+
+    // A person sees it as well, and says yes.
+    let cost = veecut(
+        &root,
+        false,
+        &["say", "Hello there", "--voice", voice, "--cost"],
+    );
+    assert!(String::from_utf8_lossy(&cost.stdout).starts_with("0.3 Higgsfield credits"));
+    refused(
+        &veecut(&root, false, &paid[..4]),
+        "--yes to accept 0.3 credits",
+    );
+    let script = ["edit", "--script", "Hello there", "--voice", voice];
+    refused(
+        &veecut(&root, false, &script),
+        "--yes to accept 0.3 credits",
+    );
+    refused(
+        &veecut(
+            &root,
+            false,
+            &["do", "read \"Hello there\" in Grady's voice"],
+        ),
+        "veecut say 'Hello there' --voice higgsfield:grady",
+    );
+    let by_name = ["do", "voice_over", "text=Hello there", "voice=Grady"];
+    refused(&veecut(&root, false, &by_name), "a request never does that");
+    assert_eq!(created(), 0);
+    refused(&veecut(&root, false, &paid), "still reading this");
+    refused(&veecut(&root, false, &paid), "still reading this");
+    assert_eq!(created(), 1, "the same words are paid once");
+
+    std::fs::write(&config, format!("{connected}agents_may_spend = true\n")).unwrap();
+    let other = json!({ "text": "Good night", "voice": voice });
+    assert!(answer(&say(&other)).contains("credits=0.3"));
+    assert_eq!(created(), 1);
+
+    // A song is as long as the edit it is for, and nobody sings.
+    let quote = mcp(
+        &root,
+        "generate_quote",
+        &json!({ "media": "song", "prompt": "rain" }),
+    );
+    let params = &quote["structuredContent"]["params"];
+    assert_eq!(params["duration"], "3", "{quote}");
+    assert_eq!(params["force_instrumental"], "true", "{quote}");
+}
+
 #[test]
 fn check_frames_are_png_and_agents_name_files_inside_the_workspace() {
     let (temp, root) = setup();

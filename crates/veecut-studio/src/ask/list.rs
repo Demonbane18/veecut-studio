@@ -1,7 +1,7 @@
 //! The list over the field: the next steps for this edit, few enough that the picture stays in
 //! sight, everything VeeCut can do itself after
 //! "/", what a request can point at after "@", and the grey words Tab takes.
-use veecut_engine::actions::{self, Action, Group, InputKind};
+use veecut_engine::actions::{self, Action, Group, InputKind, Paid};
 
 use super::super::*;
 use super::{Says, cursor, note_field, set_cursor};
@@ -331,6 +331,29 @@ impl Studio {
                 icon: action_icon(&steps[0].action),
                 words: note_flow::in_words(&steps),
                 note: "↩".into(),
+                pick: Pick::Send,
+                suggested: None,
+            });
+        }
+        if !words.is_empty()
+            && let Some(paid) = self.paid()
+        {
+            let (icon, does) = match paid {
+                Paid::Song(_) => (Icon::MUSIC_NOTES, "Make a song…".into()),
+                Paid::Sound(_) => (Icon::WAVEFORM, "Make a sound…".into()),
+                Paid::Voice { voice, .. } => {
+                    let named = voice.as_deref().and_then(veecut_engine::speak::find_voice);
+                    let does = match named {
+                        Some(voice) => format!("Read it in {}'s voice…", voice.name),
+                        None => "Choose a voice of Higgsfield…".into(),
+                    };
+                    (Icon::MICROPHONE, does)
+                }
+            };
+            here.push(Choice {
+                icon,
+                words: does,
+                note: "you see the price first".into(),
                 pick: Pick::Send,
                 suggested: None,
             });

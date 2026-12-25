@@ -14,8 +14,8 @@ pub(super) struct Work {
 enum Made {
     Cut(EditReport),
     ByHand(PathBuf),
-    /// Nothing yet: the voice is not on this computer.
-    NeedsVoice(NeedsDownload),
+    /// Nothing yet: the voice is not on this computer, or costs credits.
+    NeedsVoice(VoiceNeed),
 }
 
 impl Start {
@@ -80,7 +80,12 @@ impl Start {
     }
 
     /// What to make, and the files that still need a part in it.
-    pub(super) fn request(&self, kind: VideoKind, download: bool) -> (EditRequest, Vec<PathBuf>) {
+    /// `agreed`: what the person said yes to for the voice.
+    pub(super) fn request(
+        &self,
+        kind: VideoKind,
+        agreed: Option<&VoiceNeed>,
+    ) -> (EditRequest, Vec<PathBuf>) {
         let mut request = EditRequest::new(kind);
         let options = &self.options;
         let words = self.words.trim();
@@ -89,7 +94,11 @@ impl Start {
             Means::Script => {
                 request.script = Some(Speak {
                     voice: options.voice.clone(),
-                    download,
+                    download: matches!(agreed, Some(VoiceNeed::Download(_))),
+                    credits: match agreed {
+                        Some(VoiceNeed::Credits(need)) => Some(need.credits),
+                        _ => None,
+                    },
                     ..Speak::new(words)
                 });
             }
@@ -153,6 +162,10 @@ pub(super) fn step(line: &str) -> String {
         ("Checking the words", "Checking what the voice said"),
         ("Finding footage", "Looking for pictures"),
         ("Checking picture prices", "Checking the price"),
+        ("Checking the current price", "Checking the price again"),
+        ("Creating a Higgsfield job", "Sending it to Higgsfield"),
+        ("Waiting for Higgsfield", "Higgsfield is making it"),
+        ("Downloading AI-generated", "Bringing it here"),
     ];
     if let Some(name) = line.strip_prefix("Preparing the voice of ") {
         return format!("Getting {name} ready");
@@ -296,13 +309,13 @@ fn greeting(project: &Project) -> f64 {
 
 impl Studio {
     /// Runs the recipe for what is in the box on a worker thread; `poll_work` opens the result.
-    /// `download`: the person agreed to get the voice.
-    pub(in crate::app) fn make_first_cut(&mut self, download: bool) {
+    /// `agreed`: what the person said yes to for the voice.
+    pub(in crate::app) fn make_first_cut(&mut self, agreed: Option<VoiceNeed>) {
         let Some(kind) = self.start.kind_now().filter(|_| !self.start.working()) else {
             return;
         };
         let cap = self.start.pictures.accepted().map(|paid| paid.cap);
-        let (mut request, files) = self.start.request(kind, download);
+        let (mut request, files) = self.start.request(kind, agreed.as_ref());
         let ws = self.workspace.clone();
         self.start.error = None;
         self.start.more = false;
@@ -316,8 +329,8 @@ impl Studio {
             let mut approve = |quote: &_| pictures::approve(cap, quote);
             match recipes::edit_until(&ws, &request, progress, &mut approve, cancel) {
                 Ok(report) => Ok(Made::Cut(report)),
-                Err(error) => match error.downcast_ref::<NeedsDownload>() {
-                    Some(need) => Ok(Made::NeedsVoice(need.clone())),
+                Err(error) => match VoiceNeed::of(&error) {
+                    Some(need) => Ok(Made::NeedsVoice(need)),
                     None => Err(error),
                 },
             }

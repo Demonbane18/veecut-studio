@@ -80,6 +80,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Zoom in at one moment: "zoom in when I say long pauses" or "zoom in on my face at 0:05".
 - When VeeCut can't do exactly what you typed, the box offers the closest edits as buttons, and they come first in the list while you type. `veecut do` and MCP answer with words that work, such as `veecut do "cut 0:09 to 0:19"`.
 - Suggestions fit the kind of video: blend the shots of a vlog, cut them to the beat, blur empty sides, clean a voice when there is noise behind it, save a podcast's sound.
+- Voices, songs and sounds from Higgsfield, for credits of your own account and with the price first. Its voices are in **Audio > AI voice** and on the first screen, **Make a song** and **Make a sound** at the end of the Audio lists. In a terminal they are `veecut say "…" --voice higgsfield:NAME`, `veecut generate song` and `veecut generate sound`. Typing "gawa ka ng kanta tungkol sa pusa ko" opens the form and spends nothing, and the same words in the same voice are paid once.
 - Nine voices for a clip: deep, high, robot, phone, megaphone, radio, echo, cave and underwater. The words stay on the picture.
 - "Make the cuts faster" cuts a vlog, a promo or a music video twice as often, on the beat, with footage it has not shown yet.
 - Say it the way you talk: "when she says dramatic, zoom in", "cut the last sentence", "putulin mo sa 45 seconds", "mas chill na music", "add follow for more tips at the end".

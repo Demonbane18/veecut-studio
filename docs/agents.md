@@ -31,7 +31,7 @@ It may change the project through VeeCut, and you can undo that. What else it ca
 
 An agent that VeeCut starts, or that works through VeeCut's MCP tools, also cannot:
 
-- spend Higgsfield credits, until you turn on **Agents may spend credits** on the Higgsfield card (or set `agents_may_spend = true`)
+- spend Higgsfield credits, for pictures, video, voices, songs or sounds, until you turn on **Agents may spend credits** on the Higgsfield card (or set `agents_may_spend = true`)
 - use a Gemini or ElevenLabs voice, which gets your script and may charge you, until you set `agents_may_pay = true` under `[voices]` in `~/.veecut/config.toml`
 - download a voice, when VeeCut started it: it has nobody to ask. Your own agent asks you first
 - record from your microphone

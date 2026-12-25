@@ -130,7 +130,7 @@ pub struct EditArgs {
     #[arg(long)]
     pub music: Option<PathBuf>,
     /// Narration or a separate microphone recording. With --script, the name of the voice that
-    /// speaks it (see `veecut voices`).
+    /// speaks it (see `veecut voices`); one of Higgsfield costs credits.
     #[arg(long)]
     pub voice: Option<PathBuf>,
     /// Narration for an explainer or a documentary, as text or a path to a text file (inside the
@@ -177,11 +177,15 @@ pub struct EditArgs {
     #[serde(skip)]
     #[schemars(skip)]
     pub picture_style: Option<String>,
-    /// Accept the quoted picture cost without a terminal prompt.
-    #[arg(long, requires = "generate_pictures")]
+    /// Agree to the credits that pictures or a voice of Higgsfield cost without a terminal prompt.
+    #[arg(long)]
     #[serde(skip)]
     #[schemars(skip)]
     pub yes: bool,
+    /// With a script and a voice of Higgsfield: the credits the person agreed to. Leave it out to
+    /// get the price first.
+    #[arg(skip)]
+    pub credits: Option<f64>,
     /// Style the edit with an installed skill's look pack (`veecut skills list --installed`).
     #[arg(long)]
     pub skill: Option<String>,
@@ -1388,6 +1392,20 @@ impl Ctx {
         bail!("{} not found (also looked in inbox/)", path.display())
     }
 
+    /// `veecut edit`: what the voice of a script costs first, when it costs something.
+    pub fn edit_command(&self, mut args: EditArgs, progress: &mut dyn FnMut(&str)) -> Result<Out> {
+        if let Some(script) = &args.script {
+            let voice = args.voice.as_ref();
+            let mut script = Speak {
+                voice: voice.map(|name| name.to_string_lossy().into_owned()),
+                ..Speak::new(self.text_or_file(script.clone())?)
+            };
+            crate::speak_cmd::agree_to_price(&mut script, args.yes)?;
+            args.credits = script.credits;
+        }
+        self.edit(args, progress)
+    }
+
     pub fn edit(&self, args: EditArgs, progress: &mut dyn FnMut(&str)) -> Result<Out> {
         if args.generate_pictures && in_agent_run() {
             crate::generate_cmd::check_agent_may_spend(&Config::load()?)?;
@@ -1420,6 +1438,7 @@ impl Ctx {
                 req.script = Some(Speak {
                     voice: voice.map(|name| name.to_string_lossy().into_owned()),
                     download: args.download,
+                    credits: args.credits,
                     ..Speak::new(self.text_or_file(script.clone())?)
                 });
             }

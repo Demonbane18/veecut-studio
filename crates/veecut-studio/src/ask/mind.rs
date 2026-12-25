@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use veecut_engine::{
-    actions::{self, Action, Group, InputKind, Match, Scene, Suggestion},
+    actions::{self, Action, Group, InputKind, Match, Paid, Scene, Suggestion},
     generate::Stop,
 };
 
@@ -41,6 +41,8 @@ pub(in crate::app) struct Answer {
     pub matches: Vec<Match>,
     /// What VeeCut could do of a longer request.
     pub part: Vec<Match>,
+    /// What Higgsfield could make of them, for credits. Sending them opens its form.
+    pub paid: Option<Paid>,
     /// What comes closest when it can do none of it.
     pub near: Near,
 }
@@ -132,13 +134,17 @@ impl Default for Mind {
                     ..Default::default()
                 };
                 if !words.is_empty() {
-                    answer.matches = actions::understand(words, &scene);
-                    if answer.matches.is_empty() {
+                    answer.paid = actions::paid(words, &scene);
+                    if answer.paid.is_none() {
+                        answer.matches = actions::understand(words, &scene);
+                    }
+                    if answer.matches.is_empty() && answer.paid.is_none() {
                         answer.part = part(words, &scene);
                     }
                     // One word is the start of something.
                     let several = words.split_whitespace().count() > 1;
-                    if several && answer.matches.is_empty() && answer.part.is_empty() {
+                    let known = !answer.matches.is_empty() || answer.paid.is_some();
+                    if several && !known && answer.part.is_empty() {
                         answer.near = Near::to(words, &scene);
                     }
                 }

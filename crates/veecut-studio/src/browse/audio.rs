@@ -2,9 +2,13 @@
 //! Whatever has to be fetched or made for the edit goes through [`Studio::make`].
 use super::*;
 use std::sync::Arc;
-use veecut_engine::{actions::NothingToDo, generate::Stop};
+use veecut_engine::{
+    actions::NothingToDo,
+    generate::{Media, Stop},
+};
 
 mod find;
+mod maker;
 mod mic;
 pub(in crate::app) mod music;
 mod own;
@@ -39,6 +43,7 @@ pub(in crate::app) struct Audio {
     pub sounds: sounds::Sounds,
     pub voice: voice::Voice,
     pub record: record::Record,
+    maker: maker::Maker,
     making: Option<Making>,
 }
 
@@ -48,6 +53,7 @@ impl Audio {
         self.player.stop();
         self.making = None;
         self.voice.reopen();
+        self.maker.reopen();
         self.record = record::Record::default();
     }
 
@@ -98,12 +104,13 @@ impl Audio {
     /// Every list it shows has arrived, for a screenshot.
     pub fn ready(&self) -> bool {
         let shown = match self.part {
-            Part::Music => self.music.ready(),
-            Part::Sounds => self.sounds.ready(),
+            // A form stands in place of the list.
+            Part::Music => self.maker.is_open(Media::Song) || self.music.ready(),
+            Part::Sounds => self.maker.is_open(Media::Sound) || self.sounds.ready(),
             Part::Voice => self.voice.ready(),
             Part::Record => true,
         };
-        shown && self.making.is_none()
+        shown && self.maker.ready() && self.making.is_none()
     }
 }
 
@@ -297,6 +304,8 @@ impl Studio {
         }
         self.browse.audio.music.poll();
         self.browse.audio.sounds.poll();
+        self.browse.audio.maker.poll();
+        self.browse.audio.voice.poll();
         self.poll_own_voice();
         self.poll_record(ctx);
         self.poll_making();
@@ -666,6 +675,145 @@ mod tests {
         assert!(rig.sees("Take 1") && rig.sees("Take 2"));
     }
 
+    /// Answers like Higgsfield's program. What it was asked for is never ready.
+    const HIGGSFIELD: &str = r#"#!/bin/sh
+echo "$1 $2" >> "$HOME/asked"
+case "$1 $2" in
+"voices list") echo '{"items":[{"id":"v-1","name":"Grady","voice_type":"preset"}]}' ;;
+"model list") echo '[{"job_type":"elevenlabs_music_v2_5","display_name":"Music"}]' ;;
+"model get")
+  case "$3" in
+    *music*) echo '{"display_name":"Music","type":"audio","params":[{"name":"prompt","type":"string"},{"name":"duration","type":"number"},{"name":"force_instrumental","type":"boolean"}]}' ;;
+    *) echo '{"display_name":"Speech","type":"audio","params":[{"name":"prompt","type":"string"},{"name":"variant","type":"string"},{"name":"voice_id","type":"string"},{"name":"voice_type","type":"string"}]}' ;;
+  esac ;;
+"generate cost") echo '{"credits":2.9}' ;;
+"generate create") echo "$*" > "$HOME/ordered"; echo '["job-1"]' ;;
+"generate wait") echo '{"status":"running"}' ;;
+*) echo 'Error: not now' >&2; exit 1 ;;
+esac
+"#;
+
+    /// A finished job as Higgsfield's download leaves it.
+    fn finish(ws: &Workspace, id: &str) {
+        let file = ws.footage().join(format!("higgsfield-{id}.wav"));
+        std::fs::create_dir_all(ws.footage()).unwrap();
+        let tone = ["-v", "error", "-f", "lavfi", "-i", "sine=f=330:d=12"];
+        let ffmpeg = veecut_engine::media::ffmpeg().unwrap();
+        let mut made = std::process::Command::new(ffmpeg);
+        assert!(made.args(tone).arg(&file).status().unwrap().success());
+        let source = veecut_engine::project::Source {
+            title: "kanta (AI-generated)".into(),
+            provider: "higgsfield".into(),
+            ..Default::default()
+        };
+        let beside = format!("{}.source.json", file.display());
+        std::fs::write(beside, serde_json::to_vec(&source).unwrap()).unwrap();
+        let history = ws.root.join(".veecut/higgsfield-jobs.json");
+        let mut jobs = veecut_engine::generate::jobs(ws).unwrap();
+        jobs[0].path = Some(file);
+        jobs[0].status = "completed".into();
+        std::fs::write(history, serde_json::to_vec(&jobs).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_request_for_a_song_opens_its_form_and_a_paid_one_is_not_lost() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let name = "a_request_for_a_song_opens_its_form_and_a_paid_one_is_not_lost";
+        let programs = tempfile::tempdir().unwrap();
+        let program = programs.path().join("higgsfield");
+        std::fs::write(&program, HIGGSFIELD).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let program = program.to_str().unwrap();
+        if !testing::with_ffmpeg(module_path!(), name, &[("VEECUT_HIGGSFIELD", program)]) {
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let config = "[skills]\nauto_sync_hours = 0\n[higgsfield]\nconnected = true\n";
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let asked = |what: &str| {
+            let log = std::fs::read_to_string(home.join("asked")).unwrap_or_default();
+            log.lines().filter(|line| *line == what).count()
+        };
+        let mut rig = studio();
+        let ctx = rig.ctx.clone();
+        rig.studio.browse.tab = Tab::Text;
+        rig.studio.services.prompt = "gawa ka ng kanta tungkol sa pusa ko".into();
+        rig.frame(vec![]);
+        rig.studio.send(&ctx);
+        until(&mut rig, "the form", |s| s.browse.tab == Tab::Audio);
+        rig.frame(vec![]);
+        assert!(rig.studio.services.prompt.is_empty() && rig.sees("No singing"));
+        assert_eq!(
+            asked("generate cost") + asked("model get"),
+            0,
+            "typing asks nothing"
+        );
+
+        rig.click("See the price", false);
+        until(&mut rig, "the price", |s| s.browse.audio.ready());
+        rig.frame(vec![]);
+        assert!(rig.sees("Make it, 2.9 credits"));
+        // Other words have another price.
+        rig.click("What it should be", false);
+        rig.frame(vec![egui::Event::Text(" masaya".into())]);
+        rig.frame(vec![]);
+        assert!(!rig.sees("Make it, 2.9 credits"));
+        rig.click("See the price", false);
+        until(&mut rig, "the price", |s| s.browse.audio.ready());
+        rig.frame(vec![]);
+        assert_eq!(asked("generate create"), 0);
+        rig.click("Make it, 2.9 credits", false);
+        until(&mut rig, "the wait", |s| !s.browse.audio.making());
+        let error = rig.studio.notices.first_error().map(ToOwned::to_owned);
+        assert!(error.is_some_and(|error| error.contains("still making it")));
+        assert!(sounds(&rig).is_empty());
+        let ordered = std::fs::read_to_string(home.join("ordered")).unwrap();
+        for part in [
+            "kanta tungkol sa pusa ko masaya",
+            "--duration 12",
+            "--force-instrumental true",
+        ] {
+            assert!(ordered.contains(part), "{ordered}");
+        }
+
+        // It waits at the end of the list, and is paid once.
+        rig.frame(vec![]);
+        rig.frame(vec![]);
+        assert!(rig.sees("Look again"));
+        finish(&rig.studio.workspace.clone(), "job-1");
+        let start = Instant::now();
+        while !rig.sees("Add it") {
+            rig.frame(vec![]);
+            assert!(start.elapsed() < Duration::from_secs(20), "it is made");
+        }
+        rig.click("Add it", false);
+        until(&mut rig, "the song", |s| !s.browse.audio.making());
+        assert_eq!(sounds(&rig), [(0.0, AssetRole::Music)]);
+        rig.frame(vec![]);
+        rig.frame(vec![]);
+        assert!(!rig.sees("Add it") && rig.sees("kanta (AI-generated)"));
+        assert_eq!(asked("generate create"), 1);
+        rig.studio.undo(false);
+        assert!(sounds(&rig).is_empty());
+
+        // A voice says its price as well, once its name is known.
+        rig.studio.browse.audio.part = Part::Voice;
+        until(&mut rig, "the voices", |s| {
+            s.browse.audio.voice.ready() && veecut_engine::speak::find_voice("Grady").is_some()
+        });
+        rig.studio.services.prompt = "read \"Kumusta kayong lahat\" in Grady's voice".into();
+        rig.frame(vec![]);
+        rig.studio.send(&ctx);
+        until(&mut rig, "the words", |s| s.services.prompt.is_empty());
+        rig.frame(vec![]);
+        rig.frame(vec![]);
+        rig.click("See the price", false);
+        until(&mut rig, "the price", |s| s.browse.audio.ready());
+        rig.frame(vec![]);
+        assert!(rig.sees("Read it, 2.9 credits"));
+        assert_eq!(asked("generate create"), 1, "a price is no yes");
+    }
+
     #[test]
     fn a_voice_is_downloaded_only_after_a_yes_to_its_size() {
         let name = "a_voice_is_downloaded_only_after_a_yes_to_its_size";
@@ -682,6 +830,7 @@ mod tests {
         rig.frame(vec![]);
         rig.frame(vec![]);
         assert!(rig.sees("Needs one download of 68 MB"));
+        assert!(rig.sees("More voices with Higgsfield"));
         // Hearing a voice needs none.
         rig.click("Harper", false);
         let heard = |s: &Studio| s.browse.audio.player.at("phonon/harper") > Some(0.0);

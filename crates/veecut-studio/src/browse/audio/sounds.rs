@@ -4,6 +4,7 @@ use super::{find::Finder, *};
 use crate::timeline::Dragged;
 use veecut_engine::{
     footage::{self, MediaKind},
+    generate::Media,
     sfx::{self, KitSound, Sound},
 };
 
@@ -77,6 +78,9 @@ impl Sounds {
 
 impl Studio {
     pub(super) fn sounds_ui(&mut self, ui: &mut egui::Ui) {
+        if self.maker_ui(ui, Media::Sound) {
+            return;
+        }
         let finder = &mut self.browse.audio.sounds.finder;
         finder.field(ui, "sound_search", "Search sounds");
         ui.add_space(4.0);
@@ -84,6 +88,7 @@ impl Studio {
         scroll(ui, ("sounds", typed.is_empty()), |ui| {
             let shown = self.kit_ui(ui, &typed);
             if typed.is_empty() {
+                self.maker_row(ui, Media::Sound, "");
                 return;
             }
             if shown {
@@ -101,6 +106,7 @@ impl Studio {
                 ui.add_space(8.0);
                 self.kit_ui(ui, "");
             }
+            self.maker_row(ui, Media::Sound, &typed);
         });
     }
 

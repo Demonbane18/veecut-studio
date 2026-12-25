@@ -436,6 +436,93 @@ fn side_by_side_gives_each_a_half_with_the_face_in_its_own() {
     }
 }
 
+#[test]
+fn footage_begins_where_there_is_something_to_see() {
+    let desk = desk();
+    // Two seconds of black, and then the picture.
+    let film = "color=black:s=320x180:r=30:d=2[a];testsrc2=s=320x180:r=30:d=6[b];[a][b]concat";
+    media::run(
+        Command::new(media::ffmpeg().unwrap())
+            .args(["-v", "error", "-filter_complex", film])
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(desk.ws.inbox().join("late.mp4")),
+    )
+    .unwrap();
+    for ask in [
+        "picture_here file=late.mp4 side=full at=4",
+        "picture_here file=late.mp4 at=4",
+        "corner_picture file=late.mp4 at=4",
+        "side_by_side file=late.mp4 at=4",
+    ] {
+        let done = desk.run(ask);
+        let clips = done.project.tracks.iter().skip(1).flat_map(|t| &t.items);
+        let mut clips = clips.filter_map(|item| Some((item, item.clip()?)));
+        let (item, clip) = clips.next().unwrap();
+        assert!((2.0..2.3).contains(&clip.src_in), "{ask}: {}", clip.src_in);
+        assert!(clip.src_out(item.duration) <= 8.05, "{ask}");
+        let file = done.project.asset(&clip.asset).unwrap();
+        assert_eq!(file.role, AssetRole::Broll, "{ask}");
+    }
+}
+
+#[test]
+fn a_split_screen_ends_with_the_whole_picture_again() {
+    let mut desk = desk();
+    desk.p.canvas = Canvas::landscape();
+    let whole = |p: &Project| {
+        let main = p.main().items.iter();
+        main.flat_map(|item| &item.motion)
+            .flat_map(|motion| &motion.keys)
+            .all(|key| (key.x, key.y) == (0.0, 0.0))
+    };
+    desk.keep("side_by_side file=drone.mp4 at=2");
+    assert!(!whole(&desk.p));
+    assert!(whole(&desk.run("remove what=picture").project));
+    // A shorter one in its place leaves nothing of the longer one.
+    desk.keep("side_by_side file=earth.jpg at=4 seconds=2 side=left");
+    for at in [3.0, 5.0, 8.0] {
+        let (_, item) = desk.p.main_at(at).unwrap();
+        let moved = item.motion.iter().flat_map(|m| &m.keys).any(|k| k.x != 0.0);
+        assert_eq!(moved, at == 5.0, "{at}");
+    }
+}
+
+#[test]
+fn a_split_screen_stays_one_in_another_shape() {
+    let mut desk = desk();
+    desk.keep("side_by_side file=drone.mp4 at=2");
+    for (shape, x, y) in [("16:9", 0.25, 0.5), ("1:1", 0.25, 0.5), ("9:16", 0.5, 0.75)] {
+        desk.keep(&format!("change_shape shape={shape}"));
+        let over = desk.p.tracks.iter().skip(1).flat_map(|track| &track.items);
+        let half = over.filter_map(Item::clip).find_map(|clip| clip.frame);
+        let half = half.unwrap();
+        assert!((half.w * half.h - 0.5).abs() < 0.001, "{shape}: {half:?}");
+        for face in graphics::faces_between(&desk.p, 3.0, 9.0) {
+            assert!(!hits(half, face), "{shape}: {half:?} on {face:?}");
+            let (at_x, at_y) = (face.x + face.w / 2.0, face.y + face.h / 2.0);
+            let off = if x < 0.5 { at_x - x } else { at_y - y };
+            assert!(off.abs() < 0.08, "{shape}: {face:?}");
+        }
+    }
+}
+
+#[test]
+fn a_split_screen_leaves_a_picture_at_another_moment_alone() {
+    let mut desk = desk();
+    // On the face, where somebody wants it.
+    let own = json!({ "op": "add_clip", "asset": "asset-2", "track": "broll", "start": 8.0,
+        "duration": 2.0, "frame": { "x": 0.3, "y": 0.3, "w": 0.4, "h": 0.3 } });
+    apply(&mut desk.p, own);
+    let own = desk.p.track("broll").unwrap().items[0].clone();
+    for ask in [
+        "side_by_side file=drone.mp4 at=11 seconds=2",
+        "punch_ins at=12",
+    ] {
+        desk.keep(ask);
+        assert_eq!(desk.p.item(&own.id), Some(&own), "{ask}");
+    }
+}
+
 /// A finished voice-over in place of a voice model.
 fn say(desk: &Desk, at: f64, inputs: &str, text: &str) -> Result<Done> {
     let spoken = crate::speak::tests::spoken(desk.file.parent().unwrap(), text);

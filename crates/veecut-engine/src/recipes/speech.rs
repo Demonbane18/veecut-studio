@@ -7,9 +7,9 @@ use anyhow::{Context, Result, bail};
 
 use super::finding::{self, Share};
 use super::{
-    EditRequest, Job, Recording, SAMPLE_RATE, add_captions, audio_track, edges, faces_found, hear,
-    hook, hook_from, lay_main, music_bed, pcm, place_audio, place_broll, scenery, speaker,
-    text_sfx,
+    EditRequest, Job, Recording, SAMPLE_RATE, add_captions, audio_track, choose, edges,
+    faces_found, hear, hook, hook_from, lay_main, music_bed, pcm, place_audio, place_broll,
+    scenery, speaker, text_sfx,
 };
 use crate::analyze::{self, CutReason, Watched};
 use crate::captions;
@@ -400,7 +400,7 @@ fn while_looking<T>(
 
 /// Aims each part of a cropped video at the one who speaks in it.
 fn show_speaker(job: &mut Job, p: &mut Project) -> Result<()> {
-    let unsure = speaker::follow(p)?;
+    let unsure = speaker::follow(p, &[])?;
     job.report.review.extend(speaker::unsure_note(&unsure));
     Ok(())
 }
@@ -518,13 +518,69 @@ fn envelope(samples: &[f32]) -> Vec<f32> {
 /// Most cameras a podcast takes.
 pub(super) const CAMERAS: usize = 4;
 
-/// Whether two recordings hear the same thing, up to [`sync_offset`]'s 10 s apart: their loudness
-/// rises and falls together. Two talks that only sound alike stay under 0.65.
+/// How alike two recordings of the same thing sound. Two talks that only sound alike stay under
+/// [`UNLIKE`].
+const ALIKE: f32 = 0.8;
+const UNLIKE: f32 = 0.65;
+
+/// Whether two recordings hear the same thing: their loudness rises and falls together.
 pub(super) fn in_sync(reference: &[f32], other: &[f32]) -> bool {
-    let lag = (sync_offset(reference, other) * 100.0).round() as i64;
+    sync(reference, other).1 > ALIKE
+}
+
+/// Seconds to add to a time in `reference` to get the same moment in `other`, and how alike the two
+/// sound there, up to 1. First they are taken to begin within 10 s of each other; when they do not
+/// sound alike then, one of them may have begun much later.
+fn sync(reference: &[f32], other: &[f32]) -> (f64, f32) {
     let (a, b) = (envelope(reference), envelope(other));
-    let pairs: Vec<(f32, f32)> = (a.iter().enumerate())
-        .filter_map(|(i, &x)| Some((x, *b.get(usize::try_from(i as i64 + lag).ok()?)?)))
+    let near = best_lag(&a[..a.len().min(6000)], &b, -1000, 1000);
+    let mut found = (near, alike(&a, &b, near));
+    if found.1 <= ALIKE {
+        let tenths = |v: &[f32]| -> Vec<f32> {
+            v.chunks(10)
+                .map(|c| c.iter().sum::<f32>() / c.len() as f32)
+                .collect()
+        };
+        // They share at least half a minute, among the first 20.
+        let (few_a, few_b) = (tenths(&a), tenths(&b));
+        let few_a = &few_a[..few_a.len().min(12_000)];
+        let far = best_lag(
+            few_a,
+            &few_b,
+            300 - few_a.len() as i64,
+            few_b.len() as i64 - 300,
+        );
+        let far = best_lag(&a, &b, far * 10 - 15, far * 10 + 15);
+        let sounds = alike(&a, &b, far);
+        if sounds > ALIKE {
+            found = (far, sounds);
+        }
+    }
+    (found.0 as f64 / 100.0, found.1)
+}
+
+/// The lag of `b` behind `a` at which their loudness rises and falls together the most, 0 when
+/// there is none to try.
+fn best_lag(a: &[f32], b: &[f32], from: i64, to: i64) -> i64 {
+    let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len().max(1) as f32;
+    let (ma, mb) = (mean(a), mean(b));
+    let mut best = (f32::MIN, 0);
+    for lag in from..=to {
+        let (skip_a, skip_b) = ((-lag).max(0) as usize, lag.max(0) as usize);
+        let pairs = a.iter().skip(skip_a).zip(b.iter().skip(skip_b));
+        let sum: f32 = pairs.map(|(x, y)| (x - ma) * (y - mb)).sum();
+        if sum > best.0 {
+            best = (sum, lag);
+        }
+    }
+    best.1
+}
+
+/// How much two envelopes rise and fall together where both have something, up to 1.
+fn alike(a: &[f32], b: &[f32], lag: i64) -> f32 {
+    let (skip_a, skip_b) = ((-lag).max(0) as usize, lag.max(0) as usize);
+    let pairs: Vec<(f32, f32)> = (a.iter().skip(skip_a).copied())
+        .zip(b.iter().skip(skip_b).copied())
         .collect();
     let n = pairs.len().max(1) as f32;
     let (ma, mb) = pairs
@@ -536,34 +592,11 @@ pub(super) fn in_sync(reference: &[f32], other: &[f32]) -> bool {
         aa += (x - ma) * (x - ma);
         bb += (y - mb) * (y - mb);
     }
-    both > 0.8 * (aa * bb).sqrt()
+    both / (aa * bb).sqrt().max(f32::MIN_POSITIVE)
 }
 
-/// Seconds to add to a time in `reference` to get the same moment in `other`, found by
-/// cross-correlating loudness envelopes over the first minute (search within 10 s).
-fn sync_offset(reference: &[f32], other: &[f32]) -> f64 {
-    let (a, b) = (envelope(reference), envelope(other));
-    let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len().max(1) as f32;
-    let (ma, mb) = (mean(&a), mean(&b));
-    let window = a.len().min(6000);
-    let mut best = (f32::MIN, 0i64);
-    for lag in -1000i64..=1000 {
-        let mut sum = 0.0f32;
-        for i in 0..window {
-            let j = i as i64 + lag;
-            if j >= 0 && (j as usize) < b.len() {
-                sum += (a[i] - ma) * (b[j as usize] - mb);
-            }
-        }
-        if sum > best.0 {
-            best = (sum, lag);
-        }
-    }
-    best.1 as f64 / 100.0
-}
-
-/// The recordings of an edit that are cameras of one talk, each with its [`sync_offset`] from the
-/// sound people hear. Empty when there are fewer than two.
+/// The recordings of an edit that are cameras of one talk, each with its [`sync`] offset from
+/// the sound people hear. Empty when there are fewer than two.
 pub(crate) fn line_up(p: &Project, dir: &Path) -> Result<Vec<(String, f64)>> {
     let recordings: Vec<&str> = (p.assets.iter())
         .filter(|asset| asset.role == AssetRole::Source)
@@ -581,8 +614,9 @@ pub(crate) fn line_up(p: &Project, dir: &Path) -> Result<Vec<(String, f64)>> {
     let mut found = Vec::new();
     for id in recordings {
         let own = pcm(p, dir, id)?;
-        if in_sync(&sound, &own) {
-            found.push((id.to_string(), sync_offset(&sound, &own)));
+        let (offset, sounds) = sync(&sound, &own);
+        if sounds > ALIKE {
+            found.push((id.to_string(), offset));
         }
     }
     found.truncate(if found.len() < 2 { 0 } else { CAMERAS });
@@ -672,28 +706,63 @@ pub(super) fn podcast(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<(
         progress("Syncing cameras");
         let mut offsets = Vec::new();
         let mut tracks = Vec::new();
-        for cam in &cams {
+        for (k, cam) in cams.iter().enumerate() {
             let cam_pcm = pcm(&p, &dir, cam)?;
-            let off = sync_offset(&speech_pcm, &cam_pcm);
-            // The camera's own microphone, aligned to the speech timeline.
+            let (off, sounds) = sync(&speech_pcm, &cam_pcm);
+            if sounds < UNLIKE {
+                job.report.review.push(format!(
+                    "{} does not sound like the same talk as {}. Check that they are in step, or leave one out.",
+                    choose::file_name(&sources[k]),
+                    choose::file_name(&speech_file)
+                ));
+            }
+            // The camera's own microphone, aligned to the speech timeline. While it was not
+            // recording it says nothing about who speaks, so it hears what everybody hears.
             let shift = (off * SAMPLE_RATE as f64).round() as i64;
+            let own = |i: usize| cam_pcm.get(usize::try_from(i as i64 + shift).ok()?);
             tracks.push(
-                (0..speech_pcm.len() as i64)
-                    .map(|i| {
-                        cam_pcm
-                            .get((i + shift).max(0) as usize)
-                            .copied()
-                            .unwrap_or(0.0)
-                    })
+                (speech_pcm.iter().enumerate())
+                    .map(|(i, talk)| *own(i).unwrap_or(talk))
                     .collect::<Vec<f32>>(),
             );
             offsets.push(off);
         }
         let turns = change_cameras(job, &mut p, &cams, &offsets, seen, &tracks, &transcript)?;
-        let pieces = camera_shots(&plan.keep, &turns, cams.len());
+        // When each camera was recording, in seconds of the talk.
+        let on: Vec<(f64, f64)> = (cams.iter().zip(&offsets))
+            .filter_map(|(cam, off)| Some((-off, p.asset(cam)?.duration - off)))
+            .collect();
+        let filmed = speaker::filmed(&plan.keep, &on);
+        let long = |parts: &[(f64, f64)]| parts.iter().map(|(a, b)| b - a).sum::<f64>();
+        if filmed.is_empty() {
+            bail!("No camera was recording during this talk. Check that they belong together.");
+        }
+        if long(&plan.keep) - long(&filmed) > 1.0 {
+            job.report.review.push(format!(
+                "No camera was recording during {:.0} seconds of the talk, so they are left out.",
+                long(&plan.keep) - long(&filmed)
+            ));
+        }
+        let last = on.iter().map(|on| on.1).fold(0.0, f64::max);
+        if voice.is_none() && last - on[0].1 > 5.0 {
+            job.report.review.push(format!(
+                "The sound comes from the first camera, which stopped {:.0} seconds before another one. Put the longer one first to keep the end.",
+                last - on[0].1
+            ));
+        }
+        let pieces = camera_shots(&filmed, &turns, cams.len());
+        let mut pieces = speaker::recorded(pieces, &on, &transcript.words);
+        pieces.retain(|(a, b, _)| b - a > 0.1);
+        // The voice goes with the pictures to the frame.
+        let mut heard: Vec<(f64, f64)> = Vec::new();
+        for &(a, b, _) in &pieces {
+            match heard.last_mut().filter(|last| (a - last.1).abs() < 1e-6) {
+                Some(last) => last.1 = b,
+                None => heard.push((a, b)),
+            }
+        }
         let ops: Vec<Op> = pieces
             .iter()
-            .filter(|(a, b, _)| b - a > 0.1)
             .map(|&(a, b, k)| Op::AddClip {
                 asset: cams[k].clone(),
                 track: Some("main".into()),
@@ -708,7 +777,7 @@ pub(super) fn podcast(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<(
             .collect();
         ops::apply_all(&mut p, &ops)?;
         mute_main(&mut p)?;
-        lay_voice(&mut p, &speech, &plan.keep)?;
+        lay_voice(&mut p, &speech, &heard)?;
         aim_cameras(&mut p);
     }
     cut_summary(job, &plan.removed, first.duration, p.duration());
@@ -2394,13 +2463,13 @@ mod tests {
     }
 
     #[test]
-    fn sync_offset_finds_a_shift_despite_bleed() {
+    fn cameras_line_up_despite_bleed_and_when_one_began_much_later() {
         // Two people talk in turns with irregular spurts; each microphone hears its own person
         // loud and the other at -15 dB.
-        let len = SAMPLE_RATE as usize * 40;
+        let len = SAMPLE_RATE as usize * 100;
         let (mut one, mut two) = (vec![0.0f32; len], vec![0.0f32; len]);
         let (mut t, mut seed, mut who) = (0.5f64, 7u64, 0);
-        while t < 38.0 {
+        while t < 98.0 {
             seed = seed
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1442695040888963407);
@@ -2419,10 +2488,22 @@ mod tests {
         let mut mic_b = vec![0.0f32; (1.5 * SAMPLE_RATE as f64) as usize];
         mic_b.extend(one.iter().zip(&two).map(|(x, y)| 0.18 * x + y));
         assert!(
-            (sync_offset(&mic_a, &mic_b) - 1.5).abs() < 0.02,
+            (sync(&mic_a, &mic_b).0 - 1.5).abs() < 0.02,
             "{}",
-            sync_offset(&mic_a, &mic_b)
+            sync(&mic_a, &mic_b).0
         );
+        // Camera 2 was switched on 37 s into the talk.
+        let late: Vec<f32> = mic_a[37 * SAMPLE_RATE as usize..].to_vec();
+        let (offset, sounds) = sync(&mic_a, &late);
+        assert!(
+            (offset + 37.0).abs() < 0.02 && sounds > ALIKE,
+            "{offset} {sounds}"
+        );
+        assert!((sync(&late, &mic_a).0 - 37.0).abs() < 0.02);
+        // Another talk is not in step with it anywhere.
+        let mut other = mic_a.clone();
+        other.reverse();
+        assert!(!in_sync(&mic_a, &other), "{:?}", sync(&mic_a, &other));
     }
 
     /// Each speech recipe refuses a recording it cannot use (no picture, or no sound to

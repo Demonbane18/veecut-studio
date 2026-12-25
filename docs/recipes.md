@@ -11,7 +11,7 @@ Start with the first three. They are the dependable ones. The other seven are ex
 | `talking-head-short` | Reels, TikTok, Shorts | 9:16, cuts pauses and retakes, face crop, 1.15x zooms so no shot runs past 2.8 s, hook text, captions off the face, B-roll from `--broll`, music and sound effects from your style |
 | `talking-head-long` | YouTube, Facebook feed | Natural cuts, 1.10x zooms about every 7 s, captions off the face, B-roll from `--broll` |
 | `tutorial` | Screen recordings | Natural cuts, word-free silent stretches of 2 s or more played 2 to 8 times faster with a speed label (narration always at normal speed), subtitles low in the frame |
-| `podcast` (experimental) | Podcasts, interviews | One camera: gentle zooms. Two to four cameras: synced by sound, cuts to whoever speaks, by the microphones or, when they share one, by their mouths |
+| `podcast` (experimental) | Podcasts, interviews | One camera: gentle zooms. Two to four cameras: synced by sound, cuts to whoever speaks, by the microphones or, when they share one, by their mouths. A camera that began later or stopped early shows only while it was recording. The sound is that of the first file |
 | `clips` (experimental) | Long video to shorts | Finds the strongest 20 to 60 s moments that make sense by themselves, a question together with its answer, and makes one vertical draft per moment. When there are fewer than you asked for, it makes fewer. With two people in the picture the crop shows the one who speaks. Optional `--broll` cutaways follow each clip's own sentences. |
 | `vlog` (experimental) | Trips, days, events | Footage cut to the music's beat, each shot used once, photos panned and zoomed. Without a song VeeCut makes the music |
 | `explainer` (experimental) | Faceless narration | Ordered images/video per sentence, hold/push/glide motion, heading cards, ducked music; without visuals big captions on a moving background whose colors suit the subject |
@@ -83,7 +83,7 @@ This workflow uses VeeCut's shared Rust preview and export compositor; it instal
 
 `veecut edit --kind documentary` turns a talk to camera into a fast documentary in the style of NextPhase Editor V1.
 
-- Pictures cover the lines that name something to show, each re-coloured (teal, mono, warm, cold or natural) and slowly pushed in, while your own camera stays as it is.
+- Pictures cover the lines that name something to show, each re-coloured (teal, mono, warm, cold or natural) and slowly pushed in, while your own camera stays as it is. A photo of the night is made brighter instead.
 - Your face stays on the other lines. With enough pictures that is about 30 percent of the time. With only what `--find` finds it can be most of the video, so add your own pictures and clips with `--broll`.
 - Between pictures sit cut effects: a one-frame white box, a negative, a datamosh, a 3x3 tile reveal, a rack focus or a whip.
 - Small captions appear word by word; stressed words, numbers and words like "nothing" get display words.

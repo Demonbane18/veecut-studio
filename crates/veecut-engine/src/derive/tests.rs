@@ -985,6 +985,33 @@ fn a_shaky_shot_gets_steady_whoever_walks_through_it() {
 }
 
 #[test]
+fn a_frozen_picture_is_framed_like_the_clips_beside_it() {
+    let Some(mut edit) = Edit::new(Canvas::new(180, 320)) else {
+        return;
+    };
+    let clip = edit.add("box.mov", BOX, AssetRole::Source);
+    edit.ops(serde_json::json!([
+        {"op": "add_clip", "asset": clip},
+        {"op": "patch", "item": "clip-1", "patch": {"fit": "contain"}},
+    ]));
+    let frozen = edit.run(|job, p| freeze(job, p, "clip-1", 3.0, 1.0));
+    let edit = Edit {
+        p: frozen.project,
+        ..edit
+    };
+    let still = frozen.items[0].clone();
+    let made = edit.run(|job, p| follow(job, p, "clip-1"));
+    let mut p = made.project;
+    let reframed = stills(&p, &edit.dir, &made.items);
+    ops::apply_all(&mut p, &reframed).unwrap();
+    let start = p.item(&still).unwrap().start;
+    let at = |t: f64| middle(&edit.seen(&p, t)).expect("the box shows");
+    let (before, held) = (at(start - 1.0 / FPS), at(start + 0.5));
+    let jump = (before.0 - held.0).hypot(before.1 - held.1);
+    assert!(jump < 6.0, "from {before:?} to {held:?}");
+}
+
+#[test]
 fn a_tall_crop_follows_what_moves_and_stays_when_it_does_not() {
     let Some(mut edit) = Edit::new(Canvas::new(180, 320)) else {
         return;

@@ -258,7 +258,10 @@ pub(crate) enum Frames {
 /// frame decodes again with [`Frames::UpTo`]. A file with none there either is an error that
 /// names it.
 pub(crate) fn picture_args(cmd: &mut Command, path: &Path, t: f64, frames: Frames, filter: &str) {
-    cmd.args(["-noaccurate_seek", "-ss", &format!("{:.6}", t.max(0.0))]);
+    // Every file opens at its start. From a JPEG asked for that, ffmpeg 9 reads no picture.
+    if t >= 1e-6 {
+        cmd.args(["-noaccurate_seek", "-ss", &format!("{t:.6}")]);
+    }
     cmd.arg("-i")
         .arg(path)
         .args(["-map", &format!("0:{PICTURE}"), "-vf"]);

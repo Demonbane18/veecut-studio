@@ -871,7 +871,7 @@ pub fn changes(base: &Project, next: &Project) -> Vec<Op>;
   moves apart from the camera and what stands out by its colour. When that stays in place it only sets
   the clip's focus. When it moves, it makes a cropped file whose window glides along. That file has
   one shape: whoever changes `canvas` calls `let_go`, which gives those clips their whole picture
-  back and names them.
+  back and names them. A frozen picture beside such a clip gets the same framing (`stills`).
 - **Beats** come from `analyze::beats` and are kept in `.veecut/beats/`. `snap` rolls main-track cuts,
   so one clip gives what its neighbour takes and nothing else moves. It leaves cuts that would go
   through a spoken word, run out of footage or break a freeze. Words come from the transcripts, and
@@ -963,9 +963,19 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
   tab, and names the music that made room for it. `punch_ins` replaces only zooms VeeCut made itself.
 - `switch_camera` (`actions/cameras.rs`) puts another camera of the talk under the same words: the
   other one, one by its number, whoever speaks, or each in turn. It uses `Project.cameras`, and lines
-  the recordings up by their sound in an edit from before those were kept. Without a time it works
-  like a live switch, from the playhead to the next change. With one recording, "whoever speaks" aims
+  the recordings up by their sound in an edit from before those were kept. The time comes from the
+  voice track, so a clip that slipped is in step again. Crop, mask and zoom aims belong to a camera
+  and do not go along. A stabilized clip counts as the camera it was made from. Without a time it
+  works like a live switch, from the playhead to the next change. With one recording, "whoever speaks" aims
   the crop (`recipes::follow`).
+- `name_tag` without a time looks for the person (`cameras::introduce`): the camera with the name in
+  its file's name, else the first who speaks, else somebody no tag stands under yet. When it cannot
+  tell it asks for a time.
+- What a request leaves alone: `keep_clear` and `reframe` take the moments it is about. A new shape
+  keeps bars, zooms made by hand and crops aimed by hand (`recipes::aimed_by_hand`).
+- A split screen is an overlay on one of the four `ops::Side` halves, with the main clips under it
+  shifted. `Op::Delete` of that half moves them back; `change_shape` turns the halves with the video.
+- Footage laid over the video begins past its slate and black (`recipes::shows_from`).
 - Inputs are text (`BTreeMap<String, String>`) checked against the action's `InputKind` first.
 - Cuts are planned on the words as they are on the timeline (`said.rs`), so they hold after changes
   by hand. `timemap.rs` applies them: picture and voice are cut or retimed together; captions keep
@@ -1910,7 +1920,8 @@ optional lyrics and a song without supplied footage.
 - Several cameras (`change_cameras`): by the microphones when one of them leads for 40% of the talk or
   more, else by the mouths of each camera's own person, else in turns at sentence ends (3 to 20 s). The
   summary says which. While nobody in the pictures speaks, as during a question from behind the
-  camera, the one who listens shows.
+  camera, the one who listens shows. A camera shows only while it was recording
+  (`speaker::recorded`), and one that began minutes later is found too (`sync`).
 - The recipes look for faces while they transcribe: the two do not need each other.
 - `edges::off_shots` takes the last frames of another shot off a cut where the recording changes its
   own camera within 0.4 s of it, unless a word is in them.

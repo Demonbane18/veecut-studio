@@ -177,6 +177,17 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - A podcast of two cameras with one microphone showed one camera nearly all the time. VeeCut now goes by the mouths and shows whoever speaks. When it cannot tell, the cameras take turns where sentences end, and it says so.
 - Clips and vertical videos of two people in one picture showed whoever sat on the right side of the crop, often the one who listened. The crop now goes to the one who speaks. Where that is not clear the whole picture shows between soft sides.
 - A cut to another camera inside a recording no longer keeps the crop of the shot before it.
+- A podcast with a camera that stopped early or was switched on later gets its first cut, in step with the sound. Each camera shows only while it was recording.
+- **Show the other camera** no longer takes the crop, the blurred background and the zooms of the camera before along, puts a clip that slipped back in step with the voice, and knows a camera again after you stabilized it.
+- A name tag goes to the person: to the camera named after them, else to somebody who speaks and has no name tag yet. When VeeCut cannot tell, it asks for a time.
+- **Make it vertical** and other shapes keep what you framed yourself: bars, your own zooms and crops. They work with a picture wider than the video, keep a split screen a split screen, aim footage without people at what there is to see, and name the shots that lose a lot by their times.
+- Taking a picture out of a split screen no longer leaves half of the video black.
+- A split screen, a mirror or a crop at one moment no longer moves pictures and captions at another.
+- **Add zooms** knows its own zooms again in a video without a face.
+- B-roll and pictures in a corner begin past the slate and the black a video opens with.
+- A photo of the night in a documentary can be seen.
+- A frozen picture is framed like the clips beside it after **Keep me in the center**.
+- **Files** lists the first camera of a podcast once.
 - **Cut the pauses**, **Speed up the silence** and **Make it shorter** no longer take out a voice-over, or the voice in a video laid over yours. A stretch is quiet only when nobody is heard in it.
 - Captions stay on their words, and nothing is said twice, when you cut, trim, split, reorder, freeze or change the speed of clips with crossfades between them.
 - Recordings you add later are listened to before anything is cut from them, and **Add captions** adds the ones that are missing.

@@ -4,7 +4,7 @@ use anyhow::Result;
 use serde_json::json;
 
 use super::said::Said;
-use super::{Edit, Report, Scene, captions, nothing, quote};
+use super::{Edit, Report, Scene, cameras, captions, nothing, quote};
 use crate::graphics::{Graphics, safe_area};
 use crate::ops::{self, Op};
 use crate::project::{
@@ -258,7 +258,7 @@ pub(super) fn title(edit: &mut Edit) -> Result<Report> {
 
 /// When the person on the main track is seen from `from` on: the first moment without another
 /// picture over all of it, and for how many of `lasts` seconds. `from` when there is none.
-fn seen(p: &Project, from: f64, lasts: f64) -> (f64, f64) {
+pub(super) fn seen(p: &Project, from: f64, lasts: f64) -> (f64, f64) {
     /// Long enough to read a name.
     const READ: f64 = 1.5;
     let mut over: Vec<(f64, f64)> = (p.tracks.iter())
@@ -300,21 +300,57 @@ pub(super) fn name_tag(edit: &mut Edit) -> Result<Report> {
         .filter(|item| item.start < 1.0)
         .map(Item::end)
         .fold(0.5, f64::max);
-    let (at, lasts) = match edit.values.seconds("at") {
-        Some(at) => (at, 4.0),
-        None => {
+    let same = |item: &&Item| {
+        let ItemBody::Text(text) = &item.body else {
+            return false;
+        };
+        let line = text.text.lines().next().unwrap_or_default();
+        line.trim().eq_ignore_ascii_case(name.trim())
+    };
+    let own = texts(edit, TextPreset::LowerThird).find(same).cloned();
+    let safe = safe_area(&edit.p.canvas);
+    let mut side = 0.35;
+    let (at, lasts) = match (edit.values.seconds("at"), own) {
+        (Some(at), _) => (at, 4.0),
+        // Asked again, with a role perhaps: it stays when it was.
+        (None, Some(own)) => {
+            if matches!(&own.body, ItemBody::Text(now) if now.text == text) {
+                return nothing("That name tag is there already.");
+            }
+            let when = (own.start, own.duration);
+            replace(edit, vec![own.id])?;
+            when
+        }
+        (None, None) => {
+            edit.find_faces()?;
             let from = after_hook.min((edit.length() - 4.0).max(0.0));
-            seen(&edit.p, from, 4.0)
+            let tags: Vec<f64> = texts(edit, TextPreset::LowerThird)
+                .map(|item| item.start + item.duration / 2.0)
+                .collect();
+            match cameras::introduce(edit, &name, from, &tags)? {
+                Some(found) => {
+                    if found.x.is_some_and(|x| x > 0.55) {
+                        side = 0.65;
+                    }
+                    if found.unsure {
+                        edit.warnings.push(format!(
+                            "VeeCut does not know faces. Check that it is {name} at {}.",
+                            super::clock(found.at)
+                        ));
+                    }
+                    (found.at, found.lasts)
+                }
+                None => seen(&edit.p, from, 4.0),
+            }
         }
     };
-    let safe = safe_area(&edit.p.canvas);
     put(
         edit,
         &text,
         TextPreset::LowerThird,
         (at, lasts),
         (Anim::SlideRight, Anim::Fade),
-        Point::new(safe.x + safe.w * 0.35, safe.y + safe.h * 0.83),
+        Point::new(safe.x + safe.w * side, safe.y + safe.h * 0.83),
     )?;
     Ok((
         format!("Added a name tag for {name}"),

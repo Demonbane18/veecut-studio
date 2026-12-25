@@ -23,12 +23,14 @@ mod clock;
 mod crossfades;
 mod cuts;
 mod place;
+mod split;
 
 pub(crate) use beds::{is_bed, play_on};
 pub use carry::along;
 pub(crate) use crossfades::Crossfades;
 pub use cuts::{EveryCut, every_cut, longest, one_cut};
 pub use place::{added, free_track, time_for};
+pub(crate) use split::Side;
 
 const EPS: f64 = 1e-6;
 
@@ -474,6 +476,8 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
                 // Closing the gap on the main track takes the matching time out of every track,
                 // so captions and music stay in sync.
                 cut_tracks(p, removed.start, removed.end(), false);
+            } else {
+                split::fill_again(p, &removed);
             }
             Ok(applied(format!("deleted {item}"), vec![item.clone()]))
         }

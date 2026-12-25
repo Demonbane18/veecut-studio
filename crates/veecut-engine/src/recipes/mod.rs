@@ -29,7 +29,7 @@ pub use receipt::{open_notes, save_edit_receipt};
 pub(crate) use scenery::change as change_scenery;
 #[cfg(test)]
 pub(crate) use scenery::lay as lay_scenery;
-pub(crate) use speaker::{SOFT, follow, note_people, unsure_note};
+pub(crate) use speaker::{SOFT, aimed_by_hand, follow, note_people, punched, unsure_note};
 pub(crate) use speech::{Camera, below_pictures, line_up, punch_between, speed_label, speed_place};
 
 use std::path::{Path, PathBuf};
@@ -233,6 +233,23 @@ impl EditReport {
 /// The time of a line to check, never after what it is about: "0:14".
 pub(crate) fn clock(t: f64) -> String {
     crate::actions::clock(t.floor())
+}
+
+/// "at 0:01, 0:11 and 0:13", or of many the first few.
+pub(crate) fn at_clocks(starts: &[f64]) -> String {
+    const MOST: usize = 6;
+    let mut clocks: Vec<String> = starts.iter().map(|at| clock(*at)).collect();
+    clocks.dedup();
+    let more = clocks.len().saturating_sub(MOST);
+    let last = match more {
+        0 => clocks.pop().unwrap_or_default(),
+        _ => format!("{more} more times"),
+    };
+    clocks.truncate(MOST);
+    match clocks.is_empty() {
+        true => format!("at {last}"),
+        false => format!("at {} and {last}", clocks.join(", ")),
+    }
 }
 
 /// What [`edit_until`] returns when it is cancelled.
@@ -729,7 +746,7 @@ impl Job<'_> {
             };
             other.canvas.width = flip.width;
             other.canvas.height = flip.height;
-            follow(&mut other)?;
+            follow(&mut other, &[])?;
             let stem = out
                 .file_stem()
                 .unwrap_or_default()
@@ -1685,7 +1702,7 @@ pub(crate) fn place_broll(
     let placed = ids.len().min(moments.len());
     for (k, id) in ids.iter().take(placed).enumerate() {
         let (a, b) = moments[k * moments.len() / placed];
-        cut_away(project, id, "broll", a, (b - a).clamp(1.5, 3.0))?;
+        cut_away(dir, project, id, "broll", a, (b - a).clamp(1.5, 3.0))?;
     }
     if placed < ids.len() {
         job.report.review.push(format!(
@@ -1702,9 +1719,20 @@ pub(crate) fn place_broll(
     Ok(())
 }
 
+/// Where in `source`, a video of `duration` seconds, to begin with `len` seconds of it: at or after
+/// `from`, past the slate or title card it opens with, and without a black frame.
+pub(crate) fn shows_from(source: &Path, duration: f64, from: f64, len: f64) -> f64 {
+    let last = (duration - len).max(0.0);
+    let from = from.max(edges::past_card(source)).min(last);
+    beat::lit_run(source, from, len, duration)
+        .or_else(|| beat::lit_run(source, 0.0, len, duration))
+        .unwrap_or(from)
+}
+
 /// One full-frame cutaway over `track` from `start`, for `len` seconds or as long as the footage
 /// lasts. Footage plays muted; stills get a slow push-in. Returns the new item's id.
 pub(crate) fn cut_away(
+    dir: &Path,
     project: &mut Project,
     asset: &str,
     track: &str,
@@ -1716,13 +1744,9 @@ pub(crate) fn cut_away(
     let (len, src_in) = if is_image {
         (len, 0.0)
     } else {
-        let len = len.min(footage.duration);
-        (
-            len,
-            (footage.duration * 0.1)
-                .min(footage.duration - len)
-                .max(0.0),
-        )
+        let (long, file) = (footage.duration, project.asset_path(dir, footage));
+        let len = len.min(long);
+        (len, shows_from(&file, long, long * 0.1, len))
     };
     let done = ops::apply(
         project,

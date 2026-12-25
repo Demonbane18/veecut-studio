@@ -363,6 +363,19 @@ impl Studio {
             self.obey(order, ctx);
             return;
         }
+        let section = self.note_draft.section.is_some();
+        // A thing that is only named is picked by hand, which is free, also with an agent.
+        let place = ask::orders::to_pick(&self.services.prompt);
+        let near = self.ask.mind.answer.near.open;
+        let place = place.or(near.filter(|_| self.services.agent.is_none()));
+        if let Some(place) = place.filter(|_| !section) {
+            if let Some(at) = ask::orders::which_end(&self.services.prompt) {
+                self.seek(at);
+            }
+            self.words_done(ctx);
+            self.open_place(place, ctx);
+            return;
+        }
         if let Some(kind) = self.services.agent {
             // While they are being checked it can wait in the queue.
             if self.services.agents_ready()
@@ -372,17 +385,6 @@ impl Studio {
                 return;
             }
             self.send_off(Vec::new(), Some(kind), ctx);
-            return;
-        }
-        let section = self.note_draft.section.is_some();
-        let place = ask::orders::to_pick(&self.services.prompt);
-        let place = place.or(self.ask.mind.answer.near.open);
-        if let Some(place) = place.filter(|_| !section) {
-            if let Some(at) = ask::orders::which_end(&self.services.prompt) {
-                self.seek(at);
-            }
-            self.words_done(ctx);
-            self.open_place(place, ctx);
             return;
         }
         let vague = !section && ask::orders::vague(&self.services.prompt);

@@ -351,7 +351,10 @@ impl Studio {
             });
         }
         if here.is_empty() {
-            here.extend(orders::to_pick(words).map(place_row));
+            here.extend(orders::to_pick(words).map(|open| Choice {
+                note: "↩".into(),
+                ..place_row(open)
+            }));
         }
         // Nobody who asks for a better video knows yet of what.
         let vague = said.is_none() && orders::vague(words);

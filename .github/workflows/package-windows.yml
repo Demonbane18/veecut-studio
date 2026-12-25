@@ -35,14 +35,13 @@ jobs:
           Copy-Item target/release/veecut.exe, LICENSE, target/THIRD_PARTY_NOTICES $dir
           $version = (& target/release/veecut.exe --version) -replace '^veecut ', ''
           $notes = @'
-          1. Install FFmpeg and ffprobe and put them on your PATH, for example:
-               winget install Gyan.FFmpeg
-             Open a new terminal afterwards so the PATH change applies.
-          2. Copy veecut.exe to a folder on your PATH, or run .\veecut.exe from this folder.
-          3. In PowerShell, make a workspace and open the editor:
-               veecut init "$HOME\Videos\VeeCut"
-               veecut --workspace "$HOME\Videos\VeeCut" studio
-          4. veecut doctor shows what is ready and what is missing.
+          1. Open PowerShell in this folder, make a workspace and start the editor:
+               .\veecut.exe init "$HOME\Videos\VeeCut"
+               .\veecut.exe --workspace "$HOME\Videos\VeeCut" studio
+          2. If the start screen says that FFmpeg is missing, press Get it,
+             or install it yourself: winget install Gyan.FFmpeg
+          3. .\veecut.exe doctor shows what is ready and what is missing.
+             To type only "veecut", put veecut.exe in a folder on your PATH.
 
           veecut.exe is not signed, so SmartScreen may warn the first time.
           Rust is not needed to run it.

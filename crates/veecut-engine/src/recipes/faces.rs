@@ -103,7 +103,7 @@ pub(crate) fn aim(project: &mut Project, clips: &[String]) -> Result<()> {
 }
 
 /// Air beside a face, as a share of its width: with the hair and some room, the least that does not
-/// look cut off, and none where a face is nearly as wide as the picture.
+/// look cut off, and none where there is no room for it.
 const AIR: [f32; 3] = [0.25, 0.12, 0.0];
 
 /// A face along the side the screen cuts off: when, in seconds of the clip, and from where to where
@@ -132,6 +132,15 @@ impl Window {
         let least = last.fold(f32::NEG_INFINITY, f32::max) - self.long / 2.0;
         let most = first.fold(f32::INFINITY, f32::min) + self.long / 2.0;
         (least <= most).then_some((least, most))
+    }
+
+    /// Whether a face is so close to the camera that it fills the window by itself. Then the hair and
+    /// the ears are outside wherever it is aimed.
+    fn filled(self, seen: &[Seen]) -> bool {
+        let mut wide: Vec<f32> = seen.iter().map(|face| face.to - face.from).collect();
+        wide.sort_by(f32::total_cmp);
+        let usual = wide.get(wide.len() / 2);
+        usual.is_some_and(|wide| wide * (1.0 + 2.0 * AIR[1]) > self.long)
     }
 
     /// The place nearest to `now` that holds all of `seen`. `now` itself while nothing is cut off.
@@ -179,7 +188,7 @@ impl Window {
 }
 
 fn during(seen: &[Seen], from: f64, to: f64) -> Vec<Seen> {
-    let inside = |face: &&Seen| from <= face.at && face.at <= to;
+    let inside = |face: &&Seen| from <= face.at && face.at < to;
     seen.iter().filter(inside).copied().collect()
 }
 
@@ -264,11 +273,16 @@ impl Cropped {
         let mut seen = followed(&shown, if sideways { focus.x } else { focus.y });
         let ends = clip.zooms.iter().flat_map(|z| [z.at, z.at + z.duration]);
         let ends: Vec<f64> = ends.collect();
-        // Where the picture changes between two looks the face is between them.
+        // Where the picture changes between two looks the face is between them, for both parts.
         let between: Vec<Seen> = (ends.iter())
-            .filter_map(|&at| {
+            .flat_map(|&at| [at - 1e-4, at])
+            .filter_map(|at| {
                 let next = seen.iter().position(|face| face.at > at)?;
                 let (a, b) = (seen.get(next.checked_sub(1)?)?, seen[next]);
+                let moved = ((a.from + a.to) - (b.from + b.to)).abs() / 2.0;
+                if moved > a.to - a.from {
+                    return None;
+                }
                 let share = ((at - a.at) / (b.at - a.at)) as f32;
                 Some(Seen {
                     at,
@@ -288,12 +302,13 @@ impl Cropped {
             }
         }
         marks.push(item.duration);
-        Some(Cropped {
+        let window = Window {
+            long,
+            within: (from, from + all),
+        };
+        (!window.filled(&seen)).then_some(Cropped {
             sideways,
-            window: Window {
-                long,
-                within: (from, from + all),
-            },
+            window,
             seen,
             marks,
         })
@@ -376,6 +391,9 @@ pub(crate) fn keep_whole(project: &mut Project, by_hand: &[String]) -> Result<()
                 within,
             };
             let seen = during(&crop.seen, zoom.at, zoom.at + zoom.duration);
+            if window.filled(&seen) {
+                return Some(zoom.clone());
+            }
             let now = hold(along(aim), window.long, shown);
             let at = window.aim(&seen, now)?;
             let focus = if at == now { aim } else { to(aim, at) };
@@ -520,6 +538,14 @@ mod tests {
                 0.6 + 0.004 * (t as f32).sin()
             }
         });
+        let before = p.clone();
+        keep_whole(&mut p, &[]).unwrap();
+        assert_eq!(p, before);
+        // So close that the zoom cuts off the ears already.
+        let mut p = talk(|t| 0.5 + 0.02 * (t as f32).sin());
+        for face in p.faces.get_mut("talk").unwrap() {
+            (face.x, face.w) = (face.x - 0.085, 0.27);
+        }
         let before = p.clone();
         keep_whole(&mut p, &[]).unwrap();
         assert_eq!(p, before);

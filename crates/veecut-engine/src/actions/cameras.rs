@@ -132,6 +132,7 @@ fn follow_speaker(edit: &mut Edit) -> Result<Report> {
     }
     let mut aimed = edit.p.clone();
     recipes::aim_clips_at_faces(&mut aimed);
+    recipes::faces::keep_whole(&mut aimed, &[])?;
     edit.p = aimed;
     edit.warnings.extend(recipes::unsure_note(&unsure));
     keep_clear(edit, WHOLE)?;

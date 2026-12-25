@@ -680,6 +680,11 @@ Taglish:
 
 - No text carries over from one half minute to the next. With it, one recording became the same
   phrase 58 times over its last minute, another lost 60% of its words, and it took about 30% longer.
+- In a long recording the model now and then stops writing full stops, for minutes: 740 of 1312 words of
+  one lesson had none around them. Such stretches are heard again after a few lines that have them,
+  and only lend their marks and capitals to the words (`transcribe/marks.rs`), so no word or time
+  changes. That took all 740 away for about 10 s more on 10 minutes. Where marks are missing for
+  another reason, `analyze::whole_sentences` goes by pauses and by words that begin a sentence.
 - The language comes from up to five places along the recording, not from its first half minute. A
   trace of Tagalog in English means Taglish: told English, the model translates the Tagalog parts,
   and told Tagalog it writes both as spoken.
@@ -777,7 +782,8 @@ pub struct Highlight { pub start: f64, pub end: f64, pub score: f32, pub title: 
 pub fn highlights(transcript: &Transcript, keep: &[(f64, f64)], min_len: f64, max_len: f64, count: usize, said: &[(f64, f64)]) -> Vec<Highlight>;
 /// How well a line can be the first thing somebody hears or reads: 0 for "Did it?" and "That is why.".
 pub fn stands_alone(text: &str) -> f64;
-/// Sentences by their end marks; a breath in the middle ends nothing.
+/// Sentences by their end marks; a breath in the middle ends nothing. Long stretches without marks
+/// are taken apart where a sentence most likely begins.
 pub fn whole_sentences(transcript: &Transcript) -> Vec<Sentence>;
 /// Words worth emphasizing in captions: numbers, money, names, strong words.
 pub fn emphasis(words: &[TranscriptWord]) -> Vec<bool>;
@@ -953,11 +959,13 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
   notes stay on their word and that one undo goes back. Run it with `VEECUT_TIMES=2000` after a
   change to anything that moves time.
 - `make_shorter` (`actions/shorter.rs`) never makes more than the length asked for. From a talk it
-  picks whole sentences by `analyze::strengths` with a knapsack: the line that says what the video is
-  about and the one its title quotes stay, a line that leans on the one before it never comes
-  without that one, and a question never without what is said next. Each cut costs something, most in
-  the middle of a thought and at the start of the video, so whole thoughts and whole exchanges stay
-  together. Answers given twice are in it once. A video that plays to music and in which nobody talks keeps its beginning and
+  picks stretches of whole sentences by `analyze::strengths` (`choose`): the line that says what the
+  video is about and the one its title quotes stay, a line that leans on the one before it never comes
+  without that one, and a question or an announcement ("they fall into two categories") never without
+  what is said next. Each cut costs something: most in the middle of a thought, more the further it
+  jumps, and so much into an answer whose question went that it does not happen. A jump costs most in a
+  lesson, so in short it still goes from its first step to its result (`Costs::of`). Calls ("how do you
+  hear me?") are worth nothing. Answers given twice are in it once. A video that plays to music and in which nobody talks keeps its beginning and
   ends after a sung line or on a cut, with the song. Lines of text that tell the whole video share
   the new length in order.
 - `change_shape` without `fill` shows a recording of a screen whole, with soft sides and the captions
@@ -2047,14 +2055,17 @@ pub fn cutout(ws: &Workspace, project: &mut Project, project_dir: &Path, from: f
 
 // qa: words check
 pub struct WordIssue { pub at: f64, pub expected: String, pub heard: Option<String>, pub missing: bool,
-                       pub near_cut: bool, pub near_sound: Option<String> }
+                       pub near_cut: bool, pub near_sound: Option<String>,
+                       pub cut: bool, pub said: Option<HeardWord> }
 pub struct WordsReport { pub expected: usize, pub matched: usize, pub missing: usize, pub changed: usize,
                          pub issues: Vec<WordIssue>, pub provider: String, pub verdict: String }
 /// Expected = words of transcript.json and transcript-*.json placed on the timeline (the caption
 /// mapping). Tokens are normalized (case, punctuation, digits spelled out, "every one" = "everyone")
 /// and aligned by edit distance with a time-proximity cost inside a ±10 s band. `near_cut`: a
 /// main-track cut within 0.25 s of the word; `near_sound`: a clip on an audible audio track (not a
-/// transcribed voice) starting within 0.15 s. The CLI and MCP use local whisper unless the
+/// transcribed voice) starting within 0.15 s; `cut`: a part of the word is outside its clip, the clip
+/// ends in the sound right beside it, or nothing sounds where it should. A first cut names only missing
+/// words that are cut or under a sound: any other one the transcriber missed. The CLI and MCP use local whisper unless the
 /// config's provider is `groq`.
 pub fn check_words(project: &Project, project_dir: &Path, render: &Path, opts: &TranscribeOptions,
                    progress: &mut dyn FnMut(&str)) -> Result<WordsReport>;
@@ -2351,8 +2362,10 @@ children.
   lines are stored in the draft as unpinned markers (`Auto-edit summary: `, `Auto-edit
   review: ` at -1). `recipes::edit` writes them (`recipes::save_edit_receipt`, through
   `edit_project`) on success, so drafts made by the CLI, MCP or an agent carry them too; a second
-  call skips lines already stored. They are part of the draft, not an undo step. A run that makes
-  several projects returns to the list with them marked New.
+  call skips lines already stored. They are part of the draft, not an undo step. A note about words
+  that may be cut off keeps them in `words`: `recipes::retime` puts its times right after every edit
+  and takes it away with the last of them. A run that makes several projects leaves with each only its
+  own lines, and returns to the list with them marked New.
 - **First steps.** A popover of the help button with six steps (add a recording, first cut, play the
   draft, review, ask for a change, export). `guide::done` derives each from what Studio already
   knows; Review counts only after the draft has played three seconds. The next step has its button.

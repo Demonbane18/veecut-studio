@@ -24,7 +24,7 @@ pub(crate) use edges::{Breath, SLIVER, by_fours};
 pub use listen::{NobodySpeaks, heard, listen, unheard, whole};
 pub(crate) use listen::{known, listen_downloads, no_words, speakers};
 pub use named::{chosen_name, video_name};
-pub(crate) use receipt::{REVIEW_PREFIX, SUMMARY_PREFIX};
+pub(crate) use receipt::{REVIEW_PREFIX, SUMMARY_PREFIX, cut_off, retime};
 pub use receipt::{open_notes, save_edit_receipt};
 #[cfg(test)]
 pub(crate) use scenery::lay as lay_scenery;
@@ -42,8 +42,8 @@ use crate::generate::{self, PictureLine, PictureQuote};
 use crate::graphics::{self, FaceFit, Graphics};
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, Asset, AssetKind, AssetRole, Canvas, CaptionMode, FaceSample, Fit, Item, ItemBody,
-    KenBurns, Point, Project, Rect, Text, TextPreset, TextStyle, TrackKind, VideoKind,
+    Anim, Asset, AssetKind, AssetRole, Canvas, CaptionMode, FaceSample, Fit, HeardWord, Item,
+    ItemBody, KenBurns, Point, Project, Rect, Text, TextPreset, TextStyle, TrackKind, VideoKind,
 };
 use crate::render::{self, Quality, RenderOptions};
 use crate::sfx::Bed;
@@ -193,6 +193,13 @@ pub struct EditReport {
     /// Those that are not saved yet.
     #[serde(skip)]
     begun: Vec<Begun>,
+    /// With several projects, what each of them is told in `summary` and `review`, in the order of
+    /// `projects`. Empty when all of it is about the one project.
+    #[serde(skip)]
+    told: Vec<(Vec<String>, Vec<String>)>,
+    /// The words that may be cut off in each of `projects`.
+    #[serde(skip)]
+    cut_off: Vec<Vec<HeardWord>>,
 }
 
 impl EditReport {
@@ -201,6 +208,24 @@ impl EditReport {
         let says = says.into();
         self.fixes.push((says.clone(), fix));
         self.review.push(says);
+    }
+
+    /// The lines from `since` on, a [`EditReport::mark`], are about one of several projects: it gets
+    /// them and `shared`, what there is to check in each. In the whole report its own ones to check
+    /// say that they are about `name`.
+    pub(crate) fn tell(&mut self, name: &str, shared: &[String], since: (usize, usize, usize)) {
+        let (summary, review, fixes) = since;
+        let checks = [shared, &self.review[review..]].concat();
+        self.told.push((self.summary[summary..].to_vec(), checks));
+        let named = |line: &mut String| *line = format!("{name}: {line}");
+        self.review[review..].iter_mut().for_each(named);
+        let lines = self.fixes[fixes..].iter_mut().map(|(line, _)| line);
+        lines.for_each(named);
+    }
+
+    /// How many lines there are now, for [`EditReport::tell`].
+    pub(crate) fn mark(&self) -> (usize, usize, usize) {
+        (self.summary.len(), self.review.len(), self.fixes.len())
     }
 }
 
@@ -306,15 +331,25 @@ pub fn edit_until(
         }
     };
     // Success path only. A cancel or a failed recipe returns above and leaves no receipt.
-    for dir in &report.projects {
-        if let Err(error) = save_edit_receipt(ws, dir, &report.summary, &report.review) {
+    save_receipts(ws, &report);
+    Ok(report)
+}
+
+/// Leaves with each project what the recipe did and what there is to check in it.
+fn save_receipts(ws: &Workspace, report: &EditReport) {
+    for (at, dir) in report.projects.iter().enumerate() {
+        let (summary, review) = match report.told.get(at) {
+            Some((summary, review)) => (summary, review),
+            None => (&report.summary, &report.review),
+        };
+        let words = report.cut_off.get(at).map_or(&[][..], Vec::as_slice);
+        if let Err(error) = save_edit_receipt(ws, dir, summary, review, words) {
             eprintln!(
                 "Could not save the review notes with {}: {error:#}",
                 dir.display()
             );
         }
     }
-    Ok(report)
 }
 
 /// Speaks the script of `req`. The edit then runs on that recording as on any other narration.
@@ -717,6 +752,7 @@ impl Job<'_> {
         draft: Option<&Path>,
         progress: &mut dyn FnMut(&str),
     ) -> Result<()> {
+        self.report.cut_off.push(Vec::new());
         if matches!(
             self.req.kind,
             VideoKind::Vlog | VideoKind::Promo | VideoKind::MusicVideo
@@ -740,13 +776,19 @@ impl Job<'_> {
         })();
         self.gate()?;
         match checked {
-            Ok(words) => match words.lost() {
-                Some(lost) => self.report.review.push(lost),
-                None => self.report.summary.push(format!(
-                    "Checked the words: all {} are in the edit",
-                    words.expected
-                )),
-            },
+            Ok(checked) => {
+                let words = checked.cut_off();
+                match cut_off(project, &words) {
+                    Some(says) => self.report.review.push(says),
+                    None => self.report.summary.push(format!(
+                        "Checked the words: all {} are in the edit",
+                        checked.expected
+                    )),
+                }
+                if let Some(last) = self.report.cut_off.last_mut() {
+                    *last = words;
+                }
+            }
             Err(e) => self.report.review.push(format!(
                 "VeeCut could not check that no word was lost ({e:#}). Listen to the whole edit once."
             )),
@@ -948,11 +990,12 @@ fn hear(
 /// how it is listened to.
 fn heard_key(recording: &Recording, opts: &TranscribeOptions) -> Result<String> {
     use sha2::{Digest, Sha256};
-    /// Raise it when word times are worked out another way, so that old ones are not used again.
-    const WORD_TIMES: u32 = 2;
+    /// Raise it when words or their times are worked out another way, so that old ones are not used
+    /// again.
+    const HEARD: u32 = 3;
     let mut hash = Sha256::new();
     hash.update(serde_json::to_vec(&(
-        WORD_TIMES,
+        HEARD,
         opts,
         transcribe::resolved_mode(opts),
     ))?);
@@ -1385,7 +1428,12 @@ pub(crate) fn can_open(text: &str) -> bool {
 pub(crate) fn hook_from(transcript: &Transcript) -> Option<(String, f64)> {
     // A pause inside a sentence would make two of it, and the second is a broken piece.
     let sentences = analyze::whole_sentences(transcript);
-    let fits = |s: &&crate::transcript::Sentence| s.end_word - s.first <= 10 && can_open(&s.text);
+    // Where the speech model wrote no full stops, nobody knows for sure where a sentence begins.
+    let ends = |at: usize| analyze::ended(&transcript.words[at].text);
+    let fits = |s: &&crate::transcript::Sentence| {
+        let sure = ends(s.end_word - 1) && (s.first == 0 || ends(s.first - 1));
+        s.end_word - s.first <= 10 && sure && can_open(&s.text)
+    };
     let first = sentences.first()?;
     let said: Vec<&str> = (transcript.words[first.first..first.end_word].iter())
         .map(|word| word.text.as_str())
@@ -1916,6 +1964,9 @@ mod tests {
                 "{tail}"
             );
         }
+        // Without a full stop before it, this may be the end of a sentence.
+        let run = "we go on and on about the things we did in all of those years".repeat(3);
+        assert!(hook_from(&words(&format!("{run} so the best part is hard. We left."))).is_none());
         // A fragment that would have been the opener is skipped for the next whole sentence.
         let (text, _) = hook_from(&words("And then we left. Why do you always quit?")).unwrap();
         assert_eq!(text.replace('*', ""), "Why do you always quit?");
@@ -1936,6 +1987,7 @@ mod tests {
             "They did.",
             "No, I was an oddity.",
             "How do you feel about it?",
+            "Pilipino pa lang.",
         ] {
             assert!(!can_open(lost), "{lost}");
         }
@@ -1982,6 +2034,47 @@ mod tests {
         assert!(can_open("Hey, stop wasting your money on ads."));
         assert!(can_open("Good ideas start small."));
         assert!(!can_open(""));
+    }
+
+    #[test]
+    fn each_clip_lists_only_what_there_is_to_check_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace {
+            root: dir.path().to_path_buf(),
+        };
+        let mut report = EditReport::default();
+        report
+            .review
+            .push("The recording has two sound tracks.".into());
+        let shared = report.review.clone();
+        report.summary.push("Made 2 clips".into());
+        for n in 1..=2 {
+            let since = report.mark();
+            let name = format!("Clip {n}");
+            let made = ws.create_project(&name, VideoKind::Clips, Canvas::vertical());
+            report.projects.push(made.unwrap().0);
+            report.summary.push(format!("Added {n} captions"));
+            report.review.push(format!("Listen at 0:0{n}."));
+            if n == 2 {
+                report.check("No opening title yet", Fix::OpeningTitle);
+            }
+            report.tell(&name, &shared, since);
+        }
+        save_receipts(&ws, &report);
+        let checks = |at: usize| {
+            let file = report.projects[at].join(crate::project::PROJECT_FILE);
+            let project = Project::load(&file).unwrap();
+            let notes: Vec<String> = open_notes(&project).map(|(_, note)| note.into()).collect();
+            notes
+        };
+        let both = "The recording has two sound tracks.";
+        assert_eq!(checks(0), [both, "Listen at 0:01."]);
+        assert_eq!(checks(1), [both, "Listen at 0:02.", "No opening title yet"]);
+        // The whole run says which clip a line is about, and still knows the way out of it.
+        assert_eq!(report.review[1], "Clip 1: Listen at 0:01.");
+        let help = &report.fixes[0];
+        assert_eq!(help.0, "Clip 2: No opening title yet");
+        assert!(report.review.contains(&help.0));
     }
 
     #[test]

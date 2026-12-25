@@ -345,6 +345,7 @@ mod tests {
                 &dir,
                 &["Cut 4 pauses: 28.0s to 17.6s".into()],
                 std::slice::from_ref(&review),
+                &[],
             )
             .unwrap();
         }

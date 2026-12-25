@@ -2021,36 +2021,28 @@ impl Ctx {
                 serde_json::to_value(&t)?,
             ));
         }
-        let mut mapped = vec![None; t.words.len()];
-        for word in t.placed_words(&p) {
-            if let Some(slot) = word
-                .id
-                .strip_prefix('w')
-                .and_then(|id| id.parse::<usize>().ok())
-                .and_then(|index| mapped.get_mut(index))
-            {
-                slot.get_or_insert((word.timeline_start, word.timeline_end));
-            }
-        }
         let mut text =
             String::from("timeline_start  timeline_end  source_start  source_end  sentence\n");
         let mut rows = Vec::new();
-        for s in t.sentences() {
-            let start = mapped[s.first].map(|(start, _)| start);
-            let end = mapped[s.end_word - 1].map(|(_, end)| end);
+        // The whole recording also has the words that were cut out of a sentence.
+        let recorded = args.source.then(|| t.sentences());
+        for (at, mut s) in t.as_edited(&p).into_iter().enumerate() {
+            if let Some(recorded) = &recorded {
+                s.text.clone_from(&recorded[at].text);
+            }
+            let (start, end) = s.timeline.unzip();
             let _ = writeln!(
                 text,
                 "{:>14}  {:>12}  {:>12}  {:>10}  {}",
                 start.map(time_ms).unwrap_or_else(|| "(cut)".into()),
                 end.map(time_ms).unwrap_or_else(|| "(cut)".into()),
-                time_ms(s.start),
-                time_ms(s.end),
+                time_ms(s.source.0),
+                time_ms(s.source.1),
                 s.text
             );
             rows.push(json!({
                 "timeline_start": start, "timeline_end": end,
-                "source_start": (s.start * 1000.0).round() / 1000.0,
-                "source_end": (s.end * 1000.0).round() / 1000.0,
+                "source_start": s.source.0, "source_end": s.source.1,
                 "text": s.text
             }));
         }
@@ -5433,6 +5425,31 @@ pub(crate) mod tests {
         assert_eq!(out.json["sentences"][0]["timeline_end"], 2.789);
         assert!(out.text.contains("0:01.123") && out.text.contains("0:02.789"));
         assert_eq!(time_ms(59.9999), "1:00.000");
+    }
+
+    #[test]
+    fn the_transcript_reads_like_the_edit_and_with_source_like_the_recording() {
+        let (_temp, ctx, dir) = speech_project();
+        let path = dir.join(PROJECT_FILE);
+        let mut project = Project::load(&path).unwrap();
+        // "Hello," and "Keep." go.
+        for (from, to) in [(2.9, 3.6), (1.0, 1.48)] {
+            ops::apply(&mut project, &Op::CutRange { from, to }).unwrap();
+        }
+        project.save(&path).unwrap();
+        let read = |source: bool| {
+            let args = TranscriptArgs {
+                source,
+                ..Default::default()
+            };
+            ctx.transcript(args).unwrap().json["sentences"].clone()
+        };
+        let edit = read(false);
+        assert_eq!(edit[0]["text"], "there.");
+        assert_eq!(edit[0]["timeline_start"], 1.02);
+        assert_eq!(edit[1]["text"], "Keep.");
+        assert!(edit[1]["timeline_start"].is_null());
+        assert_eq!(read(true)[0]["text"], "Hello, there.");
     }
 
     #[test]

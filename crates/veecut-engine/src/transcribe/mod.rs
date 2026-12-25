@@ -4,6 +4,8 @@ mod groq;
 #[cfg(feature = "whisper")]
 mod isolated;
 mod local;
+#[cfg(feature = "whisper")]
+mod marks;
 
 use std::path::{Path, PathBuf};
 

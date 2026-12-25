@@ -885,6 +885,7 @@ pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()>
     let source = source_video(job)?;
     let info = recording(&source, true)?;
     note_tracks(job, &source, &info);
+    let of_all = job.report.review.clone();
     let base = job.name();
     let canvas = job.canvas(info.fps);
 
@@ -939,6 +940,7 @@ pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()>
             m.end,
             m.title
         ));
+        let since = job.report.mark();
         let (dir, mut p) = job.start(&format!("{base} clip {}", n + 1), canvas.clone())?;
         let src = job.ws.add_asset(&mut p, &dir, &source, AssetRole::Source)?;
         let mut t = transcript.clone();
@@ -951,6 +953,13 @@ pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()>
             edges::off_shots(&source, &transcript, &seen.cuts(), &mut keep);
         }
         lay_main(&mut p, &src, &keep)?;
+        let name = format!("Clip {}", n + 1);
+        job.report.summary.push(format!(
+            "{name}: {} ({:.0} s), {}",
+            m.title,
+            p.duration(),
+            m.reason
+        ));
         // A little more than the clip, for when somebody makes it longer.
         let around = (m.start - 20.0, m.end + 20.0);
         let noted = match &seen {
@@ -964,18 +973,12 @@ pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()>
         show_speaker(job, &mut p)?;
         punch_ins(&mut p, &t, Camera::for_kind(VideoKind::Clips));
         add_hook(job, &mut p, &t, face)?;
-        job.report.summary.push(format!(
-            "Clip {}: {} ({:.0} s), {}",
-            n + 1,
-            m.title,
-            p.duration(),
-            m.reason
-        ));
         place_broll(job, &dir, &mut p, std::slice::from_ref(&t))?;
         add_captions(job, &mut p, std::slice::from_ref(&t))?;
         music_bed(job, &dir, &mut p, true)?;
         text_sfx(job, &dir, &mut p)?;
         job.finish(&dir, &mut p, progress)?;
+        job.report.tell(&name, &of_all, since);
     }
     Ok(())
 }

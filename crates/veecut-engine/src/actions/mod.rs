@@ -55,6 +55,7 @@ pub use inputs::{check, parse_seconds};
 pub use loudness::measure;
 pub use near::{Closest, closest};
 pub use pictures::without_pictures;
+pub(crate) use said::correct;
 pub use spoken::{Spoken, cut, regroup_captions, restyle_captions, spoken};
 pub use suggest::suggest;
 pub use understand::{understand, understand_with};
@@ -423,6 +424,7 @@ fn run_after(
         ..
     } = edit;
     p.normalize();
+    crate::recipes::retime(&mut p);
     p.validate()
         .with_context(|| format!("{} would leave the project invalid", action.name))?;
     changed.retain(|id| p.item(id).is_some());

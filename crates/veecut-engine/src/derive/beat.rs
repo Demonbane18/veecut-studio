@@ -259,6 +259,7 @@ pub fn mark_beats(project: &Project, beats: &[f64], (from, to): (f64, f64)) -> R
             done: true,
             region: None,
             items: Vec::new(),
+            words: Vec::new(),
         })
         .collect();
     ensure!(!marks.is_empty(), "There are no beats here.");

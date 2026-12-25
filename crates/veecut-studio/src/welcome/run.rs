@@ -450,16 +450,8 @@ impl Studio {
         true
     }
 
-    /// Saves the receipt with the draft and opens it, or lists every clip the run made.
+    /// Opens the draft, or lists every clip the run made. What there is to check is saved with each.
     pub(super) fn show_first_cut(&mut self, report: EditReport) {
-        // The receipt goes with the first project, where review lines have always gone.
-        if let Some(dir) = report.projects.first()
-            && let Err(error) = store_report(&self.workspace, dir, &report.summary, &report.review)
-        {
-            self.notice(format!(
-                "Could not save what VeeCut did with the draft: {error:#}"
-            ));
-        }
         // What a wish asks beyond a kind goes on in the prompt box, and so do words that nobody
         // understood: they are not in the video.
         let kind = self.start.kind_now();

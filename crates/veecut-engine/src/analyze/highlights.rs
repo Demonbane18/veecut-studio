@@ -1,10 +1,12 @@
 //! Highlight moments for short clips: self-contained transcript windows that open strong.
 
+use std::collections::HashMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::clean_token;
-use super::lines::{Line, Talk, headline, stands_alone};
+use super::lines::{Line, Talk, begins_unsure, ended, headline, stands_alone, untied};
 use crate::transcript::{Sentence, Transcript, TranscriptWord};
 
 /// A candidate clip, in source seconds.
@@ -201,22 +203,34 @@ pub fn highlights(
 pub struct Strength {
     /// 0 to 1; higher is better.
     pub score: f64,
-    /// It opens mid-thought ("And that's why…"), so it needs the sentence before it.
+    /// How much happens in it, 0 to 1: a step to do, or what comes of one.
+    pub step: f64,
+    /// It points at what was said before it ("That is why..."), so it needs the sentence before it.
     pub follows: bool,
+    /// It makes sense without the sentence before it, and more with it: "And we click Save."
+    pub joins: bool,
     /// "I am..." and then something else.
     pub breaks_off: bool,
-    /// It answers a question asked just before it.
-    pub answers: bool,
-    /// It asks something, or leads up to a question, so it needs the sentence after it.
+    /// It asks something, also when the speech model missed that.
+    pub asks: bool,
+    /// It asks something, leads up to a question or announces what comes, so it needs the sentence
+    /// after it.
     pub leads: bool,
     /// How much something new begins with it, 0 to 1. A cut hurts little there.
     pub begins: f64,
+    /// It only tries the line: "How do you hear me?"
+    pub calls: bool,
+    /// It only reacts: "Yeah, absolutely."
+    pub reacts: bool,
+    /// The first word of the last sentence before it that names what it points at ("that map").
+    pub names: Option<usize>,
 }
 
-/// How much each of `sentences` of `transcript` gives a viewer, by the same signs [`highlights`]
-/// looks for: a strong opening and the video's topic words.
+/// How much each of `sentences`, the whole ones of `transcript`, gives a viewer, by the same signs
+/// [`highlights`] looks for: a strong opening and the video's topic words.
 pub fn strengths(transcript: &Transcript, sentences: &[Sentence]) -> Vec<Strength> {
     let talk = Talk::new(transcript);
+    let mut named: HashMap<String, usize> = HashMap::new();
     let mut at = 0;
     sentences
         .iter()
@@ -230,13 +244,26 @@ pub fn strengths(transcript: &Transcript, sentences: &[Sentence]) -> Vec<Strengt
             let density = topical as f64 / line.topics.len().max(1) as f64;
             let next = talk.lines.get(at + 1);
             let leads_up = || line.speaks_to_you() && next.is_some_and(Line::begins_to_ask);
+            let names = line.points_at().filter_map(|word| named.get(&word)).max();
+            let names = names.copied();
+            named.extend(line.stems().map(|word| (word, sentence.first)));
+            // Where VeeCut had to find the sentences itself, this may be the middle of one.
+            let before = sentence.first.checked_sub(1);
+            let unsure = before.is_some_and(|word| !ended(&transcript.words[word].text));
             Strength {
-                score: 0.6 * hook(&sentence.text).0 + 0.4 * density,
-                follows: stands_alone(&sentence.text) == 0.0,
-                answers: talk.answers(at),
+                score: (0.6 * hook(&sentence.text).0 + 0.4 * density) * (1.0 - line.wavers()),
+                step: line.step().min(1.0),
+                follows: stands_alone(&untied(&sentence.text)) == 0.0
+                    || line.asks_about_that()
+                    || line.is_one_of_them(),
+                joins: line.goes_on() || unsure && begins_unsure(&sentence.text),
                 breaks_off: line.breaks_off(),
-                leads: line.asks() || leads_up(),
+                asks: line.begins_to_ask(),
+                leads: line.asks() || line.announces() || leads_up(),
                 begins: talk.begins(at),
+                calls: line.calls(),
+                reacts: line.reacts(),
+                names,
             }
         })
         .collect()

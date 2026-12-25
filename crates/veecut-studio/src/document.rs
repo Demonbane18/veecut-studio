@@ -312,19 +312,6 @@ pub(super) fn locked_message(field: &str) -> String {
     )
 }
 
-/// Writes an auto-edit's receipt into the project it made. `recipes::edit` already does this
-/// before it returns, so CLI and agent drafts have the same markers. A second call skips lines
-/// already stored. Markers stay off the timeline (`at` -1) and are part of the draft, not an
-/// undo step Studio takes back.
-pub(super) fn store_report(
-    ws: &Workspace,
-    dir: &Path,
-    summary: &[String],
-    review: &[String],
-) -> Result<()> {
-    veecut_engine::recipes::save_edit_receipt(ws, dir, summary, review)
-}
-
 pub(super) fn mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
@@ -332,6 +319,7 @@ pub(super) fn mtime(path: &Path) -> Option<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use veecut_engine::recipes::save_edit_receipt;
 
     #[test]
     fn later_edits_are_counted_back_to_the_edit_a_request_left() {
@@ -423,7 +411,7 @@ mod tests {
             "Possible retake kept at 17.00-19.00s of the source.".into(),
             "Caption hidden at timeline 2.0 s.".into(),
         ];
-        store_report(&ws, &dir, &[], &review).unwrap();
+        save_edit_receipt(&ws, &dir, &[], &review).unwrap();
         let mut doc = document(Project::load(&path).unwrap());
         assert!(
             doc.undo.is_empty(),
@@ -487,7 +475,7 @@ mod tests {
             "receipt: Talking head, short at 1080x1920, 21.5 s, 6 clips".to_string(),
         ];
         let review = ["Automatic hook: \"Hi!\". Check that it works as the opener.".to_string()];
-        store_report(&ws, &dir, &summary, &review).unwrap();
+        save_edit_receipt(&ws, &dir, &summary, &review).unwrap();
 
         let project = Project::load(&dir.join(PROJECT_FILE)).unwrap();
         let stored: Vec<&str> = project

@@ -12,7 +12,6 @@ use veecut_engine::{
     transcribe,
 };
 
-use super::document::store_report;
 use super::*;
 use crate::{icons::Icon, kit, services::style_title};
 

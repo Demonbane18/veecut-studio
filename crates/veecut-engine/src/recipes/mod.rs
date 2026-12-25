@@ -190,6 +190,10 @@ pub struct EditReport {
     /// Folders `Job::start` created, finished or not; failed runs delete the unfinished ones.
     #[serde(skip)]
     started: Vec<PathBuf>,
+    /// With several projects, what each of them is told in `summary` and `review`, in the order of
+    /// `projects`. Empty when all of it is about the one project.
+    #[serde(skip)]
+    told: Vec<(Vec<String>, Vec<String>)>,
 }
 
 impl EditReport {
@@ -198,6 +202,24 @@ impl EditReport {
         let says = says.into();
         self.fixes.push((says.clone(), fix));
         self.review.push(says);
+    }
+
+    /// The lines from `since` on, a [`EditReport::mark`], are about one of several projects: it gets
+    /// them and `shared`, what there is to check in each. In the whole report its own ones to check
+    /// say that they are about `name`.
+    pub(crate) fn tell(&mut self, name: &str, shared: &[String], since: (usize, usize, usize)) {
+        let (summary, review, fixes) = since;
+        let checks = [shared, &self.review[review..]].concat();
+        self.told.push((self.summary[summary..].to_vec(), checks));
+        let named = |line: &mut String| *line = format!("{name}: {line}");
+        self.review[review..].iter_mut().for_each(named);
+        let lines = self.fixes[fixes..].iter_mut().map(|(line, _)| line);
+        lines.for_each(named);
+    }
+
+    /// How many lines there are now, for [`EditReport::tell`].
+    pub(crate) fn mark(&self) -> (usize, usize, usize) {
+        (self.summary.len(), self.review.len(), self.fixes.len())
     }
 }
 
@@ -303,15 +325,24 @@ pub fn edit_until(
         }
     };
     // Success path only. A cancel or a failed recipe returns above and leaves no receipt.
-    for dir in &report.projects {
-        if let Err(error) = save_edit_receipt(ws, dir, &report.summary, &report.review) {
+    save_receipts(ws, &report);
+    Ok(report)
+}
+
+/// Leaves with each project what the recipe did and what there is to check in it.
+fn save_receipts(ws: &Workspace, report: &EditReport) {
+    for (at, dir) in report.projects.iter().enumerate() {
+        let (summary, review) = match report.told.get(at) {
+            Some((summary, review)) => (summary, review),
+            None => (&report.summary, &report.review),
+        };
+        if let Err(error) = save_edit_receipt(ws, dir, summary, review) {
             eprintln!(
                 "Could not save the review notes with {}: {error:#}",
                 dir.display()
             );
         }
     }
-    Ok(report)
 }
 
 /// Speaks the script of `req`. The edit then runs on that recording as on any other narration.
@@ -1975,6 +2006,47 @@ mod tests {
         assert!(can_open("Hey, stop wasting your money on ads."));
         assert!(can_open("Good ideas start small."));
         assert!(!can_open(""));
+    }
+
+    #[test]
+    fn each_clip_lists_only_what_there_is_to_check_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace {
+            root: dir.path().to_path_buf(),
+        };
+        let mut report = EditReport::default();
+        report
+            .review
+            .push("The recording has two sound tracks.".into());
+        let shared = report.review.clone();
+        report.summary.push("Made 2 clips".into());
+        for n in 1..=2 {
+            let since = report.mark();
+            let name = format!("Clip {n}");
+            let made = ws.create_project(&name, VideoKind::Clips, Canvas::vertical());
+            report.projects.push(made.unwrap().0);
+            report.summary.push(format!("Added {n} captions"));
+            report.review.push(format!("Listen at 0:0{n}."));
+            if n == 2 {
+                report.check("No opening title yet", Fix::OpeningTitle);
+            }
+            report.tell(&name, &shared, since);
+        }
+        save_receipts(&ws, &report);
+        let checks = |at: usize| {
+            let file = report.projects[at].join(crate::project::PROJECT_FILE);
+            let project = Project::load(&file).unwrap();
+            let notes: Vec<String> = open_notes(&project).map(|(_, note)| note.into()).collect();
+            notes
+        };
+        let both = "The recording has two sound tracks.";
+        assert_eq!(checks(0), [both, "Listen at 0:01."]);
+        assert_eq!(checks(1), [both, "Listen at 0:02.", "No opening title yet"]);
+        // The whole run says which clip a line is about, and still knows the way out of it.
+        assert_eq!(report.review[1], "Clip 1: Listen at 0:01.");
+        let help = &report.fixes[0];
+        assert_eq!(help.0, "Clip 2: No opening title yet");
+        assert!(report.review.contains(&help.0));
     }
 
     #[test]

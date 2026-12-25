@@ -737,7 +737,8 @@ impl People {
                 });
             }
         }
-        (places.len() > 1).then(|| People {
+        // One person whom the camera shows from several sides is no reason to ask who it is.
+        (!differ.is_empty()).then(|| People {
             seen: (speak.iter().filter(|s| s.to > s.from))
                 .map(|s| (s.from, s.to, s.who))
                 .collect(),

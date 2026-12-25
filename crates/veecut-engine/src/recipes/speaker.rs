@@ -912,7 +912,7 @@ mod tests {
             turn(20.0, 25.0, Some(0.15)),
         ]);
         let length = p.duration();
-        let unsure = follow(&mut p).unwrap();
+        let unsure = follow(&mut p, &[]).unwrap();
         let shown: Vec<(f64, Option<f32>)> = (p.main().items.iter())
             .map(|item| {
                 let clip = item.clip().unwrap();
@@ -937,14 +937,14 @@ mod tests {
                 ..turn(8.8, 25.0, Some(0.75))
             };
             let mut p = project(vec![turn(0.0, 8.8, Some(0.15)), next]);
-            follow(&mut p).unwrap();
+            follow(&mut p, &[]).unwrap();
             assert_eq!(p.main().items.len(), parts);
         }
         // The whole picture fits a wide canvas, so nothing is cut there.
         let mut wide = project(vec![turn(0.0, 5.0, Some(0.15)), turn(5.0, 25.0, None)]);
         wide.canvas = Canvas::landscape();
         let before = wide.clone();
-        assert_eq!(follow(&mut wide).unwrap(), []);
+        assert_eq!(follow(&mut wide, &[]).unwrap(), []);
         assert_eq!(wide, before);
     }
 

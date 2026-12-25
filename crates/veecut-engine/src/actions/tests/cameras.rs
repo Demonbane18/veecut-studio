@@ -1,7 +1,7 @@
 //! Switching between cameras that recorded the same talk.
 
 use super::*;
-use crate::project::{Camera, Turn};
+use crate::project::{Camera, ItemBody, TextPreset, Turn};
 
 /// Camera 1 is the sample recording and camera 2 a picture that began 1.3 s later. The edit shows
 /// camera 1 in three clips, with a pause cut out before the second, over one voice.
@@ -229,9 +229,14 @@ fn a_name_goes_to_the_one_who_speaks_and_the_next_to_somebody_else() {
     let mut desk = podcast();
     desk.keep("switch_camera camera=speaker");
     let tag = |p: &Project, name: &str| {
-        let tags = texts(p, TextPreset::LowerThird);
-        let named = |i: &&&Item| matches!(&i.body, ItemBody::Text(t) if t.text.starts_with(name));
-        let tag = tags.iter().find(named).unwrap();
+        let named = |item: &&Item| match &item.body {
+            ItemBody::Text(text) => {
+                text.preset == TextPreset::LowerThird && text.text.starts_with(name)
+            }
+            _ => false,
+        };
+        let mut items = p.tracks.iter().flat_map(|track| &track.items);
+        let tag = items.find(named).unwrap();
         (tag.start, tag.end())
     };
     let done = desk.keep("name_tag name=Ana Reyes");

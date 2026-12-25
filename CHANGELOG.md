@@ -124,6 +124,10 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - An opening title VeeCut picks is a whole line that makes sense alone, or the question of an interview, or there is none.
 - A shorter talk keeps whole thoughts and whole answers together instead of single lines, and tells nothing twice.
 - "Make it shorter" keeps the line that says what the video is about, drops a line together with the one that leans on it, keeps a question with its answer, and stays under the time you ask for.
+- A shorter lesson goes from the first step to the result and the goodbye; it was the first third. A shorter talk keeps what a line announces, and a conversation opens on who is there or on the first real question, not on "How do you hear me?".
+- `veecut transcript` reads like the edit: without the words that were cut and with the ones you corrected. `--source` still has the whole recording.
+- Long recordings keep their full stops and capitals. The speech model left them out for minutes at a time.
+- Each clip of **Best moments** lists only what there is to check in it, and the terminal says which clip a line is about.
 - A shorter music video, vlog or promo ends with the song at a good place. The lyrics stay on the song, and the lines of a promo stay in order, one at a time, up to the last.
 - Montages skip title cards and slates, and shots with black in them.
 - Cuts keep out of dips to black, clips shorter than 0.3 s without a word are gone, and **Check video** finds a single black frame between two pictures.
@@ -243,7 +247,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - A first cut no longer starts on, or flashes with, a title card or another shot that stands between two answers.
 - A quiet recording keeps its words. A microphone far away made VeeCut take most of the speech for silence and cut it.
 - No clip of an automatic cut is shorter than 0.4 seconds.
-- After every edit that cuts speech, VeeCut listens to the result and names the words that are missing.
+- After every edit that cuts speech, VeeCut listens to the result and names the words that may be cut off, at the times they play now.
 - VeeCut listens to the same recording only once, also for a new project or under another file name.
 - Several cuts in one list take out the parts you named. Before, each cut moved the ones after it onto other words.
 - A clip that loses its first part in a cut keeps its id.

@@ -80,18 +80,15 @@ impl WordsReport {
         }
     }
 
-    /// The words the edit may have cut into, for a person to listen to. A word that lies whole in
-    /// the edit with sound under it was not cut: then the speech model missed it. Nobody listens for
-    /// an "um" or an "a".
+    /// The words the edit may have cut into, or put a sound over, for a person to listen to. Any
+    /// other word lies whole in the edit with sound under it: then the speech model missed it.
+    /// Nobody listens for an "um" or an "a".
     pub(crate) fn cut_off(&self) -> Vec<HeardWord> {
         /// Letters of a word that somebody would miss.
         const LEAST: usize = 4;
         let mut places: Vec<(f64, HeardWord)> = Vec::new();
-        for issue in self
-            .issues
-            .iter()
-            .filter(|issue| issue.missing && issue.cut)
-        {
+        let lost = |issue: &&WordIssue| issue.missing && (issue.cut || issue.near_sound.is_some());
+        for issue in self.issues.iter().filter(lost) {
             let Some(said) = &issue.said else { continue };
             let text = said.text.trim_matches(|c: char| !c.is_alphanumeric());
             match places.last_mut() {

@@ -17,7 +17,7 @@ Start with the first three. They are the dependable ones. The other seven are ex
 | `explainer` (experimental) | Faceless narration | Ordered images/video per sentence, hold/push/glide motion, heading cards, ducked music; without visuals big captions on a moving background whose colors suit the subject |
 | `promo` (experimental) | Launches, ads | Lines of copy slammed on the beat over footage, ending on a call to action. Without a song VeeCut makes the music |
 | `music-video` (experimental) | Songs, lyric videos | Footage cut on the beat, lyrics from LRC or transcribed from the song |
-| `documentary` (experimental) | A talking head as a fast documentary | Found pictures on most lines, re-coloured, with your face between runs, cut effects, word-by-word captions, a click on every change and a music bed cut under the punchline |
+| `documentary` (experimental) | A talking head as a fast documentary | Pictures on the lines that name something to show, re-coloured, with your face on the others, cut effects, word-by-word captions, a click on every change and a music bed cut under the punchline |
 
 Shorts and clips are 9:16, and an explainer follows `format` in your style. Everything else keeps the shape most of your footage was filmed in. `--aspect 9:16`, `16:9`, `1:1` or `4:5` chooses another one. Then each shot is aimed at the person or the action in it, and VeeCut says when a lot is cut off.
 
@@ -83,8 +83,8 @@ This workflow uses VeeCut's shared Rust preview and export compositor; it instal
 
 `veecut edit --kind documentary` turns a talk to camera into a fast documentary in the style of NextPhase Editor V1.
 
-- Found pictures cover most lines, each re-coloured (teal, mono, warm, cold or natural) and slowly pushed in, while your own camera stays as it is.
-- Your face comes back between runs of pictures, about 30 percent of the time.
+- Pictures cover the lines that name something to show, each re-coloured (teal, mono, warm, cold or natural) and slowly pushed in, while your own camera stays as it is.
+- Your face stays on the other lines. With enough pictures that is about 30 percent of the time. With only what `--find` finds it can be most of the video, so add your own pictures and clips with `--broll`.
 - Between pictures sit cut effects: a one-frame white box, a negative, a datamosh, a 3x3 tile reveal, a rack focus or a whip.
 - Small captions appear word by word; stressed words, numbers and words like "nothing" get display words.
 - Every picture change gets a click, and the music bed runs under your voice and cuts out under the punchline.

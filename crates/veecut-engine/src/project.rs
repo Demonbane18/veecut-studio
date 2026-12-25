@@ -2800,6 +2800,7 @@ impl Project {
             || !self.cameras.is_empty()
             || self.captions.fixed
             || self.assets.iter().any(|a| a.kind == AssetKind::Lut)
+            || self.markers.iter().any(|note| !note.words.is_empty())
             || self.tracks.iter().any(|track| {
                 track.locked || track.items.iter().any(|item| item.needs_v5(track.kind))
             })

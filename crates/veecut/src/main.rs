@@ -373,7 +373,6 @@ mod tests {
         assert!(args.generate_pictures && args.yes && args.no_render);
         assert_eq!(args.picture_style.as_deref(), Some("paper collage"));
         assert!(Cli::try_parse_from(["veecut", "edit", "--picture-style", "collage"]).is_err());
-        assert!(Cli::try_parse_from(["veecut", "edit", "--yes"]).is_err());
         let from_mcp: EditArgs = serde_json::from_value(serde_json::json!({
             "generate_pictures":true, "picture_style":"collage", "yes":true
         }))

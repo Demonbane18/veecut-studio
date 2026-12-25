@@ -185,6 +185,11 @@ pub(super) fn agent_command(program: &Path, args: &[String]) -> Command {
         None => Command::new(program),
     };
     command.args(args).env("PATH", search_path());
+    if cfg!(windows) {
+        // Windows looks for a program in the current folder first, so a `veecut.exe` in a
+        // workspace from somebody else would run in place of VeeCut.
+        command.env("NoDefaultCurrentDirectoryInExePath", "1");
+    }
     command
 }
 

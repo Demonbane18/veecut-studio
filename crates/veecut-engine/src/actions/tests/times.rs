@@ -433,6 +433,7 @@ fn step(bench: &Bench, dice: &mut Dice, p: &Project) -> Option<(String, Project,
                     "faster or slower",
                     "whole video",
                     "still picture already",
+                    "inside the video",
                 ];
                 assert!(fine.iter().any(|f| said.contains(f)), "{ask}: {said}");
                 None
@@ -440,7 +441,7 @@ fn step(bench: &Bench, dice: &mut Dice, p: &Project) -> Option<(String, Project,
         }
     };
     let id = &item.id;
-    let (done, out) = match dice.below(19) {
+    let (done, out) = match dice.below(22) {
         0 => (ask("cut_pauses".into()), Out::Nothing),
         1 => (ask("cut_pauses pace=tight".into()), Out::Nothing),
         2 => (ask("speed_silence".into()), Out::Nothing),
@@ -526,6 +527,29 @@ fn step(bench: &Bench, dice: &mut Dice, p: &Project) -> Option<(String, Project,
                 "duration": 0.7, "index": dice.below(items.len() + 1) });
             (op(shot), Out::Nothing)
         }
+        18 => {
+            // The way an agent asks for it.
+            let fade = json!({ "kind": "crossfade", "duration": 0.5 });
+            let fade = if dice.one_in(4) { json!(null) } else { fade };
+            (
+                op(json!({ "op": "patch", "item": id, "patch": { "transition": fade } })),
+                Out::Nothing,
+            )
+        }
+        19 if items.len() > 2 => {
+            // A clip by its times, as they are written.
+            let round = |t: f64| (t * 100.0).round() / 100.0;
+            let (from, to) = (round(item.start), round(cut));
+            (
+                ask(format!("cut_part from={from} to={to}")),
+                Out::Between(from - 0.02, to + 0.02),
+            )
+        }
+        20 if items.len() > 2 => {
+            let round = |t: f64| (t * 100.0).round() / 100.0;
+            let (from, to) = (round(item.start), round(cut));
+            (ask(format!("speed_up from={from} to={to}")), Out::Nothing)
+        }
         17 => (
             op(json!({ "op": "move", "item": id, "index": dice.below(items.len()) })),
             Out::Apart,
@@ -539,6 +563,31 @@ fn step(bench: &Bench, dice: &mut Dice, p: &Project) -> Option<(String, Project,
     };
     let (what, next) = done?;
     (next != *p).then_some((what, next, out))
+}
+
+/// A clip that only flashes by, which `before` did not have. An action leaves none, and neither do
+/// an agent's cuts and splits, but for a clip that was that short and plays faster. A trim makes a
+/// clip as short as somebody wants it.
+fn sliver(before: &Project, after: &Project, what: &str) -> Option<String> {
+    let frame = 1.0 / 30.0;
+    let (least, faster) = match what {
+        _ if what.starts_with("speed_up") => (2.0 * frame, 2.0),
+        _ if what.starts_with("speed_silence") => (2.0 * frame, 8.0),
+        _ if !what.starts_with('{') => (2.0 * frame, 1.0),
+        _ if what.contains("split") || what.contains("cut_range") => (0.5 * frame, 1.0),
+        _ => return None,
+    };
+    let least = least - 1e-6;
+    let shortest = |p: &Project| {
+        let items = &p.main().items;
+        let ends = items.iter().skip(1).map(|next| next.start);
+        let ends = ends.chain([f64::INFINITY]);
+        let on = items.iter().zip(ends);
+        on.map(|(item, end)| item.end().min(end) - item.start)
+            .fold(f64::INFINITY, f64::min)
+    };
+    let (was, is) = (shortest(before), shortest(after));
+    (is < least && was >= least * faster).then(|| format!("a clip is on for {is:.4} s"))
 }
 
 /// What is wrong with `after`, which `what` made of `before`.
@@ -653,7 +702,8 @@ fn every_kept_word_is_heard_once_with_its_caption_after_any_edit() {
                     }
                 }
             }
-            if let Some(problem) = wrong(&p, &next, &out, &loose) {
+            let problem = wrong(&p, &next, &out, &loose);
+            if let Some(problem) = problem.or_else(|| sliver(&p, &next, &path[path.len() - 1])) {
                 failed.push(format!(
                     "seed {seed}: {problem}\n    {}",
                     path.join("\n    ")

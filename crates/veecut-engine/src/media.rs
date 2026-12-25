@@ -575,7 +575,11 @@ pub(crate) fn pcm(
 /// One frame of a video or image at source time `t`, scaled down to at most `max_width` pixels
 /// wide (aspect kept, even height). Past the picture's last frame it is that last frame.
 pub fn frame_rgba(path: &Path, t: f64, max_width: u32) -> Result<image::RgbaImage> {
-    let info = probe(path)?;
+    frame_of(path, &probe(path)?, t, max_width)
+}
+
+/// [`frame_rgba`] of a file that was probed already.
+pub fn frame_of(path: &Path, info: &MediaInfo, t: f64, max_width: u32) -> Result<image::RgbaImage> {
     if info.width == 0 || info.height == 0 {
         bail!("{} has no picture", path.display());
     }

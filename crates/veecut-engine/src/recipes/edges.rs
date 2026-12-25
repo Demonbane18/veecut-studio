@@ -14,6 +14,9 @@ const LOOSE: f64 = 0.15;
 /// This much of the end of a word nobody misses, and a flash everybody sees.
 const TAIL: f64 = 0.06;
 
+/// No title card at the start or the end of a video stands longer than this.
+pub(super) const CARD: f64 = 15.0;
+
 /// The breath at one end of a kept stretch.
 pub(crate) struct Breath {
     pub before: bool,
@@ -190,31 +193,15 @@ pub(super) fn black_until(source: &Path, from: f64, to: f64) -> Option<f64> {
 /// Where the footage of `source` begins: past the title card or slate it opens with. A card stands
 /// still and goes at once.
 pub(super) fn past_card(source: &Path) -> f64 {
-    /// Seconds looked at, and pictures of each.
-    const LOOK: f64 = 15.0;
     const RATE: usize = 4;
-    const SIZE: usize = 64 * 36;
-    let pictures = || -> Result<Vec<u8>> {
-        let mut cmd = media::ffmpeg_command()?;
-        cmd.args(["-t", &LOOK.to_string(), "-i"])
-            .arg(source)
-            .args(["-map", &format!("0:{}", media::PICTURE)])
-            .arg("-vf")
-            .arg(format!("fps={RATE},scale=64:36:flags=area,format=gray"))
-            .args(["-f", "rawvideo", "-"]);
-        media::run(&mut cmd)
-    };
-    let pictures = pictures().unwrap_or_default();
-    let pictures = pictures.as_chunks::<SIZE>().0;
-    // The share of the picture that is not what it was.
-    let changed = |pair: &[[u8; SIZE]]| {
-        let moved = pair[0]
-            .iter()
-            .zip(&pair[1])
-            .filter(|(a, b)| a.abs_diff(**b) > 6);
-        moved.count() as f64 / SIZE as f64
-    };
-    let changed: Vec<f64> = pictures.windows(2).map(changed).collect();
+    let first = ["-t", &CARD.to_string()];
+    let pictures = moments::pictures(source, RATE, &first).unwrap_or_default();
+    card_end(&moments::changed(&pictures), RATE)
+}
+
+/// [`past_card`], from how much of the picture changes from one of `rate` looks a second to the next.
+pub(super) fn card_end(changed: &[f32], rate: usize) -> f64 {
+    let changed = &changed[..changed.len().min(CARD as usize * rate)];
     let Some(gone) = changed.iter().position(|share| *share > 0.1) else {
         return 0.0;
     };
@@ -222,8 +209,8 @@ pub(super) fn past_card(source: &Path) -> f64 {
         .iter()
         .filter(|share| **share < 0.01)
         .count();
-    match changed[gone] > 0.6 && gone >= RATE && still * 2 >= gone {
-        true => (gone + 1) as f64 / RATE as f64,
+    match changed[gone] > 0.6 && gone >= rate && still * 2 >= gone {
+        true => (gone + 1) as f64 / rate as f64,
         false => 0.0,
     }
 }

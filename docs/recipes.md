@@ -13,7 +13,7 @@ Start with the first three. They are the dependable ones. The other seven are ex
 | `tutorial` | Screen recordings | Natural cuts, word-free silent stretches of 2 s or more played 2 to 8 times faster with a speed label (narration always at normal speed), subtitles low in the frame |
 | `podcast` (experimental) | Podcasts, interviews | One camera: gentle zooms. Two to four cameras: synced by sound, cuts to whoever speaks, by the microphones or, when they share one, by their mouths. A camera that began later or stopped early shows only while it was recording. The sound is that of the first file |
 | `clips` (experimental) | Long video to shorts | Finds the strongest 20 to 60 s moments that make sense by themselves, a question together with its answer, and makes one vertical draft per moment. When there are fewer than you asked for, it makes fewer. With two people in the picture the crop shows the one who speaks. Optional `--broll` cutaways follow each clip's own sentences. |
-| `vlog` (experimental) | Trips, days, events | Footage cut to the music's beat, each shot used once, photos panned and zoomed. Without a song VeeCut makes the music |
+| `vlog` (experimental) | Trips, days, events | Footage cut to the music's beat, each second of it used once and the liveliest moments first, photos panned and zoomed. Without a song VeeCut makes the music |
 | `explainer` (experimental) | Faceless narration | Ordered images/video per sentence, hold/push/glide motion, heading cards, ducked music; without visuals big captions on a moving background whose colors suit the subject |
 | `promo` (experimental) | Launches, ads | Lines of copy slammed on the beat over footage, ending on a call to action. Without a song VeeCut makes the music |
 | `music-video` (experimental) | Songs, lyric videos | Footage cut on the beat, lyrics from LRC or transcribed from the song |
@@ -21,7 +21,7 @@ Start with the first three. They are the dependable ones. The other seven are ex
 
 Shorts and clips are 9:16, and an explainer follows `format` in your style. Everything else keeps the shape most of your footage was filmed in. `--aspect 9:16`, `16:9`, `1:1` or `4:5` chooses another one. Then each shot is aimed at the person or the action in it, and VeeCut says when a lot is cut off.
 
-A video is named after your file or folder. A name that a camera made up, such as `IMG_0130`, becomes the kind and the day: "Short video, Dec 25". `--name` gives it another.
+A video is named after your file or folder. A name that a camera made up, such as `IMG_0130`, becomes the kind and the day: "Short video, Dec 25". So does a video made of several files, unless it has lines of its own: then the first one is its name. `--name` gives it another.
 
 Most rules come from Herk Edit Kit's editing playbook. The documentary edit follows NextPhase Editor V1's published measurements. [CREDITS.md](../CREDITS.md) says what came from whom.
 

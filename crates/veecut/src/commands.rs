@@ -123,7 +123,7 @@ pub struct EditArgs {
     /// 9:16, 16:9, 4:5 or 1:1.
     #[arg(long)]
     pub aspect: Option<String>,
-    /// Cutaway footage and images.
+    /// Cutaway footage and images, or a folder of them.
     #[arg(long, num_args = 1..)]
     pub broll: Vec<PathBuf>,
     /// A song, or music VeeCut makes: calm, gentle, upbeat, arcade or "night forest". A vlog and a
@@ -1377,6 +1377,25 @@ impl Ctx {
         self.find_input(path, Path::exists)
     }
 
+    /// A video or picture, or all of them in a folder, by the same names.
+    fn pictures(&self, path: &Path) -> Result<Vec<PathBuf>> {
+        let found = self.input_or_folder(path)?;
+        if !found.is_dir() {
+            return Ok(vec![found]);
+        }
+        let mut files = recipes::folder(&found, true)?;
+        files.retain(|file| {
+            let kind = media::kind_by_name(file);
+            matches!(kind, Some(AssetKind::Video | AssetKind::Image))
+        });
+        anyhow::ensure!(
+            !files.is_empty(),
+            "{} has no videos or pictures in it.",
+            path.display()
+        );
+        Ok(files)
+    }
+
     fn find_input(&self, path: &Path, fits: fn(&Path) -> bool) -> Result<PathBuf> {
         for candidate in [
             path.to_path_buf(),
@@ -1420,9 +1439,9 @@ impl Ctx {
         let files: Vec<PathBuf> = (args.files.iter())
             .map(|file| self.input_or_folder(file))
             .collect::<Result<_>>()?;
-        req.broll = (args.broll.iter())
-            .map(|file| self.input(file))
-            .collect::<Result<_>>()?;
+        for file in &args.broll {
+            req.broll.extend(self.pictures(file)?);
+        }
         if let Some(music) = &args.music {
             match (self.input(music), music.to_string_lossy().parse()) {
                 (Ok(file), _) => req.music = Some(file),

@@ -864,6 +864,106 @@ fn montage(kind: VideoKind) -> Desk {
     desk
 }
 
+#[test]
+fn a_crossfade_on_the_beat_and_a_split_screen_stay_where_they_are() {
+    let mut desk = montage(VideoKind::Vlog);
+    desk.keep("cut_to_beat");
+    desk.keep("transition kind=crossfade");
+    nothing(&desk, "cut_to_beat");
+    // One cut a little before its beat, alone and with a picture that comes with it.
+    let mut desk = montage(VideoKind::Vlog);
+    desk.keep("cut_to_beat");
+    let cut = |p: &Project| p.main().items[3].start;
+    let on_beat = cut(&desk.p);
+    for (at, by) in [(2, -0.2), (3, 0.2)] {
+        let item = desk.p.main().items[at].clone();
+        let patch = json!({ "duration": item.duration + by });
+        apply(
+            &mut desk.p,
+            json!({ "op": "patch", "item": item.id, "patch": patch }),
+        );
+    }
+    let off = cut(&desk.p);
+    assert!((on_beat - off - 0.2).abs() < 1e-6);
+    let mut tied = desk.p.clone();
+    apply(
+        &mut tied,
+        json!({ "op": "add_clip", "asset": "asset-2", "track": "broll", "start": off,
+            "duration": 2.0 }),
+    );
+    desk.keep("cut_to_beat");
+    assert!((cut(&desk.p) - on_beat).abs() < 1e-6, "{}", cut(&desk.p));
+    desk.p = tied;
+    let done = desk.try_at(0.0, "cut_to_beat");
+    assert_eq!(done.map_or(off, |done| cut(&done.project)), off);
+}
+
+#[test]
+fn a_faster_clip_moves_and_fades_faster() {
+    let mut desk = desk();
+    let clip = desk.p.main().items[0].id.clone();
+    apply(
+        &mut desk.p,
+        json!({ "op": "patch", "item": clip, "patch": {
+            "fade_out": 2.0, "motion": { "keys": [{ "t": 0.0 }, { "t": 20.0, "x": 0.2 }] } } }),
+    );
+    let length = length(&desk.p);
+    desk.keep(&format!("speed_up from=0 to={length} speed=2"));
+    let items = &desk.p.main().items;
+    assert_eq!(items.len(), 1);
+    let motion = items[0].motion.as_ref().unwrap();
+    assert!((motion.keys[1].t - 10.0).abs() < 1e-6, "{motion:?}");
+    assert!((items[0].clip().unwrap().fade_out - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_corrected_word_comes_back_right() {
+    let mut desk = desk();
+    let done = desk.keep("fix_word wrong=sample right=example");
+    done.keep_words(desk.file.parent().unwrap()).unwrap();
+    let says = |desk: &Desk, word: &str| {
+        let words = crate::actions::timemap::caption_words(&desk.p);
+        words.iter().any(|w| w.text.to_lowercase().contains(word))
+    };
+    assert!(says(&desk, "example") && !says(&desk, "sample"));
+    desk.keep("remove_captions");
+    desk.keep("add_captions");
+    assert!(says(&desk, "example") && !says(&desk, " sample"));
+}
+
+#[test]
+fn warm_stays_warm_in_a_cinematic_look() {
+    use crate::project::LookPreset;
+    for asks in [
+        ["colors change=warmer", "cinematic"],
+        ["cinematic", "colors change=warmer"],
+    ] {
+        let mut desk = desk();
+        for ask in asks {
+            desk.keep(ask);
+        }
+        assert_eq!(desk.p.look.preset, LookPreset::Warm, "{asks:?}");
+    }
+    assert_eq!(
+        desk().keep("cinematic").project.look.preset,
+        LookPreset::TealOrange
+    );
+}
+
+#[test]
+fn an_edit_without_a_main_clip_gets_shorter() {
+    let mut desk = script();
+    for track in &mut desk.p.tracks {
+        track.items.clear();
+    }
+    apply(
+        &mut desk.p,
+        json!({ "op": "add_text", "text": "Hello", "start": 0.0, "duration": 9.0 }),
+    );
+    desk.keep("make_shorter length=5");
+    assert!(length(&desk.p) <= 5.0);
+}
+
 fn texts(p: &Project) -> Vec<(String, f64, f64)> {
     let items = p.tracks.iter().flat_map(|track| &track.items);
     let mut texts: Vec<_> = items

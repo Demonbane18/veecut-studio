@@ -4,11 +4,8 @@
 use anyhow::Result;
 use serde_json::Value;
 
-use super::{Applied, EPS, Op, applied, apply_checked};
+use super::{Applied, EPS, Op, ROUNDED as NEAR, applied, apply_checked, cut_edges};
 use crate::project::{Item, Project};
-
-/// Times are read and written with three decimals, so nearer than this is the same moment.
-const NEAR: f64 = 1e-3;
 
 /// A stretch of the edit before the list, and where it plays now.
 #[derive(Clone, Copy, Debug)]
@@ -121,11 +118,15 @@ impl Clock {
     /// Applies an op whose times fit `p`, and follows what it does to time.
     fn step(&mut self, p: &mut Project, op: &Op) -> Result<Applied> {
         let old = main_clips(p);
+        let cut = match *op {
+            Op::CutRange { from, to } => cut_edges(p, from, to),
+            _ => (0.0, 0.0),
+        };
         let done = apply_checked(p, op)?;
         match op {
             // These leave time alone, or write a value as it is given.
             Op::Split { .. } | Op::Patch { .. } | Op::Set { .. } => {}
-            Op::CutRange { from, to } => self.shift(*from, from - to),
+            Op::CutRange { .. } => self.shift(cut.0, cut.0 - cut.1),
             Op::Trim { item, start, .. } => {
                 let of = |clips: &[MainClip]| {
                     let clip = clips.iter().find(|clip| clip.id == *item)?;

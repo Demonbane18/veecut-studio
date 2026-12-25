@@ -85,8 +85,8 @@ pub struct Snapped {
     pub moved: usize,
     /// On a beat before.
     pub on_beat: usize,
-    /// Left where they are: too far from a beat, no footage left to move into, a word there, or a
-    /// freeze.
+    /// Left where they are: too far from a beat, no footage left to move into, a word there, a
+    /// freeze, or a picture that begins or ends with the cut.
     pub left: usize,
 }
 
@@ -116,8 +116,8 @@ pub fn snap(
     let mut items = Vec::new();
     for right in 1..next.main().items.len() {
         let both = &next.main().items[right - 1..=right];
-        // Two clips that crossfade change over in the middle of it.
-        let cut = (both[0].end() + both[1].start) / 2.0;
+        // Where the next clip starts, also when the two crossfade from there on.
+        let cut = both[1].start;
         if cut < from - EPS || cut > to + EPS {
             continue;
         }
@@ -132,8 +132,16 @@ pub fn snap(
             count.on_beat += 1;
             continue;
         }
+        // A picture beside or over the clip, such as the other half of a split screen, begins or
+        // ends with it.
+        let mut over = (next.tracks.iter()).filter(|track| track.kind == TrackKind::Overlay);
+        let tied = over.any(|track| {
+            let ends = |t: f64| (t - cut).abs() < frame / 2.0;
+            let mut items = track.items.iter().filter(|item| item.clip().is_some());
+            items.any(|item| ends(item.start) || ends(item.end()))
+        });
         // The nearest beat, or the one on the other side when there is no footage that way.
-        let held = both.iter().any(frozen);
+        let held = tied || both.iter().any(frozen);
         let free = |by: &f64| !held && can_roll(&next, &said, right, *by);
         let Some(by) = near.into_iter().take(2).find(free) else {
             count.left += 1;

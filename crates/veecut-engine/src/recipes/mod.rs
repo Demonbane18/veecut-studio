@@ -11,6 +11,7 @@ mod edges;
 pub(crate) mod faces;
 pub(crate) mod finding;
 mod listen;
+mod moments;
 mod named;
 mod receipt;
 pub mod sample;
@@ -615,15 +616,19 @@ impl Job<'_> {
         Ok((dir, project))
     }
 
-    /// What somebody called it, else the name of the first file. A story told over pictures takes
+    /// What somebody called it, else what its files are called. A story told over pictures takes
     /// it from the voice, which has the name of its script.
     fn name(&self) -> String {
         let req = self.req;
         let faceless = req.script.is_some() || req.kind == VideoKind::Explainer;
-        let voice = req.voice.as_ref();
-        let first = voice.filter(|_| faceless).or(req.sources.first());
-        let first = first.or(voice).or(req.music.as_ref());
-        let named = || named::video_name(first.map(PathBuf::as_path), req.kind);
+        let voice = req.voice.as_slice();
+        let files = match () {
+            () if faceless && !voice.is_empty() => voice,
+            () if !req.sources.is_empty() => &req.sources,
+            () if !voice.is_empty() => voice,
+            () => req.music.as_slice(),
+        };
+        let named = || named::video_name(files.iter().map(PathBuf::as_path), req.kind);
         req.name.clone().unwrap_or_else(named)
     }
 

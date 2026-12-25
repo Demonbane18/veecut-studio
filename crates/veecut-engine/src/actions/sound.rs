@@ -52,7 +52,7 @@ pub(super) fn add_music(edit: &mut Edit) -> Result<Report> {
     }
     let ducks = beds(&edit.p).any(|item| item.clip().is_some_and(|clip| clip.duck));
     edit.changed = beds(&edit.p).map(|item| item.id.clone()).collect();
-    edit.look_at = Some(0.0);
+    edit.look_at = Some(0.5);
     let now = song_name(&edit.p).unwrap_or_default();
     let title = match song_name(was) {
         Some(old) if old != now => format!("Changed the music from {old} to {now}"),

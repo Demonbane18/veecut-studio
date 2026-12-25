@@ -26,6 +26,7 @@ pub(crate) use listen::{known, listen_downloads, no_words, speakers};
 pub use named::{chosen_name, video_name};
 pub(crate) use receipt::{REVIEW_PREFIX, SUMMARY_PREFIX, cut_off, retime};
 pub use receipt::{open_notes, save_edit_receipt};
+pub(crate) use scenery::change as change_scenery;
 #[cfg(test)]
 pub(crate) use scenery::lay as lay_scenery;
 pub(crate) use speaker::{SOFT, follow, note_people, unsure_note};

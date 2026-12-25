@@ -325,7 +325,7 @@ impl Studio {
                     Words::new(Icon::ROBOT, theme::ACCENT, "This one needs an AI agent")
                 } else {
                     Words::new(Icon::INFO, theme::ACCENT, "VeeCut can't do exactly that")
-                        .detail(near.why.unwrap_or("Closest:"))
+                        .detail(near.why.as_deref().unwrap_or("Closest:"))
                 }
             }
             Says::CannotRun(why) => Words::new(Icon::WARNING_CIRCLE, theme::WARN, why.as_str()),

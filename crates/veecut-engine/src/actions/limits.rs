@@ -268,8 +268,8 @@ const TALK: Words = &["talking", "speaking", "salita", "nagsasalita"];
 
 /// Less of anything: "keep it subtle", "just a little".
 const GENTLE: Words = &[
-    "BIT", "LIGHT", "SMALL", "LESS", "MINIMAL", "CLEAN", "SMOOTH", "CALM", "QUIETER", "FAINT",
-    "USUAL",
+    "BIT", "LIGHT", "GENTLE", "SMALL", "LESS", "MINIMAL", "CLEAN", "SMOOTH", "CALM", "QUIETER",
+    "FAINT", "SOFTLY", "USUAL",
 ];
 
 /// What some words say about how far a request goes.
@@ -284,7 +284,7 @@ impl Limit {
     /// "Quieter under my voice"
     pub fn ducks(&self) -> bool {
         const HOW: Words = &[
-            "DUCK", "QUIETER", "FAINT", "LIGHT", "CALM", "VOICE", "TALKING",
+            "DUCK", "QUIETER", "FAINT", "SOFTLY", "LIGHT", "GENTLE", "CALM", "VOICE", "TALKING",
         ];
         self.of.contains("DUCK") && self.of.iter().all(|m| HOW.contains(m))
     }

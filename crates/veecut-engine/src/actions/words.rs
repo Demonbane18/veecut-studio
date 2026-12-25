@@ -10,7 +10,8 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "remove", "cut", "cut out", "delete", "take out", "take off", "take away", "get rid of",
         "erase", "drop", "kill", "eliminate", "edit out", "tanggalin", "tanggalan", "tanggal",
         "alisin", "alisan", "alis", "burahin", "putulin", "patayin", "no more", "scrap", "ditch",
-        "lose", "ayoko na ng", "ayaw ko na ng", "take them out", "take it out",
+        "lose", "ayoko na ng", "ayaw ko na ng", "take them out", "take it out", "shave",
+        "shave off", "chop", "chop off",
     ]),
     // Takes pauses out, but only makes music shorter and captions tidier.
     ("TRIM", &[
@@ -156,7 +157,7 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ("COLOR", &["color", "colour", "kulay"]),
     ("TEXT", &[
         "text", "word", "letter", "letra", "titik", "copy line", "line of copy", "text line",
-        "line of text",
+        "line of text", "mga salita",
     ]),
     ("MINIMAL", &["minimal", "minimalist", "subtle", "nothing fancy"]),
     // Only the captions have these.
@@ -269,7 +270,7 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "for an ig post", "for my feed", "para sa fb", "para sa facebook", "para sa ig",
         "for my ig feed", "for ig feed", "for my ig", "for my fb", "for my page", "for my fb page",
         "for facebook page", "for my facebook page", "for my channel", "pang instagram", "pang ig",
-        "pang facebook", "pang fb", "pang feed",
+        "pang facebook", "pang fb", "pang feed", "para sa feed", "para sa feed ko",
     ]),
     ("SOUND", &[
         "sound effect", "sfx", "sound", "sound fx", "whoosh", "swoosh", "pop sound", "click sound",
@@ -289,13 +290,14 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ("NAMETAG", &[
         "name tag", "nametag", "lower third", "lowerthird", "name title", "name card", "name plate",
         "name label", "my name", "who i am", "who is talking", "who's talking", "name",
-        "pangalan ko", "pangalan",
+        "pangalan ko", "pangalan", "pangalan niya", "pangalan nya", "my name under me",
+        "my name below me",
     ]),
     ("ENDCARD", &[
         "end card", "endcard", "end screen", "endscreen", "ending card", "closing card", "outro",
         "outro card", "cta", "call to action", "outro text", "follow me", "follow for more",
         "follow me for more", "follow me screen", "follow me for more screen", "subscribe screen",
-        "thanks for watching", "subscribe button",
+        "thanks for watching",
     ]),
     ("ATEND", &[
         "at the end", "in the end", "to the end", "sa dulo", "sa huli", "sa end", "off the end",
@@ -386,6 +388,11 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "paikliin", "iklian", "maikli", "mas maikli", "paiksiin", "iksian", "tighten down",
     ]),
     ("VERSION", &["version", "cut version", "format", "mode", "size video"]),
+    ("GIST", &[
+        "keep the main point", "keep the important part", "keep the important bit",
+        "keep the key point", "keep the highlight", "just the main point", "main point only",
+        "yung importante lang", "yung importanteng part lang",
+    ]),
     ("WHOLE", &[
         "without cropping", "don't crop", "dont crop", "do not crop", "no cropping",
         "show everything", "show the whole picture", "huwag i crop", "wag i crop",
@@ -419,7 +426,7 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "ulitin sa umpisa", "ulitin natin sa umpisa", "start fresh", "start ulit",
         "scrap everything", "scrap all my edits", "scrap my edits", "remove all my edits",
         "undo all my edits", "original back", "the original back", "balik sa umpisa",
-        "balik sa simula", "balik sa dati", "back to the first version",
+        "balik sa simula", "back to the first version",
         "back to the very first version", "back to the original version", "very first version",
         "first version", "sa unang version", "take me back to the first version",
         "take me back to the very first version", "take it back to the first version",
@@ -475,7 +482,9 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "strong", "stronger", "strongly", "heavy", "intense", "a lot", "very", "super", "extreme",
         "much", "sobra", "sobrang", "todo", "full on",
     ]),
-    ("LIGHT", &["light", "slight", "gentle", "mild", "kaunting", "konting"]),
+    ("LIGHT", &["light", "slight", "mild", "kaunting", "konting"]),
+    // A little of an effect, and a kind of music.
+    ("GENTLE", &["gentle"]),
     ("SMOOTH", &[
         "smooth", "smoother", "smoothly", "seamless", "clean cut", "swabe", "more smooth", "smooth out",
         "even out", "makinis", "mas makinis", "pakinisin", "pakinis", "pakinisan", "kinisin",
@@ -553,6 +562,7 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ]),
     // A voice that is weak should be louder, and weak music is what was asked for.
     ("FAINT", &["mahina"]),
+    ("SOFTLY", &["mahina lang", "mahina lang po", "mahina lang sana"]),
     ("QUIETER", &[
         "quieter", "turn down", "turn it down", "volume down", "softer", "hinaan",
         "pahinaan", "pahinain", "mas mahina", "too loud", "ang lakas", "masyadong malakas",
@@ -623,7 +633,8 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ("PADS", &[
         "pads", "soft pads", "ambient", "ambient pads", "spacey", "atmospheric", "ethereal",
     ]),
-    ("PLUCKS", &["plucks", "gentle", "gentle plucks", "plucked guitar"]),
+    ("PLUCKS", &["plucks", "gentle plucks", "plucked guitar"]),
+    ("NIGHTFOREST", &["night forest", "forest at night", "crickets", "kuliglig"]),
     ("LIGHTBEAT", &["light beat", "soft beat", "chill beat", "upbeat"]),
 
     // Clips and time.
@@ -739,6 +750,10 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "faster paced", "fast paced", "more fast paced", "quicker pace", "faster pace",
         "bilisan ang cuts", "bilisan mo ang cuts", "bilisan mo yung cuts", "bilisan ang palit",
         "mas mabilis na cuts", "mas mabilis na palit", "mas maraming cuts", "dagdagan ang cuts",
+        "bilisan ang mga cut", "bilisan yung mga cut", "bilisan yung palit", "mas mabilis yung cuts",
+        "mas mabilis yung mga cut", "mas mabilis ang cuts", "mas mabilis ang mga cut",
+        "mas mabilis na mga cut", "mas mabilis yung palit", "bilisan yung palit ng clips",
+        "bilisan ang palit ng clips",
     ]),
     ("SYNC", &[
         "sync", "sync up", "match", "match up", "align", "line up", "snap", "hit", "land on",
@@ -852,6 +867,7 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ]),
     ("PIMPLE", &[
         "pimple", "acne", "zit", "blemish", "breakout", "dark spot", "tigyawat", "taghiyawat",
+        "wrinkle", "fine line", "kulubot", "pore",
         "oily skin", "oily face", "shiny skin", "shiny face",
     ]),
     ("GLITCH", &["glitch", "glitchy", "glitch out", "rgb split", "chromatic aberration"]),
@@ -911,7 +927,10 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "covering the face", "covering my mouth", "never cover my face", "never cover the face",
         "never cover the mouth", "never cover my mouth", "don't cover my face",
         "dont cover my face", "natatakpan ang mukha ko", "natatakpan yung mukha ko",
-        "tinatakpan ang mukha ko", "tinatakpan yung mukha ko",
+        "tinatakpan ang mukha ko", "tinatakpan yung mukha ko", "not on my face", "wag sa mukha",
+        "wag sa mukha ko", "huwag sa mukha", "huwag sa mukha ko", "wag takpan ang mukha ko",
+        "wag takpan yung mukha ko", "wag takpan mukha ko", "huwag takpan ang mukha ko",
+        "huwag takpan yung mukha ko",
     ]),
 
     // Where the picture goes.
@@ -991,6 +1010,7 @@ pub(super) const FILLING: &[&str] = &[
     "over", "by", "one", "do", "any", "part", "bit", "nice", "or", "frame", "fit", "needs", "thing",
     "something", "anything", "really", "actually", "btw", "omg",
     "stuff", "gonna", "gotta", "kinda", "thanks", "thank", "salamat", "&", "+", ",", ".", "veecut",
+    "even",
     "vlog", "sure", "exactly",
     // Tagalog
     "ang", "ng", "sa", "yung", "'yung", "iyong", "mga", "mo", "ko", "ako", "naman", "nga", "po",
@@ -1331,7 +1351,7 @@ pub(super) const CALLS: &[&str] = &[
 #[rustfmt::skip]
 pub(super) const SIGNS: &[&str] = &[
     "arrow", "arrows", "heart", "hearts", "circle", "underline", "check mark", "checkmark",
-    "question mark", "exclamation mark", "puso", "palaso",
+    "question mark", "exclamation mark", "puso", "palaso", "subscribe button", "follow button",
 ];
 
 /// Words that lead into text for the screen.

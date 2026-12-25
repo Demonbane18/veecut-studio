@@ -909,7 +909,9 @@ pub fn measure(scene: &Scene, stop: &Stop) -> Result<()>;   // decodes; loudness
 pub fn suggest(scene: &Scene, limit: usize) -> Vec<Suggestion>;      // pure; saved words and loudness only
 pub fn understand(text: &str, scene: &Scene) -> Vec<Match>;          // empty = not fully understood
 pub fn understand_with(text: &str, given: &Inputs, scene: &Scene) -> Result<Vec<Match>>; // and inputs beside it
-pub fn closest(text: &str, scene: &Scene, limit: usize) -> Closest;  // why not, what to say, actions
+pub fn closest(text: &str, scene: &Scene, limit: usize) -> Closest;  // why not, what to say, where in the app
+pub fn places(steps: &[Match], scene: &Scene) -> Vec<(f64, Vec<Match>)>;  // words said more than once: the request for each
+pub fn title_line(scene: &Scene) -> Option<String>;         // what a title without words says
 pub fn download_first(steps: &[Match], scene: &Scene) -> Vec<Download>;   // speech, cut-out or voice model
 pub fn agree(steps: &mut [Match]);                          // the person said yes to that download
 pub fn run(id: &str, inputs: &Inputs, scene: &Scene, progress, stop: &Stop) -> Result<Done>;
@@ -938,7 +940,8 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
   stops with the size unless `--download` is there. `agree` writes the yes into the steps.
 - `added.rs` changes or takes off what is in the edit already: `remove`, `change_text` and `move`.
   They mean the thing that is selected, then the one at the playhead, then the only one there is. When
-  several could be meant they name them and change nothing. `parts.rs` cuts out or keeps a part by
+  several could be meant they name them and change nothing. `name` says which: a sticker by its name, a
+  text by its words. `parts.rs` cuts out or keeps a part by
   its times.
 - `add_music` lays a file, the first of `my-sounds/music/` or one of the five `sfx::Bed`s, the same way as the Audio
   tab, and names the music that made room for it. `punch_ins` replaces only zooms VeeCut made itself.
@@ -981,9 +984,14 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
   "at the end" and a time behind them are the place, unless the words are in quotes.
 - `limits.rs` takes out the parts that only protect the rest ("but keep it quiet", "don't cover her
   face"), when the action keeps to them anyway. Anything else that limits a request refuses it.
-- `near.rs` answers a refusal. `GAPS` says why, for wishes that come up often. `Closest::say` holds
+- "2 seconds at 0:20" is one part, 0:20 to 0:22, whatever the action. "And" joins two times only behind
+  "between".
+- `near.rs` answers a refusal. `wrong` looks for what no other words can mend: a file, a clip, a line or
+  a time that is not there, a part the wrong way round. `GAPS` says why, for wishes that come up often,
+  and `Closest::open` where the app has it. `Closest::say` holds
   words that work in this edit, read by `understand` before they are offered, and `actions` the
-  nearest ones; one that does the opposite is left out. `like` is an example with a name of ours in
+  nearest ones; one that does the opposite is left out, and so
+  is every action that takes something out or changes the whole video (`WIDE`). `like` is an example with a name of ours in
   it, for a terminal and MCP: a button for it would put that name in somebody's video. `command` is
   what does it outside of the actions, such as `veecut undo`.
 - `mood` then looks at the small words: a question ("do we need music?") and a remark ("the music is

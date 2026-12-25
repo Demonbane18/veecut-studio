@@ -374,7 +374,7 @@ cut pauses, then make it shorter | cut_pauses ; make_shorter
 add punch ins and a whoosh sound | punch_ins ; add_sounds
 make the captions bold pop and bigger | caption_style
 Make the intro more dramatic with a slow zoom and dark tones | -
-Can you remove just the last sentence? | -
+Can you remove just the last sentence? | cut_part
 don't cut the pause after 'like that one' | -
 make the voice sound like a robot | voice_effect
 add a meme GIF of a dancing cat | -

@@ -391,11 +391,7 @@ pub(super) fn punch_ins(edit: &mut Edit) -> Result<Report> {
     let own: std::collections::BTreeMap<String, Vec<Zoom>> = (edit.p.main().items.iter())
         .filter_map(|item| {
             let clip = item.clip()?;
-            let faces = edit.p.faces.contains_key(&clip.asset);
-            let own = clip
-                .zooms
-                .iter()
-                .filter(|z| !punched(z, camera.scale, faces));
+            let own = (clip.zooms.iter()).filter(|zoom| !recipes::punched(&edit.p, clip, zoom));
             Some((item.id.clone(), own.cloned().collect::<Vec<_>>()))
         })
         .filter(|(_, zooms)| !zooms.is_empty())
@@ -433,6 +429,16 @@ pub(super) fn punch_ins(edit: &mut Edit) -> Result<Report> {
     }
     recipes::punch_between(&mut next, &gaps, camera);
     recipes::aim_clips_at_faces(&mut next);
+    for id in recipes::aimed_by_hand(&edit.p) {
+        let own = edit
+            .p
+            .item(&id)
+            .and_then(Item::clip)
+            .and_then(|clip| clip.focus);
+        if let Some(clip) = next.item_mut(&id).and_then(Item::clip_mut) {
+            clip.focus = own;
+        }
+    }
     let mut ops = Vec::new();
     let mut n = 0;
     for item in &next.main().items {
@@ -467,7 +473,7 @@ pub(super) fn punch_ins(edit: &mut Edit) -> Result<Report> {
     if edit.p.main() == edit.scene.project.main() {
         return nothing("The zooms are already there.");
     }
-    reframe(edit)?;
+    reframe(edit, WHOLE)?;
     let kept: usize = own.values().map(Vec::len).sum();
     let detail = match kept {
         0 => String::new(),
@@ -517,7 +523,7 @@ fn zoom_in(edit: &mut Edit, stronger: f32) -> Result<Report> {
         patch: json!({ "zooms": zooms }),
     };
     ops::apply(&mut edit.p, &op)?;
-    reframe(edit)?;
+    reframe(edit, &[(from, to)])?;
     edit.look_at = Some(from + 0.6);
     edit.changed.push(item.id);
     let lasts = super::seconds(zoom.duration);
@@ -527,20 +533,22 @@ fn zoom_in(edit: &mut Edit, stronger: f32) -> Result<Report> {
     ))
 }
 
-/// Whether VeeCut made this zoom: it jumps in at the face, by an amount that `strength` gives, or
-/// by the part of it that [`reframe`] left for a caption. `scale` is the usual one.
-fn punched(zoom: &Zoom, scale: f32, faces: bool) -> bool {
-    let amount = |strength: f32, left: f32| 1.0 + (scale - 1.0) * strength * left;
-    let usual = [0.55, 1.0, 1.6].into_iter().any(|strength| {
-        let near = |left: f32| (zoom.scale - amount(strength, left)).abs() < 0.002;
-        [1.0, 0.5, 0.25, 0.0].into_iter().any(near)
-    });
-    usual && zoom.ease == 0.0 && (zoom.focus.is_some() || !faces)
+/// The moments a request is about, in timeline seconds. It leaves the rest of the edit alone.
+pub(super) type Within<'a> = &'a [(f64, f64)];
+pub(super) const WHOLE: Within = &[(0.0, f64::INFINITY)];
+
+fn is_within(item: &Item, moments: Within) -> bool {
+    let mut moments = moments.iter();
+    moments.any(|&(from, to)| item.start < to - 0.01 && item.end() > from + 0.01)
 }
 
 /// Nudges shots whose new framing left no place for a caption, the way a recipe finishes.
-pub(super) fn reframe(edit: &mut Edit) -> Result<()> {
-    let ops = edit.graphics().caption_reframes(&edit.p);
+pub(super) fn reframe(edit: &mut Edit, moments: Within) -> Result<()> {
+    let mut ops = edit.graphics().caption_reframes(&edit.p);
+    ops.retain(|op| match op {
+        Op::Patch { item, .. } => (edit.p.item(item)).is_some_and(|item| is_within(item, moments)),
+        _ => true,
+    });
     ops::apply_all(&mut edit.p, &ops)?;
     Ok(())
 }
@@ -677,6 +685,7 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
         return nothing(format!("The video is already {shape}."));
     }
     edit.find_faces()?;
+    let by_hand = recipes::aimed_by_hand(&edit.p);
     ops::apply(
         &mut edit.p,
         &Op::Set {
@@ -740,7 +749,7 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
         ratio(wanted.width, wanted.height),
     );
     let mut ops = Vec::new();
-    let mut lost = false;
+    let mut lost = Vec::new();
     for item in &edit.p.main().items {
         let Some(clip) = item.clip() else { continue };
         let whole = whole || screens.contains(&clip.asset);
@@ -765,7 +774,9 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
                 patch,
             });
         }
-        lost |= face.is_none() && !whole && cut.contains(&item.id);
+        if face.is_none() && !whole && cut.contains(&item.id) {
+            lost.push((item.start, item.end()));
+        }
     }
     // A picture laid over the video keeps its own shape.
     for item in edit
@@ -775,13 +786,22 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
         .filter(|track| track.kind == TrackKind::Overlay)
         .flat_map(|track| &track.items)
     {
-        if let Some(frame) = item.clip().and_then(|clip| clip.frame) {
+        let frame = item.clip().and_then(|clip| clip.frame);
+        // Half of a split screen stays half, and one over everything stays over everything.
+        let own = |frame: &Rect| {
+            super::frame::side_of(*frame).is_none() && (frame.w < 0.99 || frame.h < 0.99)
+        };
+        if let Some(frame) = frame.filter(own) {
             let mut h = frame.h * after / before;
             let mut w = frame.w;
             if h > 0.6 {
                 (w, h) = (w * 0.6 / h, 0.6);
             }
-            let hold = |v: f32, size: f32| v.clamp(0.0, 1.0 - size);
+            // One wider than the video stays where it reaches over both sides.
+            let hold = |v: f32, size: f32| match size < 1.0 {
+                true => v.clamp(0.0, 1.0 - size),
+                false => v,
+            };
             ops.push(Op::Patch {
                 item: item.id.clone(),
                 patch: json!({ "frame": Rect {
@@ -795,32 +815,38 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
     }
     ops::apply_all(&mut edit.p, &ops)?;
     // Of several people the one who speaks shows.
-    let unsure = recipes::follow(&mut edit.p)?;
+    let unsure = recipes::follow(&mut edit.p, &by_hand)?;
     edit.warnings.extend(recipes::unsure_note(&unsure));
     super::captions::in_new_shape(edit, &old)?;
     let mut aimed = edit.p.clone();
     recipes::aim_clips_at_faces(&mut aimed);
     let ops: Vec<Op> = (aimed.main().items.iter().zip(&edit.p.main().items))
         .filter(|(new, old)| new != old)
-        .filter_map(|(new, _)| {
+        .filter_map(|(new, old)| {
             let clip = new.clip()?;
+            let focus = match by_hand.contains(&new.id) {
+                true => old.clip()?.focus,
+                false => clip.focus,
+            };
             Some(Op::Patch {
                 item: new.id.clone(),
-                patch: json!({ "zooms": clip.zooms, "focus": clip.focus }),
+                patch: json!({ "zooms": clip.zooms, "focus": focus }),
             })
         })
         .collect();
     ops::apply_all(&mut edit.p, &ops)?;
+    super::frame::turn_halves(edit, before, after)?;
     captions_beside(edit, &old)?;
-    keep_clear(edit)?;
-    reframe(edit)?;
+    keep_clear(edit, WHOLE)?;
+    reframe(edit, WHOLE)?;
     let ops = crate::matte::realign(&edit.p);
     ops::apply_all(&mut edit.p, &ops)?;
     room_behind(edit)?;
-    if lost {
-        edit.warnings.push(
-            "A lot of the picture is cut off now. Say “without cropping” to show all of it.".into(),
-        );
+    if !lost.is_empty() {
+        edit.warnings.push(format!(
+            "A lot of the picture is cut off now{}. Say “without cropping” to show all of it.",
+            some_clocks(&lost)
+        ));
     }
     edit.look_at = Some(edit.scene.at);
     Ok((
@@ -833,6 +859,19 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
         .into(),
         Some(format!("{}×{}", wanted.width, wanted.height)),
     ))
+}
+
+/// " at 0:01, 0:11 and 0:13", or nothing when there are too many to look at one by one.
+fn some_clocks(times: &[(f64, f64)]) -> String {
+    let mut starts: Vec<String> = times.iter().map(|t| super::clock(t.0)).collect();
+    starts.dedup();
+    match starts.pop() {
+        Some(last) if !starts.is_empty() && starts.len() < 6 => {
+            format!(" at {} and {last}", starts.join(", "))
+        }
+        Some(only) if starts.is_empty() => format!(" at {only}"),
+        _ => String::new(),
+    }
 }
 
 /// The files behind `clips` that show a screen or slides.
@@ -881,7 +920,7 @@ fn aims(
         clip.is_some_and(|clip| {
             clip.focus.is_none()
                 && !screens.contains(&clip.asset)
-                && !edit.p.faces.contains_key(&clip.asset)
+                && (edit.p.faces.get(&clip.asset)).is_none_or(Vec::is_empty)
         })
     };
     let clips: Vec<String> = clips.iter().filter(unaimed).cloned().collect();
@@ -1016,8 +1055,8 @@ fn room_behind(edit: &mut Edit) -> Result<()> {
     Ok(())
 }
 
-/// Text and pictures that lie on a face in the new shape move off it.
-pub(super) fn keep_clear(edit: &mut Edit) -> Result<()> {
+/// Text and pictures during `moments` that lie on a face now move off it.
+pub(super) fn keep_clear(edit: &mut Edit, moments: Within) -> Result<()> {
     if edit.p.faces.is_empty() {
         return Ok(());
     }
@@ -1029,7 +1068,9 @@ pub(super) fn keep_clear(edit: &mut Edit) -> Result<()> {
         .tracks
         .iter()
         .filter(|track| matches!(track.kind, TrackKind::Text | TrackKind::Overlay))
-        .flat_map(|track| track.items.iter().cloned())
+        .flat_map(|track| &track.items)
+        .filter(|item| is_within(item, moments))
+        .cloned()
         .collect();
     for item in layers {
         let busy = edit.busy(&mut graphics, item.start, item.end(), &item.id);

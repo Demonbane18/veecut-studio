@@ -6,11 +6,11 @@ use serde_json::json;
 
 use super::clips::Chosen;
 use super::colors::start;
-use super::picture::{file_name, free_track, keep_clear, raise_bars, reframe, when};
+use super::picture::{WHOLE, file_name, free_track, keep_clear, raise_bars, reframe, when};
 use super::place::{Busy, around, overlap};
 use super::{Edit, Report, clock, list, nothing};
 use crate::graphics::{self, safe_area};
-use crate::ops::{self, Op};
+use crate::ops::{self, Op, Side};
 use crate::project::{
     AssetKind, AssetRole, Backdrop, Canvas, Clip, Color, Fit, Item, Point, Project, Rect,
 };
@@ -89,8 +89,8 @@ pub(super) fn fill_sides(edit: &mut Edit) -> Result<Report> {
     });
     ops::apply_all(&mut edit.p, &ops)?;
     if !open {
-        keep_clear(edit)?;
-        reframe(edit)?;
+        keep_clear(edit, WHOLE)?;
+        reframe(edit, WHOLE)?;
     }
     edit.look_at = Some(edit.scene.at);
     Ok((
@@ -134,8 +134,10 @@ pub(super) fn mirror(edit: &mut Edit) -> Result<Report> {
 
 /// After the picture moved in its frame: text and captions stay off the face.
 fn moved(edit: &mut Edit, chosen: &Chosen) -> Result<()> {
-    keep_clear(edit)?;
-    reframe(edit)?;
+    let items = chosen.ids.iter().filter_map(|id| edit.p.item(id));
+    let moments: Vec<(f64, f64)> = items.map(|item| (item.start, item.end())).collect();
+    keep_clear(edit, &moments)?;
+    reframe(edit, &moments)?;
     edit.look_at = Some(start(edit, chosen));
     if !chosen.whole {
         edit.changed.extend(chosen.ids.iter().cloned());
@@ -411,15 +413,69 @@ pub(super) fn corner(edit: &mut Edit) -> Result<Report> {
     ))
 }
 
-/// One half of the canvas.
-fn half(side: &str) -> Rect {
-    let (x, y, w, h) = match side {
-        "left" => (0.0, 0.0, 0.5, 1.0),
-        "right" => (0.5, 0.0, 0.5, 1.0),
-        "top" => (0.0, 0.0, 1.0, 0.5),
-        _ => (0.0, 0.5, 1.0, 0.5),
-    };
-    Rect { x, y, w, h }
+/// Which half of the screen `frame` is, when it is one.
+pub(super) fn side_of(frame: Rect) -> Option<Side> {
+    Side::ALL.into_iter().find(|side| side.half() == frame)
+}
+
+/// Moves the main clips `ids` into the half beside the other picture, which is on `side`: the
+/// speaker comes to the middle of it, and the picture still reaches its edges.
+fn beside(edit: &mut Edit, ids: Vec<String>, side: Side) -> Result<()> {
+    for id in ids {
+        let item = edit.p.item(&id).context("the clip is gone")?.clone();
+        let mut motion = item.motion.clone().unwrap_or_default();
+        if motion.keys.is_empty() {
+            motion.keys.push(Default::default());
+        }
+        for key in &mut motion.keys {
+            (key.x, key.y) = (0.0, 0.0);
+        }
+        let mut plain = edit.p.clone();
+        if let Some(item) = plain.item_mut(&id) {
+            item.motion = Some(motion.clone());
+        }
+        let face = around(&graphics::faces_between(&plain, item.start, item.end()));
+        let face = face.map_or(Point::CENTER, |f| {
+            Point::new(f.x + f.w / 2.0, f.y + f.h / 2.0)
+        });
+        let (x, y) = match side {
+            Side::Right => ((0.25 - face.x).clamp(-0.5, 0.0), 0.0),
+            Side::Left => ((0.75 - face.x).clamp(0.0, 0.5), 0.0),
+            Side::Bottom => (0.0, (0.25 - face.y).clamp(-0.5, 0.0)),
+            Side::Top => (0.0, (0.75 - face.y).clamp(0.0, 0.5)),
+        };
+        for key in &mut motion.keys {
+            (key.x, key.y) = (x, y);
+        }
+        let patch = json!({ "motion": motion });
+        ops::apply(&mut edit.p, &Op::Patch { item: id, patch })?;
+    }
+    Ok(())
+}
+
+/// Split screens after the video went from one shape to another, given as width over height: two
+/// pictures side by side stand above each other in a tall video.
+pub(super) fn turn_halves(edit: &mut Edit, before: f32, after: f32) -> Result<()> {
+    let turns = (before > 1.0) != (after > 1.0) && before != 1.0 && after != 1.0;
+    let layers = edit.p.tracks.iter().skip(1).flat_map(|track| &track.items);
+    let halves = layers.filter_map(|item| {
+        let side = side_of(item.clip()?.frame?)?;
+        Some((item.id.clone(), item.start, item.end(), side))
+    });
+    let halves: Vec<(String, f64, f64, Side)> = halves.collect();
+    for (id, from, to, side) in halves {
+        let side = if turns { side.turned() } else { side };
+        let patch = json!({ "frame": side.half() });
+        ops::apply(&mut edit.p, &Op::Patch { item: id, patch })?;
+        let under = |item: &&Item| {
+            let middle = item.start + item.duration / 2.0;
+            item.clip().is_some() && from < middle && middle < to
+        };
+        let ids = edit.p.main().items.iter().filter(under);
+        let ids = ids.map(|item| item.id.clone()).collect();
+        beside(edit, ids, side)?;
+    }
+    Ok(())
 }
 
 pub(super) fn side_by_side(edit: &mut Edit) -> Result<Report> {
@@ -427,12 +483,13 @@ pub(super) fn side_by_side(edit: &mut Edit) -> Result<Report> {
     let (from, to) = shown(edit, &asset)?;
     edit.find_faces()?;
     let side = match edit.values.choice("side") {
-        "auto" if edit.p.canvas.height > edit.p.canvas.width => "top",
-        "auto" => "right",
-        side => side,
+        "auto" if edit.p.canvas.height > edit.p.canvas.width => Side::Top,
+        "left" => Side::Left,
+        "top" => Side::Top,
+        "bottom" => Side::Bottom,
+        _ => Side::Right,
     };
     // A second one in the same place stands in for the first.
-    let halves = ["left", "right", "top", "bottom"].map(half);
     let old: Vec<Op> = edit
         .p
         .tracks
@@ -442,7 +499,7 @@ pub(super) fn side_by_side(edit: &mut Edit) -> Result<Report> {
         .filter(|item| item.start < to - 0.01 && item.end() > from + 0.01)
         .filter(|item| {
             let frame = item.clip().and_then(|clip| clip.frame);
-            frame.is_some_and(|frame| halves.contains(&frame))
+            frame.and_then(side_of).is_some()
         })
         .map(|item| Op::Delete {
             item: item.id.clone(),
@@ -451,52 +508,22 @@ pub(super) fn side_by_side(edit: &mut Edit) -> Result<Report> {
     ops::apply_all(&mut edit.p, &old)?;
     let main = edit.p.main().id.clone();
     let ids = edit.isolate(&main, from, to)?;
-    for id in ids {
-        let item = edit.p.item(&id).context("the clip is gone")?.clone();
-        let mut keys = item.motion.clone().unwrap_or_default().keys;
-        let mut plain = edit.p.clone();
-        for key in &mut keys {
-            (key.x, key.y) = (0.0, 0.0);
-        }
-        if let Some(motion) = plain.item_mut(&id).and_then(|item| item.motion.as_mut()) {
-            motion.keys.clone_from(&keys);
-        }
-        // The speaker moves to the middle of the other half; the picture still reaches its edges.
-        let face = around(&graphics::faces_between(&plain, item.start, item.end()));
-        let face = face.map_or(Point::CENTER, |f| {
-            Point::new(f.x + f.w / 2.0, f.y + f.h / 2.0)
-        });
-        let (x, y) = match side {
-            "right" => ((0.25 - face.x).clamp(-0.5, 0.0), 0.0),
-            "left" => ((0.75 - face.x).clamp(0.0, 0.5), 0.0),
-            "bottom" => (0.0, (0.25 - face.y).clamp(-0.5, 0.0)),
-            _ => (0.0, (0.75 - face.y).clamp(0.0, 0.5)),
-        };
-        if keys.is_empty() {
-            keys.push(Default::default());
-        }
-        for key in &mut keys {
-            (key.x, key.y) = (x, y);
-        }
-        let mut motion = item.motion.unwrap_or_default();
-        motion.keys = keys;
-        let patch = json!({ "motion": motion });
-        ops::apply(&mut edit.p, &Op::Patch { item: id, patch })?;
-    }
+    beside(edit, ids, side)?;
     lay(
         edit,
         &asset,
-        half(side),
+        side.half(),
         (from, to),
         json!({ "muted": true }),
     )?;
-    keep_clear(edit)?;
+    keep_clear(edit, &[(from, to)])?;
     let name = file_name(&edit.p, &asset);
     Ok((
         match side {
-            "top" => format!("Put {name} above you"),
-            "bottom" => format!("Put {name} below you"),
-            side => format!("Put {name} on the {side}"),
+            Side::Top => format!("Put {name} above you"),
+            Side::Bottom => format!("Put {name} below you"),
+            Side::Left => format!("Put {name} on the left"),
+            Side::Right => format!("Put {name} on the right"),
         },
         Some(format!("{} to {}", clock(from), clock(to))),
     ))

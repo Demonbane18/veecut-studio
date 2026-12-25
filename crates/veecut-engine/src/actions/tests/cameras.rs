@@ -157,3 +157,99 @@ fn one_camera_is_no_choice() {
     let no = desk().refuses("switch_camera");
     assert!(no.contains("one camera"), "{no}");
 }
+
+#[test]
+fn another_camera_brings_its_own_framing() {
+    let mut desk = podcast();
+    let face = crate::project::FaceSample {
+        t: 5.0,
+        x: 0.6,
+        y: 0.2,
+        w: 0.1,
+        h: 0.2,
+    };
+    desk.p.faces.insert("asset-2".into(), vec![face]);
+    let clip = desk.p.main().items[1].id.clone();
+    let own = json!({
+        "mask": { "asset": "asset-1", "src_in": 10.0, "blur": 0.5 },
+        "crop": { "x": 0.0, "y": 0.0, "w": 0.5, "h": 0.5 },
+        "turn": 1,
+        "zooms": [{ "at": 1.0, "duration": 2.0, "scale": 1.3, "focus": { "x": 0.1, "y": 0.1 } }],
+    });
+    apply(
+        &mut desk.p,
+        json!({ "op": "patch", "item": clip, "patch": own }),
+    );
+    let done = desk.keep("switch_camera camera=2 from=8.5 to=18.5");
+    let shown = desk.p.main().items.iter().filter_map(Item::clip);
+    let shown = shown.filter(|clip| clip.asset == "asset-2").next().unwrap();
+    assert_eq!((&shown.mask, shown.crop, shown.turn), (&None, None, 0));
+    let aim = shown.zooms[0].focus.unwrap();
+    assert!((aim.x - 0.65).abs() < 0.01 && (aim.y - 0.3).abs() < 0.01);
+    assert!(done.warnings.iter().any(|w| w.contains("background")));
+}
+
+#[test]
+fn a_stabilized_camera_is_still_that_camera() {
+    let mut desk = podcast();
+    // As stabilizing the second clip leaves it: a file made from 10 to 20 s of camera 1.
+    let dir = desk.file.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    let file = dir.join("media/talk-steady-1.mov");
+    std::fs::copy(desk.ws.inbox().join(sample::SAMPLE_NAME), &file).unwrap();
+    let origin = json!({ "asset": "asset-1", "path": "x.mp4", "from": 10.0, "to": 20.0,
+        "tool": "steady", "strength": "medium", "before": 1.0, "after": 0.1, "zoom": 1.0, "way": [] });
+    std::fs::write(
+        dir.join("media/talk-steady-1.mov.made.json"),
+        origin.to_string(),
+    )
+    .unwrap();
+    let steady = (desk
+        .ws
+        .add_asset(&mut desk.p, &dir, &file, AssetRole::Source))
+    .unwrap();
+    let clip = desk.p.main().items[1].id.clone();
+    apply(
+        &mut desk.p,
+        json!({ "op": "patch", "item": clip, "patch": { "asset": steady, "src_in": 0.0 } }),
+    );
+    // Its moment is the one people hear.
+    let done = desk.try_at(12.0, "switch_camera camera=other").unwrap();
+    let (_, item) = done.project.main_at(13.0).unwrap();
+    let shown = item.clip().unwrap();
+    assert_eq!(shown.asset, "asset-2");
+    let moment = shown.src_in + 13.0 - item.start + 1.3;
+    assert!((moment - 14.5).abs() < 0.05, "{moment}");
+    let (_, before) = done.project.main_at(9.0).unwrap();
+    assert_eq!(before.clip().unwrap().asset, steady);
+}
+
+#[test]
+fn a_name_goes_to_the_one_who_speaks_and_the_next_to_somebody_else() {
+    let mut desk = podcast();
+    desk.keep("switch_camera camera=speaker");
+    let tag = |p: &Project, name: &str| {
+        let tags = texts(p, TextPreset::LowerThird);
+        let named = |i: &&&Item| matches!(&i.body, ItemBody::Text(t) if t.text.starts_with(name));
+        let tag = tags.iter().find(named).unwrap();
+        (tag.start, tag.end())
+    };
+    let done = desk.keep("name_tag name=Ana Reyes");
+    // Two people, and nothing says which of them is Ana.
+    assert_eq!(done.warnings.len(), 1, "{:?}", done.warnings);
+    assert!(tag(&desk.p, "Ana").1 < 10.5);
+    desk.keep("name_tag name=Bea Cruz");
+    let (from, to) = tag(&desk.p, "Bea");
+    assert!((10.4..12.0).contains(&from) && to <= 16.51, "{from} {to}");
+    let no = desk.refuses("name_tag name=Carla");
+    assert!(no.contains("at 0:"), "{no}");
+    desk.keep("name_tag name=Bea Cruz role=Guest");
+    assert_eq!(tag(&desk.p, "Bea"), (from, to));
+    // The name of a file says whose camera it is.
+    let mut desk = podcast();
+    desk.keep("switch_camera camera=speaker");
+    desk.p.assets[1].path = "inbox/bea-cam.mp4".into();
+    let done = desk.run("name_tag name=Bea Cruz");
+    assert_eq!(tag(&done.project, "Bea"), (from, to));
+    assert!(done.warnings.is_empty(), "{:?}", done.warnings);
+}

@@ -8,11 +8,13 @@ use std::path::Path;
 use anyhow::Result;
 use serde_json::json;
 
-use super::{edges, sample};
+use super::{FACE_REACH, edges, face_between, sample};
 use crate::analyze::{self, MIN_PIECE, Person, Shot, Watched, same_place};
 use crate::generate::Stop;
 use crate::ops::{self, Op};
-use crate::project::{Backdrop, Camera, Canvas, Clip, FaceSample, Fit, Point, Project, Rect, Turn};
+use crate::project::{
+    Backdrop, Camera, Canvas, Clip, FaceSample, Fit, Item, Point, Project, Rect, Turn, Zoom,
+};
 use crate::transcript::TranscriptWord;
 
 /// How soft the picture gets that fills the sides, 0 to 1.
@@ -414,14 +416,74 @@ pub(crate) fn cropped(project: &Project, asset: &str) -> bool {
         .is_some_and(|asset| asset.height > 0 && shape(asset.width, asset.height) > 1.1 * canvas)
 }
 
+/// Whether VeeCut made this zoom of `clip`: it jumps in at the face, by an amount that the strength
+/// of the zooms gives, or by the part of it that was left for a caption.
+pub(crate) fn punched(project: &Project, clip: &Clip, zoom: &Zoom) -> bool {
+    let scale = super::Camera::for_kind(project.kind).scale;
+    let amount = |strength: f32, left: f32| 1.0 + (scale - 1.0) * strength * left;
+    let usual = [0.55, 1.0, 1.6].into_iter().any(|strength| {
+        let near = |left: f32| (zoom.scale - amount(strength, left)).abs() < 0.002;
+        [1.0, 0.5, 0.25, 0.0].into_iter().any(near)
+    });
+    // VeeCut aims its own wherever it sees a face.
+    let from = clip.src_in + zoom.at * clip.speed;
+    let to = from + zoom.duration * clip.speed;
+    let near = |face: &FaceSample| from - FACE_REACH <= face.t && face.t <= to + FACE_REACH;
+    let faces = project.faces.get(&clip.asset);
+    let face = faces.is_some_and(|faces| faces.iter().any(near));
+    usual && zoom.ease == 0.0 && (zoom.focus.is_some() || !face)
+}
+
+/// The main clips somebody aimed at something else than the face VeeCut goes to.
+pub(crate) fn aimed_by_hand(project: &Project) -> Vec<String> {
+    let by_hand = |item: &&Item| {
+        let Some((clip, aim)) = item.clip().and_then(|clip| Some((clip, clip.focus?))) else {
+            return false;
+        };
+        let faces = project
+            .faces
+            .get(&clip.asset)
+            .map_or(&[][..], Vec::as_slice);
+        if faces.is_empty() {
+            return false;
+        }
+        let (from, to) = (clip.src_in, clip.src_out(item.duration));
+        // A caption that needs room moves the picture up or down a little.
+        let there = |face: Point| (face.x - aim.x).abs() < 0.06 && (face.y - aim.y).abs() < 0.15;
+        let turns = project
+            .cameras
+            .get(&clip.asset)
+            .map_or(&[][..], |c| &c.turns);
+        let speaker = turns.iter().filter(|turn| turn.from < to && turn.to > from);
+        let mut known = [analyze::focus(faces), face_between(faces, from, to)]
+            .into_iter()
+            .chain(speaker.map(|turn| turn.face))
+            .flatten();
+        // One person who walks about was somewhere else in another part of the clip.
+        let near = |face: &&FaceSample| from - FACE_REACH <= face.t && face.t <= to + FACE_REACH;
+        let walked = || {
+            let middle =
+                |face: &FaceSample| Point::new(face.x + face.w / 2.0, face.y + face.h / 2.0);
+            turns.is_empty() && faces.iter().filter(near).any(|face| there(middle(face)))
+        };
+        !known.any(there) && !walked()
+    };
+    let items = project.main().items.iter().filter(by_hand);
+    items.map(|item| item.id.clone()).collect()
+}
+
 /// Cuts the clips where another person speaks or the recording's camera changes, so that each part
 /// can be aimed at its own face. Where VeeCut cannot tell who speaks the whole picture shows,
-/// between soft sides. Returns when that is, in timeline seconds.
-pub(crate) fn follow(project: &mut Project) -> Result<Vec<(f64, f64)>> {
+/// between soft sides. Clips that show whole already and those in `by_hand` stay as they are.
+/// Returns when it could not tell, in timeline seconds.
+pub(crate) fn follow(project: &mut Project, by_hand: &[String]) -> Result<Vec<(f64, f64)>> {
     let mut cuts = Vec::new();
+    let follows = |project: &Project, item: &Item| {
+        let covers = |clip: &Clip| clip.fit == Fit::Cover && cropped(project, &clip.asset);
+        !by_hand.contains(&item.id) && item.clip().is_some_and(covers)
+    };
     for item in &project.main().items {
-        let covers = |clip: &&Clip| clip.fit == Fit::Cover && cropped(project, &clip.asset);
-        let Some(clip) = item.clip().filter(covers) else {
+        let Some(clip) = item.clip().filter(|_| follows(project, item)) else {
             continue;
         };
         let Some(camera) = project.cameras.get(&clip.asset) else {
@@ -442,7 +504,7 @@ pub(crate) fn follow(project: &mut Project) -> Result<Vec<(f64, f64)>> {
     ops::apply_all(project, &cuts)?;
     let (mut ops, mut unsure) = (Vec::new(), Vec::<(f64, f64)>::new());
     for item in &project.main().items {
-        let Some(clip) = item.clip().filter(|clip| cropped(project, &clip.asset)) else {
+        let Some(clip) = item.clip().filter(|_| follows(project, item)) else {
             continue;
         };
         let middle = clip.src_in + item.duration * clip.speed / 2.0;
@@ -457,7 +519,11 @@ pub(crate) fn follow(project: &mut Project) -> Result<Vec<(f64, f64)>> {
                     Some((_, end)) if item.start - *end < 0.01 => *end = item.end(),
                     _ => unsure.push((item.start, item.end())),
                 }
-                json!({ "fit": Fit::Contain, "zooms": [] })
+                let own = clip
+                    .zooms
+                    .iter()
+                    .filter(|zoom| !punched(project, clip, zoom));
+                json!({ "fit": Fit::Contain, "zooms": own.collect::<Vec<_>>() })
             }
         };
         ops.push(Op::Patch {
@@ -643,6 +709,79 @@ pub(crate) fn in_turns(
         let next = near(&ends, slack).or_else(|| near(&gaps, slack * 2.0));
         shots.push((next.unwrap_or(wanted), (camera + 1) % cameras));
     }
+}
+
+/// The parts of `keep` during which a camera was recording. `on` is when each of them was, in
+/// seconds of the talk.
+pub(crate) fn filmed(keep: &[(f64, f64)], on: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut all: Vec<(f64, f64)> = on.to_vec();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    all.dedup_by(|next, last| {
+        let joins = next.0 <= last.1;
+        if joins {
+            last.1 = last.1.max(next.1);
+        }
+        joins
+    });
+    let shared = |&(from, to): &(f64, f64)| {
+        let parts = all.iter().map(move |on| (from.max(on.0), to.min(on.1)));
+        parts.filter(|(from, to)| to - from > 0.1)
+    };
+    keep.iter().flat_map(shared).collect()
+}
+
+/// `shots` (from, to, camera) of a talk, with each camera only while it was recording (`on`, as for
+/// [`filmed`]). The change to it or away from it comes where a sentence ends, if one does nearby.
+pub(crate) fn recorded(
+    shots: Vec<(f64, f64, usize)>,
+    on: &[(f64, f64)],
+    words: &[TranscriptWord],
+) -> Vec<(f64, f64, usize)> {
+    /// How far a change moves to the end of a sentence.
+    const REACH: f64 = 6.0;
+    let ends = moments(words);
+    let mut all: Vec<(f64, f64, usize)> = Vec::new();
+    for (from, to, wanted) in shots {
+        let (mut at, mut gone) = (from, None);
+        while to - at > 1e-6 {
+            let left = |k: usize| on[k].1.min(to) - at;
+            let films = |k: &usize| on[*k].0 <= at + 0.001 && left(*k) > 0.001;
+            let shows = |k: &usize| films(k) && gone != Some(*k) && left(*k) >= LEAST.min(to - at);
+            let before = all.last().map(|shot| shot.2);
+            let longest = (0..on.len()).filter(films);
+            let longest = longest.max_by(|&a, &b| on[a].1.total_cmp(&on[b].1));
+            let shown = [Some(wanted), before].into_iter().flatten().find(shows);
+            let Some(camera) = shown.or(longest) else {
+                break;
+            };
+            let stops = on[camera].1;
+            // It waits for the one that is wanted, or it stops.
+            let begins = on[wanted].0;
+            let waits = camera != wanted && at + 0.001 < begins && begins < stops.min(to);
+            let mut until = if waits { begins } else { stops.min(to) };
+            if until < to - 1e-6 {
+                let reach = match waits {
+                    true => (until, (until + REACH).min(stops)),
+                    false => (until - REACH, until),
+                };
+                let near = ends.iter().copied().filter(|&end| {
+                    (reach.0..=reach.1).contains(&end)
+                        && end - at >= MIN_PIECE
+                        && to - end >= MIN_PIECE
+                });
+                until = nearest(&near.collect::<Vec<_>>(), until).unwrap_or(until);
+                if !waits {
+                    gone = Some(camera);
+                }
+            }
+            match all.last_mut() {
+                Some(last) if last.2 == camera && (last.1 - at).abs() < 1e-6 => last.1 = until,
+                _ => all.push((at, until, camera)),
+            }
+            at = until;
+        }
+    }
+    all
 }
 
 /// How often the cameras take turns when VeeCut cannot tell who speaks, in seconds.
@@ -873,5 +1012,75 @@ mod tests {
         for pair in in_turns(&breath, (0.0, 100.0), RHYTHM, 2, 0).windows(2) {
             assert!((LEAST..=MOST).contains(&(pair[1].0 - pair[0].0)));
         }
+    }
+    #[test]
+    fn a_camera_shows_only_what_it_recorded() {
+        // Sentences begin at 0, 2.5, 5, 7.5 and so on.
+        let words = sentences(24);
+        // The second began at 9 s and stopped at 41 s of a talk of 60 s.
+        let on = [(0.0, 60.0), (9.0, 41.0)];
+        let shots = vec![
+            (0.0, 6.0, 0),
+            (6.0, 20.0, 1),
+            (20.0, 30.0, 0),
+            (30.0, 60.0, 1),
+        ];
+        let shown = recorded(shots, &on, &words);
+        let cameras: Vec<usize> = shown.iter().map(|shot| shot.2).collect();
+        assert_eq!(cameras, [0, 1, 0, 1, 0], "{shown:?}");
+        // The changes come between two sentences.
+        assert!((9.0..10.0).contains(&shown[1].0), "{shown:?}");
+        assert!((39.0..40.0).contains(&shown[4].0), "{shown:?}");
+        assert!(
+            shown.windows(2).all(|two| two[0].1 == two[1].0),
+            "{shown:?}"
+        );
+        assert_eq!((shown[0].0, shown[4].1), (0.0, 60.0));
+        for (from, to, camera) in shown {
+            assert!(on[camera].0 <= from && to <= on[camera].1);
+        }
+        // What none of them recorded goes.
+        let keep = [(0.0, 5.0), (8.0, 30.0), (50.0, 70.0)];
+        let part = filmed(&keep, &[(2.0, 10.0), (9.0, 28.0), (55.0, 90.0)]);
+        assert_eq!(part, [(2.0, 5.0), (8.0, 28.0), (55.0, 70.0)]);
+    }
+
+    #[test]
+    fn what_somebody_framed_stays_as_it_is() {
+        let face = |x: f32| Some(Point::new(x, 0.3));
+        let turn = |from: f64, to: f64, face| Turn {
+            from,
+            to,
+            face,
+            cut: false,
+        };
+        let turns = vec![turn(0.0, 12.0, face(0.15)), turn(12.0, 25.0, face(0.75))];
+        let mut p = project(turns);
+        let seen = |i: u32| FaceSample {
+            t: f64::from(i),
+            x: if i < 12 { 0.1 } else { 0.7 },
+            y: 0.2,
+            w: 0.1,
+            h: 0.2,
+        };
+        p.faces.insert("a".into(), (0..25).map(seen).collect());
+        let [first, second] = [0, 1].map(|i| p.main().items[i].id.clone());
+        let aim = |p: &mut Project, id: &str, x: f32| {
+            p.item_mut(id).unwrap().clip_mut().unwrap().focus = face(x);
+        };
+        aim(&mut p, &first, 0.15);
+        aim(&mut p, &second, 0.45);
+        let by_hand = aimed_by_hand(&p);
+        assert_eq!(by_hand, std::slice::from_ref(&second));
+        follow(&mut p, &by_hand).unwrap();
+        assert_eq!(p.main().items.len(), 2);
+        assert_eq!(p.item(&second).unwrap().clip().unwrap().focus, face(0.45));
+        // Where it shows whole already, that stays too.
+        for item in &mut p.main_mut().items {
+            item.clip_mut().unwrap().fit = Fit::Contain;
+        }
+        let before = p.clone();
+        follow(&mut p, &[]).unwrap();
+        assert_eq!(p, before);
     }
 }

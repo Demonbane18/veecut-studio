@@ -28,7 +28,7 @@ pub(crate) use receipt::{REVIEW_PREFIX, SUMMARY_PREFIX};
 pub use receipt::{open_notes, save_edit_receipt};
 #[cfg(test)]
 pub(crate) use scenery::lay as lay_scenery;
-pub(crate) use speaker::{SOFT, follow, note_people, unsure_note};
+pub(crate) use speaker::{SOFT, aimed_by_hand, follow, note_people, punched, unsure_note};
 pub(crate) use speech::{Camera, below_pictures, line_up, punch_between, speed_label, speed_place};
 
 use std::path::{Path, PathBuf};
@@ -686,7 +686,7 @@ impl Job<'_> {
             };
             other.canvas.width = flip.width;
             other.canvas.height = flip.height;
-            follow(&mut other)?;
+            follow(&mut other, &[])?;
             let stem = out
                 .file_stem()
                 .unwrap_or_default()

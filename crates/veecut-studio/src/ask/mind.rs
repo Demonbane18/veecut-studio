@@ -56,6 +56,10 @@ pub(in crate::app) struct Answer {
 pub(in crate::app) struct Near {
     /// Why it does not do that, when it knows.
     pub why: Option<String>,
+    /// The words have to change first: an agent could not do it either.
+    pub mistake: bool,
+    /// How to say it then, with a time or a name to put in place.
+    pub like: Option<String>,
     /// Requests close to it that work, by what they do.
     pub say: Vec<Vec<Step>>,
     /// Where it is picked by hand.
@@ -72,6 +76,8 @@ impl Near {
         };
         Self {
             why: near.why,
+            mistake: near.mistake,
+            like: near.like.filter(|_| near.mistake),
             say: near.say.iter().map(steps).collect(),
             open: near.open,
             actions: near.actions,

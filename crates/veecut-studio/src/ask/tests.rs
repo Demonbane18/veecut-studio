@@ -346,6 +346,24 @@ fn what_has_to_be_picked_opens_where_it_is_picked() {
 }
 
 #[test]
+fn words_with_a_mistake_in_them_get_no_agent_and_a_way_to_say_it() {
+    let name = "words_with_a_mistake_in_them_get_no_agent_and_a_way_to_say_it";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    alone(&mut rig, "add the music nothere.mp3");
+    assert!(rig.sees("There is no nothere.mp3 here. Add the file first."));
+    assert!(!rig.sees("Connect an agent"));
+    alone(&mut rig, "slow down the best moment");
+    let like = rig.studio.ask.mind.answer.near.like.clone().unwrap();
+    rig.click(&like, false);
+    rig.frame(vec![]);
+    assert_eq!(rig.studio.services.prompt, like, "to change and send");
+    assert_eq!(steps(&rig), 0);
+}
+
+#[test]
 fn somebody_who_wants_it_better_gets_three_ways() {
     let name = "somebody_who_wants_it_better_gets_three_ways";
     if !isolated(module_path!(), name) {

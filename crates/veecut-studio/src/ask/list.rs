@@ -290,6 +290,13 @@ impl Studio {
             suggested: None,
         });
         let place = near.open.map(place_row);
+        let like = near.like.as_ref().map(|like| Choice {
+            icon: Icon::PENCIL_SIMPLE,
+            words: like.clone(),
+            note: String::new(),
+            pick: Pick::Fill(like.clone()),
+            suggested: None,
+        });
         let new = |action: &&&'static Action| {
             let mut said = near.say.iter().flatten();
             let there = near.open.is_some() && orders::picked_in(action.id) == near.open;
@@ -303,6 +310,7 @@ impl Studio {
         place
             .into_iter()
             .chain(said)
+            .chain(like)
             .chain(others)
             .take(MOST)
             .collect()

@@ -484,6 +484,7 @@ impl Studio {
             Row::NeedsAgent | Row::Ideas => {
                 act = close(ui);
                 let part = self.part();
+                let agent = !self.ask.mind.answer.near.mistake;
                 let mut near = self.near();
                 if matches!(self.ask.says, Some(Says::Ideas)) {
                     // Two short ones are more help than a long one alone.
@@ -496,11 +497,11 @@ impl Studio {
                 if !near.is_empty() {
                     let from_left = egui::Layout::left_to_right(egui::Align::Center);
                     act = ui
-                        .with_layout(from_left, |ui| near_ui(ui, &near))
+                        .with_layout(from_left, |ui| near_ui(ui, &near, agent))
                         .inner
                         .or(act);
                 } else if part.is_empty() {
-                    if ui.add(kit::filled("Connect an agent")).clicked() {
+                    if agent && ui.add(kit::filled("Connect an agent")).clicked() {
                         act = Some(Act::Connect);
                     }
                     if second(ui, "What VeeCut can do") {
@@ -723,8 +724,8 @@ impl Studio {
 }
 
 /// What helps with words VeeCut did not understand, the best at the left and whole, and then the
-/// way to an agent.
-fn near_ui(ui: &mut egui::Ui, near: &[Choice]) -> Option<Act> {
+/// way to an `agent`, when one could do it.
+fn near_ui(ui: &mut egui::Ui, near: &[Choice], agent: bool) -> Option<Act> {
     const AGENT: &str = "Connect an agent";
     /// What the way to an agent takes as an icon.
     const LEAST: f32 = 34.0;
@@ -734,8 +735,9 @@ fn near_ui(ui: &mut egui::Ui, near: &[Choice]) -> Option<Act> {
         ui.add_space(24.0);
     }
     let gap = ui.spacing().item_spacing.x;
+    let least = if agent { LEAST } else { 0.0 };
     for (n, choice) in near.iter().enumerate() {
-        let room = ui.available_width() - gap - LEAST;
+        let room = ui.available_width() - gap - least;
         let wide = wide(ui, &choice.words) + 48.0;
         // The first is cut rather than left out.
         if n > 0 && wide > room {
@@ -750,14 +752,16 @@ fn near_ui(ui: &mut egui::Ui, near: &[Choice]) -> Option<Act> {
             act = Some(Act::Pick(choice.pick.clone()));
         }
     }
-    let room = ui.available_width();
-    let agent = if room > wide(ui, AGENT) + 24.0 {
-        ui.add(kit::quiet(AGENT))
-    } else {
-        ui.add(kit::icon_button(Icon::ROBOT, AGENT))
-    };
-    if agent.clicked() {
-        act = Some(Act::Connect);
+    if agent {
+        let whole = ui.available_width() > wide(ui, AGENT) + 24.0;
+        let agent = if whole {
+            ui.add(kit::quiet(AGENT))
+        } else {
+            ui.add(kit::icon_button(Icon::ROBOT, AGENT))
+        };
+        if agent.clicked() {
+            act = Some(Act::Connect);
+        }
     }
     act
 }

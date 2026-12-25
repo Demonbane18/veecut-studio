@@ -2444,6 +2444,34 @@ pub struct FaceSample {
     pub h: f32,
 }
 
+/// Who to look at in a recording that shows several people or changes its camera, or in one of
+/// several cameras of the same talk.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Camera {
+    /// For one of several cameras: seconds to add to a moment of the talk's sound to get the same
+    /// moment of this recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<f64>,
+    /// In order of time. For one of several cameras: when the person in it speaks. Otherwise whom
+    /// to show from one end to the other; none when it is one person all along.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<Turn>,
+}
+
+/// A stretch of a recording, in source seconds, and the person who speaks in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Turn {
+    pub from: f64,
+    pub to: f64,
+    /// The middle of their face, in fractions of the picture. Left out where VeeCut cannot tell
+    /// who speaks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<Point>,
+    /// The recording changes its own camera at `from`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+}
+
 /// Where a found file came from and what its licence allows. `veecut fetch` and the documentary
 /// recipe fill it in; `veecut sources` lists it; a final render refuses flagged sources that
 /// nobody approved.
@@ -2536,6 +2564,9 @@ pub struct Project {
     /// them to stay off the eyes, mouth and chin. Replace them with `{"op":"set","path":"/faces",...}`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub faces: BTreeMap<String, Vec<FaceSample>>,
+    /// Who speaks when in the recordings, and how far apart several cameras started, by asset id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cameras: BTreeMap<String, Camera>,
     /// Provenance and licence of found files, by asset id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sources: BTreeMap<String, Source>,
@@ -2554,6 +2585,7 @@ impl Serialize for Project {
         let count = 9
             + usize::from(!self.markers.is_empty())
             + usize::from(!self.faces.is_empty())
+            + usize::from(!self.cameras.is_empty())
             + usize::from(!self.sources.is_empty())
             + usize::from(!self.fonts.is_empty())
             + usize::from(self.style.is_some())
@@ -2573,6 +2605,9 @@ impl Serialize for Project {
         }
         if !self.faces.is_empty() {
             state.serialize_field("faces", &self.faces)?;
+        }
+        if !self.cameras.is_empty() {
+            state.serialize_field("cameras", &self.cameras)?;
         }
         if !self.sources.is_empty() {
             state.serialize_field("sources", &self.sources)?;
@@ -2633,6 +2668,7 @@ impl Project {
             ],
             markers: Vec::new(),
             faces: BTreeMap::new(),
+            cameras: BTreeMap::new(),
             sources: BTreeMap::new(),
             fonts: Vec::new(),
             style: None,
@@ -2736,6 +2772,7 @@ impl Project {
     fn needs_v5(&self) -> bool {
         self.canvas.backdrop.is_some()
             || self.look.filter.is_some()
+            || !self.cameras.is_empty()
             || self.captions.fixed
             || self.assets.iter().any(|a| a.kind == AssetKind::Lut)
             || self.tracks.iter().any(|track| {

@@ -718,6 +718,9 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
         });
     }
     ops::apply_all(&mut edit.p, &ops)?;
+    // Of several people the one who speaks shows.
+    let unsure = recipes::follow(&mut edit.p)?;
+    edit.warnings.extend(recipes::unsure_note(&unsure));
     let mut aimed = edit.p.clone();
     recipes::aim_clips_at_faces(&mut aimed);
     let ops: Vec<Op> = (aimed.main().items.iter().zip(&edit.p.main().items))

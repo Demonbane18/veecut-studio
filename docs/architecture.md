@@ -142,6 +142,11 @@ executable, configuration home or spend ledger.
 - `faces` stores timestamped face boxes in source coordinates, keyed by asset id. Recipes set
   it through ops. Caption layout maps whole face boxes through the same crop and zoom as the picture.
   Old projects load without face data; make the first cut again to analyze them.
+- `cameras` says who speaks when, keyed by asset id. For a recording that shows several people, or
+  changes its own camera, `turns` go from one end to the other, each with the middle of the face to
+  show, or none where VeeCut cannot tell who speaks. For one of several cameras of a talk `offset`
+  is what to add to a second of the talk's sound to get the same moment of this recording, and
+  `turns` are when its own person speaks. `status --json` gives the `offset` of each asset.
 - Studio stores Auto-edit review items in `markers`, with `at = -1` and an
   `Auto-edit review: ` prefix. These unpinned notes survive ripple cuts. Dismiss sets `done`
   through ops; pending and dismissed states survive reopening, with in-session editor Undo.
@@ -719,10 +724,15 @@ pub fn plan_cuts(transcript: &Transcript, pcm: &[f32], sample_rate: u32, setting
 pub fn silences(pcm: &[f32], sample_rate: u32, threshold_db: f32, min_len: f64) -> Vec<(f64, f64)>;
 pub struct Beats { pub tempo: f64, pub beats: Vec<f64>, pub downbeats: Vec<f64>, pub onsets: Vec<f64> }
 pub fn beats(pcm: &[f32], sample_rate: u32) -> Beats;
-/// Index of the loudest speaker per window, for multi-mic podcasts: (start, speaker).
-pub fn speaker_turns(tracks: &[Vec<f32>], sample_rate: u32, min_shot: f64) -> Vec<(f64, usize)>;
-/// Largest frontal face about every half second (at most 1,200 samples), in source coordinates.
+/// Index of the loudest speaker per window, for multi-mic podcasts: (start, speaker), and for how much
+/// of the talk one microphone leads. That is near 0 when all of them heard the same.
+pub fn speaker_turns(tracks: &[Vec<f32>], sample_rate: u32, min_shot: f64) -> (Vec<(f64, usize)>, f64);
+/// Largest face about every half second (at most 2,400 samples), in source coordinates.
 pub fn face_track(path: &Path, range: (f64, f64)) -> Result<Vec<FaceSample>>;
+/// Everybody in a recording, shot by shot: `Shot { from, to, people }`, `Person { faces, mouth }`.
+/// Faces come from YuNet (`face.rs`), each half second on four threads; the mouths from ten pictures a
+/// second (`people.rs`): how much the mouth changed since the picture before, less what the head did.
+pub fn watch(path: &Path, range: (f64, f64), stop: &Stop) -> Result<Watched>;
 /// Median center of the detected boxes, used for crop focus.
 pub fn focus(faces: &[FaceSample]) -> Option<Point>;
 pub struct Highlight { pub start: f64, pub end: f64, pub score: f32, pub title: String, pub reason: String }
@@ -876,6 +886,11 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
   `veecut do --dry-run` stops with the size unless `--download` is there.
 - `add_music` lays a file, the first of `my-sounds/music/` or an `sfx::Bed`, the same way as the Audio
   tab, and names the music that made room for it. `punch_ins` replaces only zooms VeeCut made itself.
+- `switch_camera` (`actions/cameras.rs`) puts another camera of the talk under the same words: the
+  other one, one by its number, whoever speaks, or each in turn. It uses `Project.cameras`, and lines
+  the recordings up by their sound in an edit from before those were kept. Without a time it works
+  like a live switch, from the playhead to the next change. With one recording, "whoever speaks" aims
+  the crop (`recipes::follow`).
 - Inputs are text (`BTreeMap<String, String>`) checked against the action's `InputKind` first.
 - Cuts are planned on the words as they are on the timeline (`said.rs`), so they hold after changes
   by hand. `timemap.rs` applies them: picture and voice are cut or retimed together; captions keep
@@ -1700,6 +1715,20 @@ optional lyrics and a song without supplied footage.
   range (short clips borrow neighbours within 5 s, so one false detection cannot drag the crop);
   zooms without a focus get the median over their stretch. Caption placement protects the full
   detected face box, including the eyes, mouth and chin. The sample supplies a brows-to-chin box.
+- Who speaks (`recipes/speaker.rs`): each person's mouth, measured against how much it moves when
+  they speak, over the words between two sentence ends or pauses. A change of person has to be worth
+  it, so nobody flickers; when no mouth moves enough, nobody in the picture speaks. `follow` cuts the
+  main clips where another person speaks or the recording changes its camera (to the frame), aims
+  each part at its own face, and shows the whole picture between soft sides where it cannot tell,
+  with a review line. Only what the canvas crops is cut like that. The recipes for talking heads,
+  podcasts and clips, `change_shape`, and the second shape of the style format `both` use it.
+- Several cameras (`change_cameras`): by the microphones when one of them leads for 40% of the talk or
+  more, else by the mouths of each camera's own person, else in turns at sentence ends (3 to 20 s). The
+  summary says which. While nobody in the pictures speaks, as during a question from behind the
+  camera, the one who listens shows.
+- The recipes look for faces while they transcribe: the two do not need each other.
+- `edges::off_shots` takes the last frames of another shot off a cut where the recording changes its
+  own camera within 0.4 s of it, unless a word is in them.
 - Hooks: an automatic hook must be a complete sentence that can open the video (ends in `.?!`, no
   leading conjunction or dangling pronoun, positive highlight score); otherwise none and a review line.
   A short hook holds 3 s.

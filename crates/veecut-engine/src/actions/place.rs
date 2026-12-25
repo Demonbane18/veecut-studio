@@ -6,13 +6,10 @@ use anyhow::Result;
 use serde_json::json;
 
 use super::Edit;
-use crate::analyze;
 use crate::graphics::{self, Graphics};
 use crate::ops::{self, Op};
-use crate::project::{
-    AssetKind, FaceSample, Item, ItemBody, Point, Project, Rect, TrackKind, VideoKind,
-};
-use crate::recipes::{self, sample};
+use crate::project::{AssetKind, Item, ItemBody, Point, Project, Rect, TrackKind, VideoKind};
+use crate::recipes::{self, speaker};
 
 /// Clear space around a face, as a fraction of the canvas.
 const GAP: f32 = 0.012;
@@ -86,26 +83,19 @@ impl Edit<'_> {
         if unknown.is_empty() {
             return Ok(());
         }
-        let mut faces = self.p.faces.clone();
+        let words = recipes::heard(self.scene.dir(), &self.p).unwrap_or_default();
         for (id, range) in unknown {
             self.gate()?;
             (self.progress)("Finding the face");
             let asset = self.p.asset(&id).expect("a clip uses it");
             let path = self.p.asset_path(self.scene.dir(), asset);
             // Without a face the edit still works; the new item goes to its usual place.
-            let found: Vec<FaceSample> = match sample::face_track(&path, range) {
-                Some(track) => track,
-                None => analyze::face_track(&path, range).unwrap_or_default(),
-            };
-            faces.insert(id, found);
+            let seen = speaker::look(&path, range, self.stop).unwrap_or_default();
+            self.gate()?;
+            let words = words.iter().find(|words| words.asset == id);
+            let words = words.map_or(&[][..], |words| &words.words);
+            recipes::note_people(&mut self.p, &id, &path, &seen, words, range)?;
         }
-        ops::apply(
-            &mut self.p,
-            &Op::Set {
-                path: "/faces".into(),
-                value: json!(faces),
-            },
-        )?;
         Ok(())
     }
 

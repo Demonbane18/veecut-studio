@@ -616,6 +616,15 @@ pub(crate) fn words_of(recording: &Path, id: &str) -> Option<Transcript> {
     })
 }
 
+/// How [`save_footage`] calls a file by who speaks in it.
+const BY: &str = "Voice-over by ";
+
+/// The name of the voice that VeeCut made this recording with.
+pub(crate) fn voice_of(recording: &Path) -> Option<String> {
+    let source = crate::footage::source_for(recording).ok()??;
+    Some(source.title.strip_prefix(BY)?.to_owned())
+}
+
 /// Copies a voice-over into the workspace's footage, with its words and where it came from.
 pub(crate) fn save_footage(ws: &Workspace, spoken: &Spoken) -> Result<PathBuf> {
     let of = spoken.wav.file_stem().and_then(|name| name.to_str());
@@ -641,7 +650,7 @@ pub(crate) fn save_footage(ws: &Workspace, spoken: &Spoken) -> Result<PathBuf> {
         _ => ("voice", "made with VeeCut", None),
     };
     let source = Source {
-        title: format!("Voice-over by {}", spoken.voice.name),
+        title: format!("{BY}{}", spoken.voice.name),
         license: license.into(),
         credit: credit.map(str::to_string),
         provider: provider.into(),
@@ -733,6 +742,13 @@ pub fn add_voice_over(
         pages.sort_by(|a, b| a.start.total_cmp(&b.start));
         let changes = captions::replacement_ops(&staged, pages)?;
         ops::apply_all(&mut staged, &changes)?;
+    }
+    // Without a camera the voice is the video, and one more sentence makes it longer.
+    let was = ops::end_without_music(project);
+    if staged.main().items.is_empty() && was > 0.0 && end > was {
+        let mut said = recipes::heard(dir, project)?;
+        said.push(words.clone());
+        recipes::go_on(ws, &mut staged, dir, was, &said)?;
     }
     words.save(&if alone {
         recipes::transcript_path(dir, &asset)

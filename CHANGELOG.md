@@ -23,7 +23,8 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - One box to start from: "What are you making?". Drop in a recording, a folder of clips with a song, or pictures, paste a script, or type what you want in English, Filipino or Taglish. VeeCut works out the kind of video, asks for what is missing and makes the first cut.
 - Paste a script on the first screen and get a finished faceless video: a voice on your computer reads it, with captions and, if you like, free pictures. VeeCut asks before it downloads the voice.
 - A faceless video without pictures stands on a background that moves gently all the time, in colors that suit what it is about.
-- **Find pictures**, or `veecut do "hanapan ng pictures"`, looks for free pictures of the things a script names, in English or Taglish. Each one shows only while its thing is talked about.
+- **Find pictures**, or `veecut do "hanapan ng pictures"`, looks for free pictures of what a script is about and of the things it names, in English or Taglish. Each one shows only while its thing is talked about, and what is not sure to fit is left out.
+- **Another voice** has a script read again by somebody else, and **Say it differently** changes what the voice says. Captions, pictures and titles stay on their words.
 - Hear who reads your script and choose another voice right on the first screen.
 - **Recent recordings** on the first screen shows the newest files of your workspace with a picture and their length.
 - An empty project shows where to drop your videos. Several at once lie on the timeline one after another.
@@ -150,6 +151,8 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Several clips of one recording stand in their order in Projects also after a restart, and "3 clips are ready" says where they are.
 - After you play a part, the playhead is back where you were.
 - Effects work on titles, and the **Neon** title can be added.
+- A voice-over can be added to a faceless video: it comes after the last sentence, and the video gets longer with its background, music and end card.
+- "Change 40 minutes to 45 minutes" says so when the voice still says the old words.
 - No message talks about ops, tracks and items any more. **Copy** still has the whole error.
 - **Export** names everything the number at the top counts, also what your last request left to check, with a button that shows a cut-off picture whole.
 - Clips on the timeline show only pictures from inside them, never what was cut away, and until a file is read the picture of its card.

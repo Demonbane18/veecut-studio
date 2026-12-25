@@ -249,6 +249,42 @@ fn toward(color: Color, end: u8, by: f32) -> Color {
     Color::rgb(mix(color.r), mix(color.g), mix(color.b))
 }
 
+/// Lets the background go on until `total`, moving with the sentences that begin at `starts`, in
+/// the colors it has. One that stands still goes on standing still.
+pub(crate) fn follow(p: &mut Project, starts: &[f64], total: f64) -> Result<()> {
+    let aspect = p.canvas.width as f32 / p.canvas.height as f32;
+    let mut tracks = p.tracks.clone();
+    let Some(track) = tracks.iter_mut().find(|track| track.id == SCENERY) else {
+        return Ok(());
+    };
+    let at = |item: &Item| item.motion.as_ref()?.keys.first().cloned();
+    let begins: Vec<Option<Key>> = track.items.iter().map(at).collect();
+    // The arrangement it begins with is the one that is nearest to where the discs are.
+    let off = |first: &usize| {
+        let layers = begins.iter().enumerate().take(MOVES.len());
+        let far = layers.filter_map(|(layer, is)| {
+            let is = is.as_ref()?;
+            let would = keys(&[], total, layer, *first, aspect).swap_remove(0);
+            Some((is.x - would.x).abs() + (is.y - would.y).abs())
+        });
+        far.sum::<f32>()
+    };
+    let first = (0..PLACES.len() * 2)
+        .min_by(|a, b| off(a).total_cmp(&off(b)))
+        .unwrap_or(0);
+    for (layer, item) in track.items.iter_mut().enumerate().take(MOVES.len()) {
+        item.duration = total - item.start;
+        let moves = |motion: &&mut Motion| motion.keys.len() > 1;
+        if let Some(motion) = item.motion.as_mut().filter(moves) {
+            motion.keys = keys(starts, total, layer, first, aspect);
+        }
+    }
+    let path = "/tracks".into();
+    let value = json!(tracks);
+    ops::apply(p, &Op::Set { path, value })?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

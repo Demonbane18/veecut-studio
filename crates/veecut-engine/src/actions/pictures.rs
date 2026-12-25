@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 use super::{Edit, Report, cuts, nothing, picture};
 use crate::project::{AssetKind, Clip, Item, Project, TrackKind, VideoKind};
 use crate::recipes::finding::{self, Share};
-use crate::recipes::{below_pictures, count};
+use crate::recipes::{below_pictures, count, faces};
 use crate::stickers;
 
 /// Every picture and video people see, but no stickers.
@@ -37,17 +37,12 @@ pub fn without_pictures(p: &Project) -> bool {
 pub(super) fn find(edit: &mut Edit) -> Result<Report> {
     let on_camera = cuts::on_camera(&edit.p);
     let bare = without_pictures(&edit.p);
-    let total = edit.length();
     let said = edit.said()?;
     let share = if on_camera {
         Share::SPEAKER
     } else {
         Share::WORDS
     };
-    let mut places = finding::places(&said.words, total, share);
-    if places.is_empty() {
-        return nothing("Nothing is named here that a picture could show.");
-    }
     let taken: Vec<(f64, f64)> = if on_camera {
         // The speaker is on the main track, and is what the pictures go over.
         let main = |a: f64, b: f64| {
@@ -59,14 +54,6 @@ pub(super) fn find(edit: &mut Edit) -> Result<Report> {
     } else {
         covered(&edit.p)
     };
-    places.retain(|place| {
-        taken
-            .iter()
-            .all(|&(from, to)| to <= place.from + 0.05 || from >= place.to - 0.05)
-    });
-    if places.is_empty() {
-        return nothing("Every part that names a thing has a picture already.");
-    }
     (edit.progress)("Asking free picture sites for words you say");
     let stop = edit.stop;
     let gate = || {
@@ -79,7 +66,9 @@ pub(super) fn find(edit: &mut Edit) -> Result<Report> {
         edit.scene.ws,
         edit.scene.dir(),
         &mut edit.p,
-        places,
+        &said.words,
+        share,
+        &taken,
         None,
         edit.progress,
         &gate,
@@ -88,7 +77,11 @@ pub(super) fn find(edit: &mut Edit) -> Result<Report> {
         if made.unanswered {
             bail!("The free picture sites did not answer. Try again in a few minutes.");
         }
-        return nothing("There are no free pictures that fit. Add your own from Files.");
+        return nothing(match (made.wanted, taken.is_empty()) {
+            (0, true) => "Nothing is named here that a picture could show.",
+            (0, false) => "Every part that names a thing has a picture already.",
+            _ => "There are no free pictures that surely fit. Add your own from Files.",
+        });
     }
     // The words go out of the way of what there is to see now, unless somebody moved them.
     let captions = &mut edit.p.captions;
@@ -97,6 +90,7 @@ pub(super) fn find(edit: &mut Edit) -> Result<Report> {
     }
     // And off the faces in the new pictures.
     edit.find_faces()?;
+    faces::aim(&mut edit.p, &made.items)?;
     picture::raise_bars(&mut edit.p)?;
     edit.look_at = made
         .items

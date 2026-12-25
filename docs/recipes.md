@@ -71,6 +71,8 @@ The script is a text file or the words themselves. A voice needs one download, a
 
 Without pictures the words stand large on a background that moves gently for the whole length, in colors that suit what you talk about: green for money, blue for phones and computers, and so on. `veecut do "make the background blue"` gives it another color, and "stop the background from moving" or "remove the circles in the background" makes it calmer. Add `--find`, or say `veecut do "find pictures"` later (`"hanapan ng pictures"` works too), and VeeCut looks for free pictures of the things you name, in English or Taglish. Each one shows only while its thing is talked about, and the words carry the rest. Searching sends those words to the picture sites, so VeeCut only does it when you ask.
 
+Afterwards you can still change what was read. `veecut do "voice over: follow me for more"` adds a sentence at the end, and the video gets longer. `veecut do change_voice voice=man` has the same script read by somebody else, `veecut do say_instead wrong="40 minutes" right="45 minutes"` changes what the voice says, and captions and pictures stay on their words.
+
 Without `--voice`, an audio source supplies narration, or the first video supplies its sound when no audio source is given. `--voice` always takes precedence. Visuals repeat to cover narration; short B-roll repeats within its sentence without shifting later shots. Visual video audio stays muted. Music follows the style's sound setting.
 
 `--motion hold` leaves framing still, `push` adds a smooth 1.0x to 1.12x zoom, and `glide` adds restrained zoom and alternating focus movement. These options apply to images and videos and are valid only for `explainer`. Without one, the recipe chooses the motion. In Studio's New edit, choose Faceless explainer, your narration (audio or video), the pictures and footage in playback order, optional music, and a picture movement: Automatic, Hold, Push or Glide.
@@ -98,7 +100,7 @@ veecut edit inbox/take.mp4 --kind documentary --broll inbox/office.mp4 inbox/cha
 
 `--broll` brings your own pictures, which go first. `--find` searches free footage for the rest of the lines. In Studio's New edit these are **Choose videos or pictures** and **Find free footage online**.
 
-VeeCut searches for the things a line names: keys, a phone, a place, a person's or a mission's name. Verbs, times and amounts are never searched for, and a name that keeps coming back is added to plain words, so "craters" becomes "moon craters" in a video about the moon. Results only go in when their title names the thing, each one stays with the line it was found for, and titles about abuse, violence or sex are left out. Where nothing fits, you stay on screen. **Found footage is still matched by words, so look at every picture before you publish.**
+VeeCut first works out what the whole video is about: a volcano, a dish, a player, a mission. That gets the most pictures, from its article in Wikipedia, and it decides what other words mean. "The cone" shows that volcano and no other cone. Things a line names, such as keys, a phone or garlic, show while they are named. Verbs, times and amounts are never searched for, and NASA is only asked for videos about space, flight or the weather. A picture that is not sure to fit is left out, and so are titles about abuse, violence or sex. Where nothing fits, you stay on screen. **Found footage is still matched by words, so look at every picture before you publish.**
 
 ## Found footage and rights
 

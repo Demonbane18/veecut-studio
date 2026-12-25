@@ -26,6 +26,7 @@ struct Doc {
     title: Value,
     licenseurl: Option<String>,
     creator: Value,
+    subject: Value,
     collection: Value,
     mediatype: String,
 }
@@ -96,6 +97,7 @@ pub(super) fn search(query: &str, kind: Option<MediaKind>, count: usize) -> Resu
             ("fl[]", "title"),
             ("fl[]", "licenseurl"),
             ("fl[]", "creator"),
+            ("fl[]", "subject"),
             ("fl[]", "collection"),
             ("fl[]", "mediatype"),
             ("rows", rows.as_str()),
@@ -120,6 +122,7 @@ fn candidate(d: &Doc) -> Option<Candidate> {
         &plain(&first(&d.title).unwrap_or_else(|| d.identifier.clone())),
         120,
     );
+    c.about = all(&d.subject).join(" ");
     c.page_url = format!("https://archive.org/details/{}", encode(&d.identifier));
     c.thumb_url = format!("https://archive.org/services/img/{}", encode(&d.identifier));
     c.author = first(&d.creator).map(|a| clip_text(&plain(&a), 120));

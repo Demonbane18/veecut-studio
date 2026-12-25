@@ -344,13 +344,16 @@ fn a_voice_is_copied_only_with_the_persons_word() {
 
 /// `text` as a finished voice-over, for tests that go on from there.
 pub(crate) fn spoken(dir: &Path, text: &str) -> Spoken {
-    say(
-        &dir.join("speech"),
-        "Ximena",
-        &Speak::new(text),
-        Fake::default(),
-    )
-    .unwrap()
+    spoken_by(dir, "Ximena", text, 1.0)
+}
+
+/// [`spoken`] by somebody who talks at another speed.
+pub(crate) fn spoken_by(dir: &Path, name: &str, text: &str, speed: f64) -> Spoken {
+    let request = Speak {
+        speed,
+        ..Speak::new(text)
+    };
+    say(&dir.join("speech"), name, &request, Fake::default()).unwrap()
 }
 
 /// A project of ten seconds with music under it, and a voice-over for it.

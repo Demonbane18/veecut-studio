@@ -18,7 +18,7 @@ pub mod sample;
 mod scenery;
 pub(crate) mod speaker;
 mod speech;
-mod subjects;
+pub(crate) mod subjects;
 pub(crate) mod writing;
 pub(crate) use beat::cut_twice_as_often;
 pub use choose::{Missing, Need, choose, folder, quoted, quoted_path};
@@ -1200,6 +1200,79 @@ pub fn set_music(ws: &Workspace, project: &mut Project, dir: &Path, file: &Path)
     Ok(())
 }
 
+/// A video without a camera became longer than `was` at its end: its background, its music and its
+/// end card go on to the new end. `said` is every voice in it.
+pub(crate) fn go_on(
+    ws: &Workspace,
+    project: &mut Project,
+    dir: &Path,
+    was: f64,
+    said: &[Transcript],
+) -> Result<()> {
+    let end = ops::end_without_music(project);
+    let ends = |item: &Item| (item.end() - was).abs() < 0.3;
+    let cards = project.tracks.iter().flat_map(|track| &track.items);
+    let cards = cards.filter(|item| {
+        matches!(&item.body, ItemBody::Text(text) if text.preset == TextPreset::Cta) && ends(item)
+    });
+    let cards: Vec<Op> = cards
+        .map(|item| Op::Move {
+            item: item.id.clone(),
+            start: Some(item.start + end - was),
+            track: None,
+            index: None,
+        })
+        .collect();
+    ops::apply_all(project, &cards)?;
+    let mut starts: Vec<f64> = (said.iter())
+        .flat_map(|voice| finding::timeline(voice, project).sentences())
+        .map(|sentence| sentence.start)
+        .collect();
+    starts.sort_by(f64::total_cmp);
+    scenery::follow(project, &starts, end)?;
+    // One song under all of it. Music that somebody put under a part stays there.
+    let bed: Vec<Item> = project
+        .tracks
+        .iter()
+        .flat_map(|track| &track.items)
+        .filter(|item| {
+            let asset = item.clip().and_then(|clip| project.asset(&clip.asset));
+            asset.is_some_and(|asset| asset.role == AssetRole::Music)
+        })
+        .cloned()
+        .collect();
+    let song = |item: &Item| item.clip().map(|clip| clip.asset.clone());
+    let (Some(first), Some(last)) = (bed.first(), bed.last()) else {
+        return Ok(());
+    };
+    if first.start > 0.1 || !ends(last) || bed.iter().any(|item| song(item) != song(first)) {
+        return Ok(());
+    }
+    let (Some(clip), Some(asset)) = (first.clip(), music(project)) else {
+        return Ok(());
+    };
+    let file = project.asset_path(dir, asset);
+    match sfx::made_bed(&file) {
+        Some(kind) => {
+            sfx::lay_bed(ws, project, dir, kind)?;
+        }
+        None => set_music(ws, project, dir, &file)?,
+    }
+    let as_it_was =
+        serde_json::json!({ "volume": clip.volume, "duck": clip.duck, "muted": clip.muted });
+    let id = music(project).map(|asset| asset.id.clone());
+    let items = project.tracks.iter().flat_map(|track| &track.items);
+    let laid: Vec<Op> = items
+        .filter(|item| song(item).is_some() && song(item) == id)
+        .map(|item| Op::Patch {
+            item: item.id.clone(),
+            patch: as_it_was.clone(),
+        })
+        .collect();
+    ops::apply_all(project, &laid)?;
+    Ok(())
+}
+
 /// The volume that keeps the music in `file` under the voice. A finished song is far louder than
 /// somebody talking quietly, and quiet speech takes the music down less.
 fn under_voice(project: &Project, dir: &Path, file: &Path) -> f32 {
@@ -1652,6 +1725,7 @@ pub(crate) fn find_picture_faces(job: &mut Job, project: &mut Project) -> Result
     };
     let clips = faces::pictures(project);
     faces::find(project, &dir, &clips, &mut || job.gate())?;
+    faces::aim(project, &clips)?;
     let texts = project.tracks.iter().flat_map(|track| &track.items);
     let texts = texts.filter(|item| matches!(item.body, ItemBody::Text(_)));
     let texts: Vec<String> = texts.map(|item| item.id.clone()).collect();

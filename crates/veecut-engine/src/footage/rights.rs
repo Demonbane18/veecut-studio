@@ -239,6 +239,7 @@ mod tests {
             provider,
             kind: MediaKind::Image,
             title: "Aurora and perseids".into(),
+            about: String::new(),
             page_url: "https://example.org/page".into(),
             thumb_url: String::new(),
             width: 0,

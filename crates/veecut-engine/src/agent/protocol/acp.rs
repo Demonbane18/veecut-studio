@@ -1172,8 +1172,10 @@ mod tests {
                 assert!(run.state.done && run.common.failure.is_none());
                 run.state.finish().unwrap();
                 assert_eq!(run.common.model.as_deref(), Some("mock/m"));
-                assert_eq!(last_usage(&run.out).total_tokens(), tokens);
-                assert_eq!(last_usage(&run.out).cost_usd, Some(0.0));
+                let usage = last_usage(&run.out);
+                assert_eq!(usage.model.as_deref(), Some("mock/m"));
+                assert_eq!(usage.total_tokens(), tokens);
+                assert_eq!(usage.cost_usd, Some(0.0));
                 // The tool's name says what the step does, though 1.x sends it only as a title.
                 let steps = steps(&run.out);
                 assert!(

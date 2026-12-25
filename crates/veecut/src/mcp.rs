@@ -1152,22 +1152,53 @@ fn is_input(name: &str) -> bool {
     tools.any(|tool| tool.schema["properties"].get(name).is_some())
 }
 
-/// What stands between two backticks: a command, or an input of `do` as it is typed.
+/// What stands between two backticks: a command, an option with its value, or an input of `do` as
+/// it is typed.
 fn code_for_tools(code: &str) -> String {
     let typed = |(name, value): (&str, &str)| {
         let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '_');
         (plain && !value.contains(' ')).then(|| json!({ "inputs": { name: value } }).to_string())
     };
-    match code.starts_with("veecut ") {
-        true => as_call(code),
-        false => code.split_once('=').and_then(typed),
+    let option = || {
+        let (option, value) = code.split_once(' ')?;
+        let name = input_name(option).filter(|name| is_input(name))?;
+        Some(json!({ name: value }).to_string())
+    };
+    match () {
+        () if code.starts_with("veecut ") => as_call(code),
+        () if code.starts_with("--") => option(),
+        () => code.split_once('=').and_then(typed),
     }
     .unwrap_or_else(|| code.to_owned())
 }
 
+/// The same for the sentences in an answer's data. Names, words and paths stay as they are.
+fn sentences_for_tools(data: &mut Value) {
+    fn translate(value: &mut Value) {
+        match value {
+            Value::String(text) => *text = for_tools(text),
+            Value::Array(texts) => texts.iter_mut().for_each(translate),
+            _ => {}
+        }
+    }
+    match data {
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                match name.as_str() {
+                    "summary" | "review" | "left_out" => translate(value),
+                    _ => sentences_for_tools(value),
+                }
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(sentences_for_tools),
+        _ => {}
+    }
+}
+
 fn tool_result(out: Result<Out>) -> Value {
     match out {
-        Ok(out) => {
+        Ok(mut out) => {
+            sentences_for_tools(&mut out.json);
             let text = match out.text.is_empty() {
                 true => "done".into(),
                 false => for_tools(&out.text),
@@ -1498,8 +1529,8 @@ mod tests {
                 "Run `generate_wait {\"add_to_project\":true,\"at\":2.5,\"job_id\":\"job-1\",\"project\":\"talk\"}`. Look in another folder with `folders` DIR.",
             ),
             (
-                "For something else add --kind, for example --kind promo.",
-                "For something else add `kind`, for example `kind` promo.",
+                "For something else add --kind, for example `--kind promo`.",
+                "For something else add `kind`, for example `{\"kind\":\"promo\"}`.",
             ),
             (
                 "For a song of your own add `file=SONG`.",
@@ -1522,6 +1553,11 @@ mod tests {
         }
         // Something somebody said is not an option.
         assert_eq!(for_tools("well --you know a = b"), "well --you know a = b");
+        // An agent may read the data instead of the text.
+        let mut data = json!({"name": "`veecut undo`", "tracks": [{"left_out": "`veecut status --captions` lists them"}], "summary": ["Add --kind"]});
+        sentences_for_tools(&mut data);
+        let said = json!({"name": "`veecut undo`", "tracks": [{"left_out": "`status {\"captions\":true}` lists them"}], "summary": ["Add `kind`"]});
+        assert_eq!(data, said);
     }
 
     #[test]

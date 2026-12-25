@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::io::{IsTerminal, Write as _};
+use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
@@ -93,7 +94,7 @@ pub struct ProjectArg {
 pub struct UndoArgs {
     /// How many changes at once. Default: one.
     #[arg(long, value_name = "N")]
-    pub times: Option<usize>,
+    pub times: Option<NonZeroUsize>,
     #[command(flatten)]
     #[serde(flatten)]
     pub project: ProjectArg,
@@ -2280,7 +2281,7 @@ impl Ctx {
         };
         let mut p = step().map_err(project_error)?;
         let mut done = 1;
-        while done < args.times.unwrap_or(1) {
+        while done < args.times.map_or(1, NonZeroUsize::get) {
             // Fewer changes than asked for are all of them.
             let Ok(next) = step() else { break };
             (p, done) = (next, done + 1);
@@ -5012,7 +5013,7 @@ pub(crate) mod tests {
         assert_eq!(ctx.ws.undos_to(&dir, &before).unwrap(), Some(3));
         assert_eq!(ctx.ws.undos_to(&dir, b"another").unwrap(), None);
         let undo = |times| UndoArgs {
-            times: Some(times),
+            times: NonZeroUsize::new(times),
             ..Default::default()
         };
         let out = ctx.undo(undo(3), false).unwrap();

@@ -917,7 +917,8 @@ fn for_each_file(
     archive: &fs::File,
     mut f: impl FnMut(&Path, u64, &mut dyn Read) -> Result<()>,
 ) -> Result<()> {
-    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
+    let unpacked = flate2::read::GzDecoder::new(archive).take(2 * MAX_ARCHIVE);
+    let mut tar = tar::Archive::new(unpacked);
     for entry in tar
         .entries()
         .context("the download is not a valid tar.gz archive")?

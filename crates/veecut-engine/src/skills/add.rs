@@ -670,7 +670,9 @@ fn unpack(bytes: &[u8], dest: &Path, total: &mut u64, skipped: &mut Vec<String>)
             write_entry(&rel, entry.size(), &mut entry, dest, total, skipped)?;
         }
     } else if bytes.starts_with(&[0x1f, 0x8b]) {
-        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
+        // The names count too: one of them can be endless.
+        let unpacked = flate2::read::GzDecoder::new(bytes).take(2 * MAX_ARCHIVE);
+        let mut archive = tar::Archive::new(unpacked);
         for entry in archive.entries().context("reading tar.gz archive")? {
             let mut entry = entry?;
             let rel = entry.path()?.into_owned();

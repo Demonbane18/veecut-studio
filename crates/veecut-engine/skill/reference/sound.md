@@ -24,6 +24,7 @@ VeeCut has its own sound-effects kit, made in code. The roles, the timing after 
 | `blip` | 45 ms | short square pip for a small cut or pop | not placed; used by the arcade look |
 | `tonal_pop` | 0.22 s | short rising tone for a card entrance | not placed; used by Graphite |
 | `shimmer` | 1.3 s | bright pulsing accent for a word | not placed; used by Graphite |
+| `calm` | 22.9 s, eight bars at 84 BPM | seamless warm chords with soft plucks | not placed; `veecut do add_music` plays `veecut music` when the user has none |
 | `forest_night` | 24 s | seamless wind and distant insect loop | not placed; used by Eyeshine |
 | `heart_thud` | 0.35 s | low heartbeat | not placed; used by Eyeshine |
 | `breath_in` | 1.8 s | close inhale | not placed; used by Eyeshine |
@@ -37,6 +38,10 @@ A `voice_only` style places none of them.
 - Each sound's hit lands 8 ms after the picture change it belongs to (Editor V1 measured 4 to 14 ms). A riser starts early so its peak lands there. A sound that would start before 0 loses its head; tails stop at the end of the main track. Clicks closer than one frame merge into the first.
 - Each sound's loudest 50 ms sits a fixed distance under the voice's loudness: clicks 4.5 dB, tick, swish and glitch 5.5, pane clicks 9 (nine land inside a third of a second), riser, impact and hit 1.5, outro 8, sub boom 15, sub tone 18. Editor V1 measured clicks 2 to 7 dB under the voice. A gain never lifts a sound's own peak above -1 dBFS. When the voice cannot be measured, VeeCut assumes -20 LUFS.
 - The sounds go on the `sfx` track, one clip each. Patch a clip's `volume` to change one; delete clips for fewer.
+
+## Built-in music
+
+`veecut music` lists three beds that VeeCut plays itself: `pads` (calm chords, under a serious or quiet voice), `plucks` (a gentle string, for a tutorial or a story) and `beat` (light drums and electric piano, for a vlog or a product). `veecut music pads` lays one under the whole edit in place of its music; over MCP it is the `music` tool. It lasts as long as the edit and ends with a last chord, so run it again after the length changed. It goes down while somebody speaks. Nobody holds rights in it. The user's own music in `my-sounds/music/` still comes first when they have some.
 
 ## Your own sounds
 

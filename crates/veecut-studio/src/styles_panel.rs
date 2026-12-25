@@ -1,6 +1,6 @@
 use std::{
     cmp::Reverse,
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
     thread,
@@ -14,16 +14,19 @@ use veecut_engine::{
     workspace::Workspace,
 };
 
-use super::{LookPack, Project, Services, SkillJob, VideoKind, egui, look, skills};
+use super::{
+    LookPack, Project, Services, SkillJob, VideoKind, egui, look, save_look, skills, skills_window,
+};
 use crate::{
-    app::{InboxKind, filename, inbox_files, paint_texture, pixmap_image},
-    theme::{ACCENT, BG_RAISED, CARD_RADIUS, LINE, OK, WARN, content_color, primary},
+    app::{InboxKind, filename, inbox_files, pixmap_image},
+    icons::Icon,
+    kit,
+    theme::{ACCENT, CARD_RADIUS, LINE, WARN, content_color},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum StyleFilter {
     ForThisVideo,
-    Mixes,
     All,
     TalkingHead,
     Faceless,
@@ -33,9 +36,8 @@ pub(super) enum StyleFilter {
 }
 
 impl StyleFilter {
-    const CHIPS: [(Self, &'static str); 8] = [
+    const CHIPS: [(Self, &'static str); 7] = [
         (Self::ForThisVideo, "For this video"),
-        (Self::Mixes, "Saved mixes"),
         (Self::All, "All"),
         (Self::TalkingHead, "Talking head"),
         (Self::Faceless, "Faceless"),
@@ -44,11 +46,10 @@ impl StyleFilter {
         (Self::AnyVideo, "Any video"),
     ];
 
-    fn includes(self, kinds: &[VideoKind], current: VideoKind, mix: bool) -> bool {
+    fn includes(self, kinds: &[VideoKind], current: VideoKind) -> bool {
         use VideoKind::*;
         match self {
-            Self::ForThisVideo => kinds.contains(&current) || (mix && kinds.is_empty()),
-            Self::Mixes => mix,
+            Self::ForThisVideo => kinds.contains(&current),
             Self::All => true,
             Self::TalkingHead => kinds.iter().any(|kind| {
                 matches!(
@@ -98,9 +99,9 @@ fn style_summary(project: &Project) -> Option<String> {
 
 #[derive(PartialEq)]
 pub(super) struct StyleCard {
-    title: String,
+    pub(super) title: String,
     search: String,
-    kinds: Vec<VideoKind>,
+    pub(super) kinds: Vec<VideoKind>,
     colors: Vec<Color>,
     facts: String,
     installed: Option<SystemTime>,
@@ -221,8 +222,9 @@ impl StyleCard {
         ui.menu_button("Info", |ui| {
             ui.set_max_width(300.0);
             ui.strong(&self.title);
-            if !skill.description.is_empty() {
-                ui.label(&skill.description);
+            let about = skills_window::about(skill);
+            if !about.is_empty() {
+                ui.label(about);
             }
             ui.separator();
             if let Some(part) = only {
@@ -237,9 +239,7 @@ impl StyleCard {
                 if self.is_mix() {
                     ui.label("Only these parts change. The base style stays.");
                 } else {
-                    ui.label(
-                        "A full style replaces the previous style’s generated layers and sound.",
-                    );
+                    ui.label("A new style replaces what the last one added.");
                 }
                 for &part in &self.sections {
                     ui.label(section_label(part));
@@ -273,6 +273,8 @@ pub(super) struct StyleRows {
     kind: VideoKind,
     applied: Option<String>,
     items: Vec<usize>,
+    /// How many of them, from the first on, the person saved from an edit of their own.
+    mine: usize,
     cursor: usize,
 }
 
@@ -288,8 +290,9 @@ impl StyleRows {
             let included = match services.style_part {
                 Some(part) => card.sections.contains(&part),
                 None => {
-                    (!card.available() && card.kinds.is_empty() && filter != StyleFilter::Mixes)
-                        || filter.includes(&card.kinds, project.kind, card.is_mix())
+                    card.is_mix()
+                        || !card.available() && card.kinds.is_empty()
+                        || filter.includes(&card.kinds, project.kind)
                 }
             };
             if included
@@ -304,15 +307,22 @@ impl StyleRows {
             let skill = &services.my_skills[i];
             let card = &services.style_cards[&skill.name];
             (
+                Reverse(services.style_part.is_none() && card.is_mix()),
                 Reverse(applied == Some(skill.name.as_str())),
                 Reverse(card.kinds.contains(&project.kind)),
                 Reverse(card.installed),
                 i,
             )
         });
+        // One part is compared across all of them.
+        let mine = items.iter().take_while(|&&i| {
+            let card = &services.style_cards[&services.my_skills[i].name];
+            services.style_part.is_none() && card.is_mix()
+        });
         Self {
             kind: project.kind,
             applied: applied.map(str::to_owned),
+            mine: mine.count(),
             items,
             cursor: 0,
         }
@@ -336,17 +346,18 @@ pub(crate) enum StyleAction {
     Section(String, PathBuf, &'static str),
 }
 
-fn section_label(section: &str) -> &str {
+/// The plain word for a part of a style. Files and the command line keep its id.
+pub(crate) fn section_label(section: &str) -> &str {
     match section {
-        "canvas" => "Canvas",
-        "look" => "Colour look",
+        "canvas" => "Background",
+        "look" => "Color",
         "captions" => "Captions",
-        "text" => "Text styles",
-        "clips" => "Clip look",
+        "text" => "Text",
+        "clips" => "Clips",
         "transitions" => "Transitions",
-        "overlays" => "Overlays",
+        "overlays" => "Layers",
         "music" => "Music",
-        "sfx" => "Sound effects",
+        "sfx" => "Sounds",
         _ => section,
     }
 }
@@ -520,6 +531,11 @@ enum PreviewSource {
         only: Option<&'static str>,
         at: f64,
     },
+    /// The style on a drawn picture.
+    Sample {
+        skill: PathBuf,
+        pack: Arc<LookPack>,
+    },
     Catalog(&'static skills::StyleEntry),
     File {
         path: PathBuf,
@@ -552,6 +568,10 @@ impl PreviewSource {
                     side(canvas.height),
                 )
                 .ok()?;
+                Some(pixmap_image(&frame))
+            }
+            Self::Sample { skill, pack } => {
+                let frame = look::sample(ws, &skill, &pack, (256, 320)).ok()?;
                 Some(pixmap_image(&frame))
             }
             Self::Catalog(entry) => catalog_image(ws, entry),
@@ -626,12 +646,16 @@ impl LibraryPreviews {
             let image = image.map(|image| {
                 ctx.load_texture("library preview", image, egui::TextureOptions::LINEAR)
             });
-            // ponytail: recent thumbnails only; use an LRU if revisiting distant times is common.
-            if self.cache.len() == 48 {
-                self.cache.pop_front();
-            }
-            self.cache.push_back((key, image));
+            self.keep(key, image);
         }
+    }
+
+    fn keep(&mut self, key: egui::Id, image: Option<egui::TextureHandle>) {
+        // ponytail: recent thumbnails only; use an LRU if revisiting distant times is common.
+        if self.cache.len() == 48 {
+            self.cache.pop_front();
+        }
+        self.cache.push_back((key, image));
     }
 
     fn image(
@@ -641,30 +665,88 @@ impl LibraryPreviews {
         ws: &Workspace,
         key: PreviewKey<'_>,
         source: impl FnOnce(&mut Self) -> PreviewSource,
-    ) -> bool {
+    ) -> Option<egui::TextureHandle> {
         if ui.is_sizing_pass() || !ui.is_rect_visible(area) {
-            return false;
+            return None;
         }
         let key = egui::Id::unique(key);
         if let Some((_, image)) = self.cache.iter().find(|(cached, _)| *cached == key) {
-            if let Some(image) = image {
-                paint_texture(ui, area, image);
-                return true;
-            }
-            return false;
+            return image.clone();
         }
         if self.worker.as_ref().is_some_and(|worker| worker.busy) {
-            return false;
+            return None;
         }
         let source = source(self);
         let worker = self
             .worker
             .get_or_insert_with(|| PreviewWorker::new(ws, ui.ctx()));
         worker.busy = worker.tx.send((key, source)).is_ok();
-        false
+        None
     }
 
-    fn project(&mut self, shot: &StyleShot<'_>) -> Arc<Project> {
+    /// Paints what `skill` looks like, or `only` one part of it: on the edit at the playhead, and
+    /// without footage on a picture of VeeCut's. Its colours stand in until that is drawn.
+    #[expect(clippy::too_many_arguments, reason = "each is one part of the card")]
+    pub(super) fn style(
+        &mut self,
+        ui: &egui::Ui,
+        area: egui::Rect,
+        ws: &Workspace,
+        shot: Option<&StyleShot<'_>>,
+        skill: &skills::InstalledSkill,
+        card: &StyleCard,
+        only: Option<&'static str>,
+    ) {
+        let shot = shot.filter(|shot| shot.project.duration() > 0.0);
+        let picture = card.pack.as_ref().and_then(|pack| {
+            let stamp = shot.map(|shot| RenderStamp::new(shot.revision, shot.at));
+            let key = PreviewKey::Style(&skill.name, stamp, only);
+            self.image(ui, area, ws, key, |previews| {
+                let (dir, pack) = (skill.dir.clone(), Arc::clone(pack));
+                if let Some(shot) = shot {
+                    return PreviewSource::Live {
+                        project: previews.project(shot),
+                        dir: shot.dir.to_path_buf(),
+                        skill: dir,
+                        pack,
+                        only,
+                        at: shot.at,
+                    };
+                }
+                let mut looks = skills::style_catalog().iter();
+                match looks.find(|entry| entry.name == skill.name && !entry.preview.is_empty()) {
+                    Some(entry) => PreviewSource::Catalog(entry),
+                    None => PreviewSource::Sample { skill: dir, pack },
+                }
+            })
+        });
+        match picture {
+            Some(picture) => kit::cover(ui, area, &picture),
+            None => paint_palette(ui, area, &card.colors),
+        }
+    }
+
+    /// Paints the picture, or a frame of the video, in the file at `path`. False until it is read.
+    pub(super) fn path(
+        &mut self,
+        ui: &egui::Ui,
+        area: egui::Rect,
+        ws: &Workspace,
+        path: &Path,
+    ) -> bool {
+        let source = |_: &mut Self| PreviewSource::File {
+            path: path.to_owned(),
+            at: 0.0,
+            width: 240,
+        };
+        let picture = self.image(ui, area, ws, PreviewKey::File(u64::MAX, path), source);
+        if let Some(picture) = &picture {
+            kit::cover(ui, area, picture);
+        }
+        picture.is_some()
+    }
+
+    pub(super) fn project(&mut self, shot: &StyleShot<'_>) -> Arc<Project> {
         if let Some((revision, project)) = &self.project
             && *revision == shot.revision
         {
@@ -852,7 +934,7 @@ fn paint_palette(ui: &egui::Ui, area: egui::Rect, colors: &[Color]) {
 }
 
 impl Services {
-    /// Share the visible-only preview worker and its texture budget with the Styles tab.
+    /// A frame of a file of the project.
     pub(crate) fn file_preview(
         &mut self,
         ui: &egui::Ui,
@@ -861,16 +943,39 @@ impl Services {
         epoch: u64,
         dir: &Path,
         asset: &veecut_engine::project::Asset,
-    ) -> bool {
+    ) -> Option<egui::TextureHandle> {
         self.library_previews
             .image(ui, area, ws, PreviewKey::File(epoch, &asset.path), |_| {
                 let ratio = f64::from(asset.width.max(1)) / f64::from(asset.height.max(1));
                 PreviewSource::File {
                     path: dir.join(&asset.path),
-                    at: (asset.duration / 3.0).min(2.0),
+                    // Past titles and slates, as on the start screen.
+                    at: asset.duration / 3.0,
                     width: (144.0 * ratio.clamp(0.0, 1.0)).round() as u32,
                 }
             })
+    }
+
+    /// The start screen has read these pictures: the same files in the project of `epoch` show them
+    /// at once.
+    pub(crate) fn know_files(
+        &mut self,
+        epoch: u64,
+        dir: &Path,
+        project: &Project,
+        seen: Vec<(PathBuf, egui::TextureHandle)>,
+    ) {
+        let same = |path: &Path| path.canonicalize().ok();
+        let seen: HashMap<_, _> = (seen.into_iter())
+            .filter_map(|(path, picture)| Some((same(&path)?, picture)))
+            .collect();
+        for asset in &project.assets {
+            let path = same(&project.asset_path(dir, asset));
+            if let Some(picture) = path.and_then(|path| seen.get(&path)) {
+                let key = egui::Id::unique(PreviewKey::File(epoch, &asset.path));
+                self.library_previews.keep(key, Some(picture.clone()));
+            }
+        }
     }
 
     /// A part opens alternatives across all installed packs, including saved mixes.
@@ -899,9 +1004,9 @@ impl Services {
         let mut refresh = false;
         let mut picked = None;
         let label = if attention {
-            egui::RichText::new("Parts (!)").color(WARN)
+            egui::RichText::new("What it changes (!)").color(WARN)
         } else {
-            egui::RichText::new("Parts")
+            egui::RichText::new("What it changes")
         };
         ui.menu_button(label, |ui| {
             ui.set_width(280.0);
@@ -913,7 +1018,10 @@ impl Services {
             for part in look::SECTION_NAMES {
                 ui.push_id(part, |ui| {
                     ui.horizontal(|ui| {
-                        if ui.selectable_label(self.style_part == Some(part), section_label(part)).clicked() {
+                        if ui
+                            .selectable_label(self.style_part == Some(part), section_label(part))
+                            .clicked()
+                        {
                             picked = Some(part);
                             ui.close();
                         }
@@ -937,17 +1045,22 @@ impl Services {
             }
             if !parts.is_empty() {
                 ui.separator();
-                ui.small("Names show the last pack used for each part.");
+                ui.small("The style each part came from.");
                 if states.is_some() {
-                    refresh = ui.small_button("Check again").on_hover_text("Compare the last applied versions to the installed files. Your timeline stays as it is.").clicked();
+                    refresh = ui
+                        .small_button("Check again")
+                        .on_hover_text("See whether a style you used has changed since")
+                        .clicked();
                 } else {
-                    ui.weak("Checking installed packs…");
+                    ui.weak("Checking your styles…");
                 }
             }
-        }).response.on_hover_text(if attention {
-            "Check your style sources. Some packs changed or are unavailable."
+        })
+        .response
+        .on_hover_text(if attention {
+            "Some styles you used changed or are missing"
         } else {
-            "Compare one part across styles and see which packs you used."
+            "Compare one part across styles, and see what you used"
         });
         if refresh {
             self.check_parts(ws, project);
@@ -961,14 +1074,10 @@ impl Services {
         self.style_rows = None;
     }
 
-    pub(crate) fn set_style_search(&mut self, query: String, mixes: bool) {
+    pub(crate) fn set_style_search(&mut self, query: String) {
         self.style_part = None;
         self.style_query = query;
-        self.style_filter = if mixes {
-            StyleFilter::Mixes
-        } else {
-            StyleFilter::All
-        };
+        self.style_filter = StyleFilter::All;
         self.style_rows = None;
     }
 
@@ -989,17 +1098,34 @@ impl Services {
             });
         }
         let old_filter = self.style_filter;
+        // In a narrow card the scope is an icon, so that the search keeps its room.
+        let narrow = ui.available_width() < 300.0;
         ui.horizontal(|ui| {
             // Size the scope control first. A fixed allowance can widen the entire panel.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(part) = self.style_part {
-                    let text = egui::RichText::new(format!("{} only ×", section_label(part))).color(ACCENT);
-                    nav.close_part = ui.button(text).on_hover_text("Close part comparison and return to styles.").clicked();
-                } else {
-                    let label = StyleFilter::CHIPS.iter()
-                        .find(|(value, _)| *value == self.style_filter).unwrap().1;
+                    let text = egui::RichText::new(format!("{} only ×", section_label(part)))
+                        .color(ACCENT);
+                    nav.close_part = ui
+                        .button(text)
+                        .on_hover_text("Close part comparison and return to styles.")
+                        .clicked();
+                } else if narrow {
+                    let tool = kit::icon_button(Icon::FUNNEL_SIMPLE, "Which styles")
+                        .on(self.style_filter != StyleFilter::ForThisVideo);
+                    let button = ui.add(tool);
+                    kit::menu(&button, |ui| {
+                        for (value, label) in StyleFilter::CHIPS {
+                            ui.selectable_value(&mut self.style_filter, value, label);
+                        }
+                    });
+                } else if let Some((_, label)) = StyleFilter::CHIPS
+                    .iter()
+                    .find(|(value, _)| *value == self.style_filter)
+                {
                     egui::ComboBox::from_id_salt("style_filter")
-                        .selected_text(label)
+                        .icon(kit::caret)
+                        .selected_text(*label)
                         .width(130.0)
                         .show_ui(ui, |ui| {
                             for (value, label) in StyleFilter::CHIPS {
@@ -1007,10 +1133,7 @@ impl Services {
                             }
                         });
                 }
-                let search = ui.add(egui::TextEdit::singleline(&mut self.style_query)
-                    .id(id).hint_text("Search styles")
-                    .desired_width(f32::INFINITY))
-                    .on_hover_text("Search names and parts. Up and Down pick a result. Enter previews it; Esc clears the search.");
+                let search = kit::search(ui, id, &mut self.style_query, "Search styles");
                 nav.focused = search.has_focus();
                 nav.reset = search.changed();
             });
@@ -1028,33 +1151,29 @@ impl Services {
         ui: &mut egui::Ui,
         ws: &Workspace,
         shot: StyleShot<'_>,
+        tried: Option<&Path>,
         nav: StyleNav,
     ) -> Option<StyleAction> {
         let project = shot.project;
-        let has_footage = project.duration() > 0.0;
-        // Leave the first card's controls on screen at 960×640 with Large text.
-        let compact = ui.clip_rect().height() < 200.0;
-        if ui.clip_rect().height() >= 320.0 {
-            ui.label(style_summary(project).unwrap_or_else(|| "No style yet".into()));
+        if let Some(summary) = style_summary(project) {
+            ui.add(egui::Label::new(egui::RichText::new(summary).weak()).truncate());
         }
         let picked = ui
             .horizontal_wrapped(|ui| {
-                if compact {
-                    ui.spacing_mut().button_padding.x = 7.0;
-                }
                 let part = self.part_sources_ui(ui, ws, project);
-                if ui
-                    .add_enabled(!self.skills_busy, egui::Button::new("Save mix…"))
-                    .on_hover_text("Save selected style parts to use on another edit.")
-                    .clicked()
-                {
-                    self.open_mix(ws, &shot);
+                let more = ui.add(kit::icon_button(Icon::DOTS_THREE, "Style library"));
+                let (mut save_as, mut manage) = (false, false);
+                kit::menu(&more, |ui| {
+                    ui.add_enabled_ui(!self.skills_busy, |ui| {
+                        save_as |= kit::menu_row(ui, Icon::PLUS, save_look::TITLE, "").clicked();
+                    });
+                    manage = kit::menu_row(ui, Icon::PALETTE, "All styles", "").clicked();
+                });
+                if save_as {
+                    self.open_save_look(ws, &shot);
                 }
-                if ui
-                    .button(if compact { "Manage" } else { "Manage skills" })
-                    .clicked()
-                {
-                    self.open_manage_skills();
+                if manage {
+                    self.open_skills();
                 }
                 part
             })
@@ -1067,19 +1186,20 @@ impl Services {
             Some(part) => project.style_parts.get(part).map(|source| source.name()),
             None => project.style.as_ref().map(|style| style.name.as_str()),
         };
+        // Cards the shape of the picture, within what a card can show.
+        let canvas = &project.canvas;
+        let shape = (canvas.width as f32 / canvas.height.max(1) as f32).clamp(0.8, 1.5);
         if self.style_cards.is_empty() && (only.is_none() || self.skills_busy) {
             if self.skills_busy {
                 ui.horizontal(|ui| {
                     crate::theme::busy(ui);
-                    ui.label("Checking installed styles…");
+                    ui.label("Checking styles");
                 });
             } else {
                 ui.label("No styles installed yet.");
             }
-            if only.is_none()
-                && let Some(job) = self.style_catalog_ui(ui, ws)
-            {
-                self.skill_job(ws, job);
+            if only.is_none() {
+                self.missing_looks(ui, ws, shape);
             }
             return None;
         }
@@ -1097,8 +1217,8 @@ impl Services {
             if let Some(part) = only {
                 if self.style_query.is_empty() {
                     ui.label(format!(
-                        "No installed style offers {}. Use Manage to add one.",
-                        section_label(part)
+                        "No style of yours has {}.",
+                        section_label(part).to_lowercase()
                     ));
                 } else {
                     ui.label("No matches for this part.");
@@ -1108,22 +1228,15 @@ impl Services {
                 }
                 return None;
             }
-            ui.label(
-                if self.style_filter == StyleFilter::Mixes && self.style_query.is_empty() {
-                    "No mixes yet. Save the parts you want to use again."
-                } else {
-                    "No styles match this search and category."
-                },
-            );
-            if ui.button("Show all styles").clicked() {
-                self.set_style_search(String::new(), false);
+            let icon = Icon::MAGNIFYING_GLASS;
+            if kit::empty(ui, icon, "Nothing by that name", Some("Show all")) {
+                self.set_style_search(String::new());
             }
             return None;
         }
         rows.cursor = rows.cursor.saturating_add_signed(nav.step).min(count - 1);
         let now = SystemTime::now();
         let mut action = None;
-        let stamp = RenderStamp::new(shot.revision, shot.at);
         let ready = !self.skills_busy;
         if nav.audition && ready {
             let skill = &self.my_skills[rows.items[rows.cursor]];
@@ -1136,285 +1249,219 @@ impl Services {
                 ));
             }
         }
-        // One scroll area also contains sources, catalog and Adjust. Reserve the complete
-        // card strip there, but only build controls for rows intersecting its viewport.
-        let short_card = compact || only.is_some();
-        let (thumb, padding) = if short_card { (78.0, 4) } else { (108.0, 6) };
-        let height = thumb + 2.0 * (f32::from(padding) + 1.0);
-        let gap = ui.spacing().item_spacing.y;
-        let stride = height + gap;
-        let (strip, _) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), count as f32 * stride - gap),
-            egui::Sense::hover(),
-        );
-        let row_rect = |i: usize| {
-            egui::Rect::from_min_size(
-                strip.min + egui::vec2(0.0, i as f32 * stride),
-                egui::vec2(strip.width(), height),
-            )
-        };
-        if nav.step != 0 || nav.audition {
-            ui.scroll_to_rect(row_rect(rows.cursor), None);
-        }
-        let clip = ui.clip_rect();
-        let first = ((clip.top() - strip.top()) / stride).floor() as usize;
-        let last = (((clip.bottom() - strip.top()) / stride).ceil() as usize).min(count);
+        let reveal = (nav.step != 0 || nav.audition).then_some(rows.cursor);
         let previews = &mut self.library_previews;
-        for row in first..last {
-            let skill = &self.my_skills[rows.items[row]];
-            let card = &self.style_cards[&skill.name];
+        let (skills, style_cards) = (&self.my_skills, &self.style_cards);
+        let apply = |skill: &skills::InstalledSkill| match only {
+            Some(part) => StyleAction::Section(skill.name.clone(), skill.dir.clone(), part),
+            None => StyleAction::Apply(skill.name.clone(), skill.dir.clone()),
+        };
+        let mut style_card = |ui: &mut egui::Ui, row: usize| {
+            let skill = &skills[rows.items[row]];
+            let card = &style_cards[&skill.name];
             let is_applied = applied == Some(skill.name.as_str());
-            let mut slot = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt(("style", &skill.name, only))
-                    .max_rect(row_rect(row)),
-            );
-            egui::Frame::new()
-                .fill(BG_RAISED)
-                .stroke(egui::Stroke::new(1.0, if nav.focused && row == rows.cursor { ACCENT } else { LINE }))
-                .corner_radius(CARD_RADIUS)
-                .inner_margin(egui::Margin::same(padding))
-                .show(&mut slot, |ui| {
-                    if short_card {
-                        ui.spacing_mut().interact_size.y = 22.0;
-                        ui.spacing_mut().button_padding.y = 3.0;
+            let note = if !card.available() {
+                "Needs newer VeeCut"
+            } else if is_applied {
+                if only.is_some() {
+                    "Last used"
+                } else {
+                    "Applied"
+                }
+            } else if let Some(part) = only {
+                card.part_detail(part)
+            } else if card.is_new(now) {
+                "New"
+            } else {
+                ""
+            };
+            let can_apply = card.available() && ready;
+            let shown = kit::Card::new(&card.title)
+                .note(note)
+                .detail(&card.facts)
+                .selected(tried == Some(skill.dir.as_path()))
+                .without_plus()
+                .show(ui, |ui, area| {
+                    if let (Some(part @ ("music" | "sfx")), Some(pack)) = (only, &card.pack) {
+                        // Sound does not change the still: say what to listen for
+                        // instead of drawing the same frame for every card.
+                        audio_tile(ui, area, pack, part);
+                    } else {
+                        previews.style(ui, area, ws, Some(&shot), skill, card, only);
                     }
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal_top(|ui| {
-                        let can_apply = card.available() && ready;
-                        let width = (ui.available_width() - 154.0).clamp(56.0, 112.0);
-                        let (area, picture) = ui.allocate_exact_size(
-                            egui::vec2(width, thumb),
-                            if can_apply {
-                                egui::Sense::drag()
-                            } else {
-                                egui::Sense::hover()
-                            },
-                        );
-                        ui.painter().rect_filled(area, 4.0, crate::theme::BG_APP);
-                        let start_drag = |ui: &egui::Ui, section| {
-                            egui::DragAndDrop::set_payload(
-                                ui.ctx(),
-                                StyleDrop {
-                                    name: skill.name.clone(),
-                                    pack: Arc::clone(card.pack.as_ref().expect("only available styles drag")),
-                                    title: card.title.clone(),
-                                    dir: skill.dir.clone(),
-                                    revision: shot.revision,
-                                    section,
-                                },
-                            );
-                        };
-                        if can_apply {
-                            if picture.drag_started() {
-                                start_drag(ui, only);
-                            }
-                            picture
-                                .on_hover_cursor(egui::CursorIcon::Grab)
-                                .on_hover_text(if only.is_some() {
-                                    "Drag onto the picture to try this part without saving."
-                                } else {
-                                    "Drag onto the picture to apply this style."
-                                });
-                        }
-                        let displayed = card.pack.as_ref().is_some_and(|pack| {
-                            if let Some(part @ ("music" | "sfx")) = only {
-                                // Audio doesn't change the still. Show what to listen for
-                                // instead of decoding the very same frame for every result.
-                                audio_tile(ui, area, pack, part);
-                                return true;
-                            }
-                            has_footage
-                                && previews.image(
-                                    ui,
-                                    area,
-                                    ws,
-                                    PreviewKey::Style(&skill.name, Some(stamp), only),
-                                    |previews| PreviewSource::Live {
-                                        project: previews.project(&shot),
-                                        dir: shot.dir.to_path_buf(),
-                                        skill: skill.dir.clone(),
-                                        pack: Arc::clone(pack),
-                                        only,
-                                        at: shot.at,
-                                    },
-                                )
-                        });
-                        if !displayed {
-                            paint_palette(ui, area, &card.colors);
-                        }
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 4.0;
-                            ui.horizontal(|ui| {
-                                let badge = if is_applied {
-                                    Some((if only.is_some() { "Last used" } else { "Applied" }, OK))
-                                } else if card.is_mix() {
-                                    Some(("Mix", ACCENT))
-                                } else if card.is_new(now) {
-                                    Some(("New", ACCENT))
-                                } else {
-                                    None
-                                };
-                                if let Some((text, color)) = badge {
-                                    ui.label(egui::RichText::new(text).small().color(color));
-                                }
-                                ui.add(
-                                    egui::Label::new(egui::RichText::new(&card.title).strong())
-                                        .truncate(),
-                                )
-                                .on_hover_text(&card.title);
-                            });
-                            if !short_card {
-                                ui.add(egui::Label::new(egui::RichText::new(&card.facts).small().weak()).truncate())
-                                    .on_hover_text(&card.facts);
-                            }
-                            if !card.available() {
-                                card.show_unavailable(ui);
-                                return;
-                            }
-                            ui.add_enabled_ui(ready, |ui| {
-                                ui.horizontal(|ui| {
-                                    if ui
-                                        .button("Try")
-                                        .on_hover_text("Preview without changing the edit.")
-                                        .clicked()
-                                    {
-                                        action = Some(StyleAction::Try(
-                                            card.title.clone(),
-                                            skill.dir.clone(),
-                                            only,
-                                        ));
-                                    }
-                                    let label = if is_applied { "Reapply" } else { "Apply" };
-                                    if ui
-                                        .button(label)
-                                        .on_hover_text(if only.is_some() {
-                                            "Change only this part. Undo takes it back."
-                                        } else if card.is_mix() {
-                                            "Use just the saved parts. Undo takes them back together."
-                                        } else {
-                                            "Use the full style. Undo takes it back."
-                                        })
-                                        .clicked()
-                                    {
-                                        action = Some(match only {
-                                            Some(part) => StyleAction::Section(skill.name.clone(), skill.dir.clone(), part),
-                                            None => StyleAction::Apply(skill.name.clone(), skill.dir.clone()),
-                                        });
-                                    }
-                                });
-                                let picked = ui.horizontal(|ui| {
-                                    let picked = if only.is_none() && !card.sections.is_empty() {
-                                        section_menu(ui, &card.sections)
-                                    } else { None };
-                                    card.info(ui, skill, only);
-                                    if let Some(part) = only {
-                                        let detail = card.part_detail(part);
-                                        ui.add(egui::Label::new(egui::RichText::new(detail).small().color(ACCENT)).truncate())
-                                            .on_hover_text(detail);
-                                    }
-                                    picked
-                                }).inner;
-                                if let Some(pick) = picked {
-                                    match pick {
-                                        PartPick::Drag(part) => start_drag(ui, Some(part)),
-                                        PartPick::Try(part) => {
-                                            action = Some(StyleAction::Try(
-                                                card.title.clone(),
-                                                skill.dir.clone(),
-                                                Some(part),
-                                            ))
-                                        }
-                                        PartPick::Apply(part) => {
-                                            action = Some(StyleAction::Section(
-                                                skill.name.clone(),
-                                                skill.dir.clone(),
-                                                part,
-                                            ))
-                                        }
-                                    }
-                                }
-                            });
-                        });
-                    });
+                    if nav.focused && row == rows.cursor {
+                        let ring = egui::Stroke::new(1.5, ACCENT);
+                        let inside = egui::StrokeKind::Inside;
+                        ui.painter().rect_stroke(area, CARD_RADIUS, ring, inside);
+                    }
                 });
+            let drag = |ui: &egui::Ui, section| {
+                egui::DragAndDrop::set_payload(
+                    ui.ctx(),
+                    StyleDrop {
+                        name: skill.name.clone(),
+                        pack: Arc::clone(card.pack.as_ref().expect("only available styles drag")),
+                        title: card.title.clone(),
+                        dir: skill.dir.clone(),
+                        revision: shot.revision,
+                        section,
+                    },
+                );
+            };
+            let tries = |section| StyleAction::Try(card.title.clone(), skill.dir.clone(), section);
+            if can_apply {
+                if shown.card.drag_started() {
+                    drag(ui, only);
+                }
+                if shown.add {
+                    action = Some(apply(skill));
+                } else if shown.card.clicked() {
+                    action = Some(tries(only));
+                }
+            }
+            kit::card_menu(ui, &shown.card, &card.title, |ui| {
+                if !card.available() {
+                    card.show_unavailable(ui);
+                    card.info(ui, skill, only);
+                    return;
+                }
+                ui.add_enabled_ui(ready, |ui| {
+                    if kit::menu_row(ui, Icon::PLAY, "Try", "").clicked() {
+                        action = Some(tries(only));
+                    }
+                    let words = if is_applied { "Reapply" } else { "Apply" };
+                    if kit::menu_row(ui, Icon::CHECK, words, "").clicked() {
+                        action = Some(apply(skill));
+                    }
+                    if only.is_none()
+                        && !card.sections.is_empty()
+                        && let Some(pick) = section_menu(ui, &card.sections)
+                    {
+                        match pick {
+                            PartPick::Drag(part) => drag(ui, Some(part)),
+                            PartPick::Try(part) => action = Some(tries(Some(part))),
+                            PartPick::Apply(part) => {
+                                action = Some(StyleAction::Section(
+                                    skill.name.clone(),
+                                    skill.dir.clone(),
+                                    part,
+                                ))
+                            }
+                        }
+                    }
+                });
+                card.info(ui, skill, only);
+            });
+        };
+        let mine = rows.mine;
+        let mut save = false;
+        if mine > 0 {
+            ui.horizontal(|ui| {
+                ui.heading("Mine");
+                let right = egui::Layout::right_to_left(egui::Align::Center);
+                ui.with_layout(right, |ui| {
+                    let tool = kit::icon_button(Icon::PLUS, save_look::TITLE);
+                    save = ui.add_enabled(ready, tool).clicked();
+                });
+            });
+            ui.push_id("mine", |ui| {
+                let reveal = reveal.filter(|row| *row < mine);
+                kit::card_grid_from(ui, 128.0, mine, shape, reveal, &mut style_card);
+            });
+            ui.add_space(8.0);
+            ui.heading("Styles");
         }
-        if only.is_none()
-            && self.style_filter != StyleFilter::Mixes
-            && self.style_query.is_empty()
-            && let Some(job) = self.style_catalog_ui(ui, ws)
-        {
-            self.skill_job(ws, job);
+        let reveal = reveal.and_then(|row| row.checked_sub(mine));
+        kit::card_grid_from(ui, 128.0, count - mine, shape, reveal, |ui, row| {
+            style_card(ui, mine + row)
+        });
+        if save {
+            self.open_save_look(ws, &shot);
+        }
+        if only.is_none() && self.style_query.is_empty() {
+            self.missing_looks(ui, ws, shape);
         }
         action
     }
 
-    pub(super) fn style_catalog_ui(
+    /// The styles from VeeCut that are not installed, under those that are.
+    fn missing_looks(&mut self, ui: &mut egui::Ui, ws: &Workspace, shape: f32) {
+        let missing: Vec<&'static skills::StyleEntry> = skills::style_catalog()
+            .iter()
+            .filter(|entry| !self.has_catalog_style(&entry.name))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        ui.add_space(8.0);
+        ui.weak("More from VeeCut");
+        if let Some(job) = self.offered_looks(ui, ws, shape, &missing) {
+            self.skill_job(ws, job);
+        }
+    }
+
+    /// Styles from VeeCut, one click each to install.
+    pub(super) fn offered_looks(
         &mut self,
         ui: &mut egui::Ui,
         ws: &Workspace,
+        shape: f32,
+        looks: &[&'static skills::StyleEntry],
     ) -> Option<SkillJob> {
-        let mut any = false;
         let mut install = None;
-        for entry in skills::style_catalog() {
-            if self.my_skills.iter().any(|skill| {
-                skill.has_look
-                    && (skill.name == entry.name
-                        || matches!(&skill.origin, skills::Origin::Catalog(repo)
-                     if repo.strip_prefix("veecut/") == Some(entry.name.as_str())))
-            }) {
-                continue;
+        let have: Vec<bool> = looks
+            .iter()
+            .map(|entry| self.has_catalog_style(&entry.name))
+            .collect();
+        let (previews, busy) = (&mut self.library_previews, self.skills_busy);
+        kit::card_grid_from(ui, 128.0, looks.len(), shape, None, |ui, i| {
+            let entry = looks[i];
+            let newer = entry
+                .requires
+                .iter()
+                .any(|cap| !look::CAPS.contains(&cap.as_str()));
+            let kinds: Vec<_> = entry.kinds.iter().map(|kind| kind.label()).collect();
+            let detail = match kinds.is_empty() {
+                true => "Any video".to_owned(),
+                false => kinds.join(", "),
+            };
+            let note = match (have[i], newer) {
+                (true, _) => "Added",
+                (_, true) => "Needs newer VeeCut",
+                _ => "Get",
+            };
+            let mut card = kit::Card::new(&entry.title).note(note).detail(&detail);
+            let can = !have[i] && !newer;
+            if !can {
+                card = card.without_plus();
             }
-            if !any {
-                ui.separator();
-                ui.heading("Styles from VeeCut");
-                any = true;
-            }
-            ui.group(|ui| {
-                ui.strong(&entry.title);
-                if !entry.preview.is_empty() {
-                    let (area, _) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), 96.0),
-                        egui::Sense::hover(),
-                    );
-                    self.library_previews.image(
-                        ui,
-                        area,
-                        ws,
-                        PreviewKey::Style(&entry.name, None, None),
-                        |_| PreviewSource::Catalog(entry),
-                    );
-                }
-                if !entry.genre.is_empty() {
-                    ui.small(style_title(&entry.genre));
-                }
-                if entry.kinds.is_empty() {
-                    ui.small("Any video");
-                } else {
-                    ui.small(
-                        entry
-                            .kinds
-                            .iter()
-                            .map(|kind| kind.label())
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                    );
-                }
-                if entry
-                    .requires
-                    .iter()
-                    .any(|cap| !look::CAPS.contains(&cap.as_str()))
-                {
-                    ui.colored_label(WARN, "Needs a newer VeeCut");
-                } else if ui
-                    .add_enabled(!self.skills_busy, egui::Button::new("Install"))
-                    .clicked()
-                {
+            ui.add_enabled_ui(!busy && can, |ui| {
+                let shown = card.show(ui, |ui, area| {
+                    if entry.preview.is_empty() {
+                        return;
+                    }
+                    let key = PreviewKey::Style(&entry.name, None, None);
+                    let picture =
+                        previews.image(ui, area, ws, key, |_| PreviewSource::Catalog(entry));
+                    if let Some(picture) = picture {
+                        kit::cover(ui, area, &picture);
+                    }
+                });
+                if shown.once() {
                     install = Some(SkillJob::Add(format!("veecut:{}", entry.name)));
                 }
             });
-        }
+        });
         install
+    }
+
+    pub(super) fn has_catalog_style(&self, name: &str) -> bool {
+        self.my_skills.iter().any(|skill| {
+            skill.has_look
+                && (skill.name == name
+                    || matches!(&skill.origin, skills::Origin::Catalog(repo)
+                        if repo.strip_prefix("veecut/") == Some(name)))
+        })
     }
 
     /// Keep the same handle for an unchanged definition, even across an unrelated install.
@@ -1454,7 +1501,10 @@ impl Services {
 
     pub(crate) fn stale_style(&mut self) {
         self.refresh_due = true;
-        self.notice = Some(("The style changed or was removed. Nothing was applied. Try it again after the library refreshes.".into(), true));
+        self.notice = Some((
+            "That style changed or is gone, so nothing was applied. Try again in a moment.".into(),
+            true,
+        ));
     }
 
     /// A CLI edit can land between frames, even before the agent reports completion.
@@ -1505,161 +1555,12 @@ impl Services {
     }
 
     pub(crate) fn style_dialog_open(&self) -> bool {
-        self.style_dialog.is_some() || self.save_mix.is_some()
+        self.style_dialog.is_some() || self.save_look.is_some()
     }
 
     pub(crate) fn close_style_dialog(&mut self) {
         self.style_dialog = None;
-        self.save_mix = None;
-    }
-
-    pub(crate) fn open_mix(&mut self, ws: &Workspace, shot: &StyleShot<'_>) {
-        let project = self.library_previews.project(shot);
-        let (tx, rx) = mpsc::channel();
-        let dir = shot.dir.to_owned();
-        let ws = ws.clone();
-        thread::spawn(move || {
-            let capture = look::MixCapture::new(&ws, &project, &dir);
-            let selected = capture
-                .sections()
-                .into_iter()
-                .filter(|&part| part != "overlays" && project.style_parts.contains_key(part))
-                .map(str::to_owned)
-                .collect();
-            let _ = tx.send((capture, selected));
-            crate::wake();
-        });
-        self.save_mix = Some(MixDialog {
-            revision: shot.revision,
-            rx,
-            capture: None,
-            parts: Vec::new(),
-            selected: Vec::new(),
-            name: String::new(),
-            description: String::new(),
-        });
-    }
-
-    fn mix_window(
-        &mut self,
-        ctx: &egui::Context,
-        ws: &Workspace,
-        revision: Option<ProjectRevision>,
-    ) {
-        let Some(dialog) = &mut self.save_mix else {
-            return;
-        };
-        if revision != Some(dialog.revision) {
-            self.save_mix = None;
-            self.notice = Some((
-                "The edit changed. Open Save mix again to use the current settings.".into(),
-                true,
-            ));
-            return;
-        }
-        if !dialog.ready() {
-            match dialog.rx.try_recv() {
-                Ok((capture, selected)) => {
-                    dialog.parts = capture.sections();
-                    dialog.selected = selected;
-                    if dialog.selected.is_empty() {
-                        dialog.selected.push("captions".into());
-                    }
-                    dialog.capture = Some(capture);
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.save_mix = None;
-                    self.notice = Some((
-                        "Could not read the style mix. Open Save mix to try again.".into(),
-                        true,
-                    ));
-                    return;
-                }
-                Err(mpsc::TryRecvError::Empty) => {}
-            }
-        }
-        let response = egui::Modal::new(egui::Id::unique("save_style_mix")).show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() - 64.0).clamp(260.0, 484.0));
-            ui.label(egui::RichText::new("Save style mix").text_style(crate::theme::title()));
-            ui.label("Choose what to reuse on other edits. Everything else stays as it is.");
-            let name = ui.add(
-                egui::TextEdit::singleline(&mut dialog.name)
-                    .hint_text("Name, for example evening-news")
-                    .desired_width(f32::INFINITY),
-            );
-            let title = dialog.name.trim();
-            let duplicate = self
-                .my_skills
-                .iter()
-                .any(|skill| skill.name.eq_ignore_ascii_case(title));
-            let valid = !title.is_empty() && skills::validate_name(title).is_ok();
-            if duplicate {
-                ui.colored_label(WARN, "That name is already in use. Choose another.");
-            } else if !title.is_empty() && !valid {
-                ui.colored_label(
-                    WARN,
-                    "Use a new name like evening-news, without spaces or slashes.",
-                );
-            }
-            ui.add(
-                egui::TextEdit::singleline(&mut dialog.description)
-                    .hint_text("When to use it (optional)")
-                    .desired_width(f32::INFINITY),
-            );
-            ui.separator();
-            egui::ScrollArea::vertical()
-                .max_height((ctx.content_rect().height() - 218.0).max(140.0))
-                .show(ui, |ui| dialog.choices(ui));
-            ui.separator();
-            let can_save = valid
-                && !duplicate
-                && dialog.ready()
-                && !self.skills_busy
-                && !dialog.selected.is_empty();
-            ui.horizontal(|ui| {
-                let save = ui.add_enabled(can_save, primary("Save mix")).clicked();
-                let cancel = ui.button("Cancel").clicked();
-                ui.weak(format!("{} selected", dialog.selected.len()));
-                (
-                    save || can_save
-                        && name.lost_focus()
-                        && ui.input(|i| i.key_pressed(egui::Key::Enter)),
-                    cancel,
-                )
-            })
-            .inner
-        });
-        let (save, cancel) = response.inner;
-        if cancel || response.should_close() {
-            self.save_mix = None;
-        } else if save
-            && let Some(dialog) = self.save_mix.take()
-            && let Some(capture) = dialog.capture
-        {
-            match capture.select(&dialog.selected) {
-                Err(e) => self.notice = Some((format!("{e:#}"), true)),
-                Ok(pack) => {
-                    let name = dialog.name.trim().to_owned();
-                    let description = if dialog.description.trim().is_empty() {
-                        format!(
-                            "Reuse {} without replacing other style parts.",
-                            pack.sections().join(", ")
-                        )
-                    } else {
-                        dialog.description.trim().to_owned()
-                    };
-                    self.set_style_search(name.clone(), true);
-                    self.skill_job(
-                        ws,
-                        SkillJob::New {
-                            name,
-                            description,
-                            look: Some(pack),
-                        },
-                    );
-                }
-            }
-        }
+        self.save_look = None;
     }
 
     pub(crate) fn style_dialog(
@@ -1668,8 +1569,8 @@ impl Services {
         ws: &Workspace,
         revision: Option<ProjectRevision>,
     ) -> Option<(String, PathBuf, look::ApplyInput)> {
-        if self.save_mix.is_some() {
-            self.mix_window(ctx, ws, revision);
+        if self.save_look.is_some() {
+            self.save_look_window(ctx, ws, revision);
             return None;
         }
         let dialog = self.style_dialog.as_mut()?;
@@ -1677,14 +1578,14 @@ impl Services {
             self.style_dialog = None;
             return None;
         }
-        let response = egui::Modal::new(egui::Id::new("apply_style")).show(ctx, |ui| {
+        let response = crate::kit::modal(ctx, "apply_style").show(ctx, |ui| {
             ui.heading(format!("Apply {}", dialog.title));
             egui::ScrollArea::vertical()
                 .max_height(360.0)
                 .show(ui, |ui| dialog.edit(ui));
             ui.horizontal(|ui| {
                 (
-                    ui.add(primary("Apply")).clicked(),
+                    ui.add(crate::kit::filled("Apply")).clicked(),
                     ui.button("Cancel").clicked(),
                 )
             })
@@ -1700,70 +1601,6 @@ impl Services {
             self.style_dialog = None;
         }
         None
-    }
-}
-
-pub(super) struct MixDialog {
-    revision: ProjectRevision,
-    rx: mpsc::Receiver<(look::MixCapture, Vec<String>)>,
-    capture: Option<look::MixCapture>,
-    parts: Vec<&'static str>,
-    selected: Vec<String>,
-    name: String,
-    description: String,
-}
-
-impl MixDialog {
-    pub(super) fn ready(&self) -> bool {
-        self.capture.is_some()
-    }
-
-    fn choices(&mut self, ui: &mut egui::Ui) {
-        let Some(capture) = &self.capture else {
-            ui.horizontal(|ui| {
-                crate::theme::busy(ui);
-                ui.label("Checking reusable parts…");
-            });
-            return;
-        };
-        egui::Grid::new("save_mix_parts")
-            .num_columns(2)
-            .min_row_height(24.0)
-            .spacing(egui::vec2(18.0, 2.0))
-            .show(ui, |ui| {
-                for &part in &self.parts {
-                    let mut selected = self.selected.iter().any(|p| p == part);
-                    if ui.checkbox(&mut selected, section_label(part)).changed() {
-                        if selected {
-                            self.selected.push(part.to_owned());
-                        } else {
-                            self.selected.retain(|p| p != part);
-                        }
-                    }
-                    let detail = match part {
-                        "canvas" => "Background colour, not frame size",
-                        "look" => "Colour and tone",
-                        "captions" => "Caption design, not the transcript",
-                        "text" => "Text formatting, not the words",
-                        "clips" => "First visual clip’s treatment, fit and motion",
-                        "transitions" => "Cut pattern and timing",
-                        "overlays" => "Includes the words on fixed style overlays",
-                        "music" => "Original kit loop and level",
-                        "sfx" => "Kit sounds at text entrances and cuts",
-                        _ => unreachable!(),
-                    };
-                    if part == "overlays" {
-                        ui.colored_label(WARN, detail);
-                    } else {
-                        ui.weak(detail);
-                    }
-                    ui.end_row();
-                }
-            });
-        for (part, why) in &capture.unavailable {
-            ui.colored_label(WARN, format!("{}: {why}", section_label(part)));
-        }
-        ui.small("Uses applied settings, not a temporary preview. No footage, audio or font files are copied.");
     }
 }
 
@@ -1946,91 +1783,39 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "starts Studio services; run with an isolated VEECUT_HOME"]
-    fn save_mix_checks_revision_and_writes_the_selected_parts_from_the_dialog() {
-        use egui::{Event, Pos2};
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = Workspace::init(tmp.path()).unwrap();
-        let mut services = Services::new(&ws.root);
-        let project = Project::new(
-            "Draft",
-            VideoKind::Vlog,
-            veecut_engine::project::Canvas::square(),
-        );
-        let shot = StyleShot {
-            project: &project,
-            dir: tmp.path(),
-            revision: (1, 3),
-            at: 0.0,
-        };
+    fn a_first_cut_shows_the_pictures_the_first_screen_read() {
+        let name = "a_first_cut_shows_the_pictures_the_first_screen_read";
+        if !super::super::isolated(module_path!(), name) {
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let ws = Workspace::init(&home.join("videos")).unwrap();
+        let canvas = veecut_engine::project::Canvas::vertical();
+        let (dir, mut project) = ws.create_project("Trip", VideoKind::Vlog, canvas).unwrap();
+        for name in ["given.png", "found.png"] {
+            std::fs::write(home.join(name), "x").unwrap();
+            project.assets.push(veecut_engine::project::Asset {
+                id: name.into(),
+                path: home.join(name),
+                kind: AssetKind::Image,
+                role: Default::default(),
+                duration: 0.0,
+                width: 9,
+                height: 16,
+                fps: 0.0,
+                has_audio: false,
+            });
+        }
         let ctx = egui::Context::default();
-        crate::theme::apply(&ctx);
-        let frame = |s: &mut Services, events| {
-            s.poll(&ctx, &ws);
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        Pos2::ZERO,
-                        egui::vec2(738.0, 492.0),
-                    )),
-                    events,
-                    ..Default::default()
-                },
-                |_| {
-                    s.style_dialog(&ctx, &ws, Some(shot.revision));
-                },
-            );
-            output.textures_delta.clear();
-            output.shapes
+        let picture = ctx.load_texture("given", egui::ColorImage::example(), Default::default());
+        let mut services = Services::new(&ws.root);
+        services.know_files(7, &dir, &project, vec![(home.join("given.png"), picture)]);
+        let shows = |name: &str| {
+            let key = egui::Id::unique(PreviewKey::File(7, &home.join(name)));
+            let mut kept = services.library_previews.cache.iter();
+            kept.any(|(known, picture)| *known == key && picture.is_some())
         };
-        let click = |s: &mut Services, label: &str| {
-            let shapes = frame(s, vec![]);
-            let pos = shapes
-                .iter()
-                .find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(t) if t.galley.text() == label => {
-                        Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("missing {label}"));
-            let press = |pressed| Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            frame(s, vec![Event::PointerMoved(pos), press(true)]);
-            frame(s, vec![press(false)]);
-        };
-        services.open_mix(&ws, &shot);
-        services.style_dialog(&ctx, &ws, Some((1, 4)));
-        assert!(!services.style_dialog_open());
-        assert!(services.notice.as_ref().unwrap().0.contains("edit changed"));
-        services.open_mix(&ws, &shot);
-        let start = std::time::Instant::now();
-        while !services.library_previews_ready() || !services.styles_ready() {
-            assert!(start.elapsed() < Duration::from_secs(15));
-            frame(&mut services, vec![]);
-            thread::yield_now();
-        }
-        frame(&mut services, vec![]);
-        click(&mut services, "Name, for example evening-news");
-        frame(&mut services, vec![Event::Text("portable".into())]);
-        click(&mut services, "Colour look");
-        click(&mut services, "Save mix");
-        assert!(!services.style_dialog_open());
-        while !services.styles_ready() {
-            assert!(start.elapsed() < Duration::from_secs(20));
-            services.poll(&ctx, &ws);
-            thread::yield_now();
-        }
-        for root in ws.skill_dirs() {
-            let saved = look::load(&root.join("portable")).unwrap();
-            assert!(saved.parts_only);
-            assert_eq!(saved.sections(), ["look", "captions"]);
-        }
-        assert!(services.look_skills().any(|s| s.name == "portable"));
+        assert!(shows("given.png") && !shows("found.png"));
     }
 
     #[test]
@@ -2091,7 +1876,7 @@ mod tests {
             })
             .map(|(label, _)| label.as_str())
             .collect();
-        assert_eq!(options, ["Canvas", "Captions"]);
+        assert_eq!(options, ["Background", "Captions"]);
         let caption = labels
             .iter()
             .find(|(label, _)| label == "Captions")
@@ -2156,36 +1941,26 @@ mod tests {
         assert_eq!(
             options,
             [
-                "Canvas",
-                "Colour look",
+                "Background",
+                "Color",
                 "Captions",
-                "Text styles",
-                "Clip look",
+                "Text",
+                "Clips",
                 "Transitions",
-                "Overlays",
+                "Layers",
                 "Music",
-                "Sound effects",
+                "Sounds",
             ]
         );
     }
 
     #[test]
     fn packs_without_kinds_are_any_video_not_suited_to_current_kind() {
-        assert!(!StyleFilter::ForThisVideo.includes(&[], VideoKind::Explainer, false));
-        assert!(StyleFilter::AnyVideo.includes(&[], VideoKind::Explainer, false));
-        assert!(StyleFilter::ForThisVideo.includes(
-            &[VideoKind::Explainer],
-            VideoKind::Explainer,
-            false
-        ));
-        assert!(StyleFilter::TalkingHead.includes(
-            &[VideoKind::Documentary],
-            VideoKind::Explainer,
-            false
-        ));
-        assert!(StyleFilter::ForThisVideo.includes(&[], VideoKind::Explainer, true));
-        assert!(StyleFilter::Mixes.includes(&[], VideoKind::Explainer, true));
-        assert!(!StyleFilter::Mixes.includes(&[], VideoKind::Explainer, false));
+        let now = VideoKind::Explainer;
+        assert!(!StyleFilter::ForThisVideo.includes(&[], now));
+        assert!(StyleFilter::AnyVideo.includes(&[], now));
+        assert!(StyleFilter::ForThisVideo.includes(&[now], now));
+        assert!(StyleFilter::TalkingHead.includes(&[VideoKind::Documentary], now));
         assert_eq!(style_title("veecut-editorial"), "Editorial");
     }
 
@@ -2286,6 +2061,7 @@ mod tests {
                                     revision: (1, 0),
                                     at: 0.0,
                                 },
+                                None,
                                 nav,
                             );
                         });
@@ -2306,9 +2082,9 @@ mod tests {
                     };
                     let y = row_y(if i < 32 { "Preset 000" } else { "Preset 255" });
                     if i == 31 {
-                        // Scroll by actual rows: compact cards are shorter, and the catalog
-                        // below the last installed style can fill more than a whole screen.
-                        bottom = (row_y("Preset 001") - y) * 254.0;
+                        // Scroll by actual rows, two cards to each: the catalog below the last
+                        // installed style can fill more than a whole screen.
+                        bottom = (row_y("Preset 002") - y) * 127.0;
                     }
                     if i < 32 {
                         samples.push(elapsed);

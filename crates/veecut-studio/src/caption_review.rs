@@ -1,4 +1,5 @@
-//! Compare the first caption track with the transcript before replacing any words.
+//! Listen again: the captions as they are next to those that what is said would give, before any
+//! word is replaced.
 use super::*;
 use crate::timeline::fine_clock;
 use veecut_engine::{
@@ -41,7 +42,7 @@ impl Proposal {
     fn new(project: &Project, dir: &Path) -> Result<Self> {
         anyhow::ensure!(
             !Transcript::paths(dir)?.is_empty(),
-            "This edit has no transcript. Delete its captions and use Add captions to make one."
+            "VeeCut has not listened to this edit. Remove its captions and add them again."
         );
         let transcripts = recipes::heard(dir, project).context("Could not read the transcript")?;
         anyhow::ensure!(
@@ -106,38 +107,30 @@ impl Proposal {
 
     fn show(&mut self, ui: &mut egui::Ui, project: &Project, first_pass: bool) {
         let old = captions::current(project);
-        if old.is_empty() {
-            ui.label("Create captions from the spoken words kept in this edit.");
-        } else {
-            ui.colored_label(theme::WARN, "Rebuilding replaces the first caption track, including manual edits. Undo restores it.");
+        if !old.is_empty() {
+            let words = if self.matching > 0 {
+                "These take the place of your captions. Tick what should stay as it is."
+            } else {
+                "These take the place of your captions."
+            };
+            ui.add(egui::Label::new(egui::RichText::new(words).color(theme::TEXT_MUTED)).wrap());
         }
-        if self.matching > 0 {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!(
-                    "Matching pages kept: {} of {}",
-                    self.kept, self.matching
-                ));
-                if self.matching > 1 {
-                    let keep = self.kept != self.matching;
-                    if ui
-                        .small_button(if keep {
-                            "Keep all matching"
-                        } else {
-                            "Use transcript"
-                        })
-                        .clicked()
-                    {
-                        self.keep_matching(keep);
-                    }
+        if self.matching > 1 {
+            ui.horizontal(|ui| {
+                ui.label(format!("{} of {} stay", self.kept, self.matching));
+                let keep = self.kept != self.matching;
+                let words = if keep { "Keep all" } else { "Keep none" };
+                if ui.small_button(words).clicked() {
+                    self.keep_matching(keep);
                 }
             });
         }
         if project.captions.mode == CaptionMode::Off {
-            ui.label("Captions are off. Choose a mode in Caption settings to show them.");
+            ui.label("Captions are hidden. Choose a style to show them.");
         }
         ui.columns(2, |cols| {
-            cols[0].strong(format!("Current ({})", old.len()));
-            cols[1].strong(format!("From transcript ({})", self.pages.len()));
+            cols[0].strong(format!("Now ({})", old.len()));
+            cols[1].strong(format!("New ({})", self.pages.len()));
         });
         ui.separator();
         let gap = ui.spacing().item_spacing.y;
@@ -179,7 +172,7 @@ impl Proposal {
                                 if ui
                                     .checkbox(&mut row.keep, "Keep")
                                     .on_hover_text(
-                                        "Keep this page’s current words, word timing and emphasis.",
+                                        "Keep these words, their times and what is marked.",
                                     )
                                     .changed()
                                 {
@@ -236,15 +229,22 @@ impl Studio {
             self.style_trial.is_none(),
             "Apply or cancel the style preview first."
         );
-        anyhow::ensure!(
-            !self.services.agent_busy,
-            "Wait for the agent to finish before rebuilding captions."
-        );
-        let project = doc.project.clone();
+        anyhow::ensure!(!self.services.agent_busy, "Wait for the agent to finish.");
+        let (ws, project) = (self.workspace.clone(), doc.project.clone());
         let dir = doc.dir().to_owned();
+        // Nothing is downloaded without a word about its size, which Add captions has.
+        let ready = self.readiness.result.as_ref();
+        let able = |ready: &Readiness| ready.speech.is_none() && ready.download.is_none();
+        let listen = ready.is_some_and(|ready| ready.as_ref().is_ok_and(able));
         self.caption_review = Some(Review {
             revision: doc.revision,
-            job: Job::spawn(move |_| Proposal::new(&project, &dir)),
+            job: Job::spawn_cancellable(move |tell, stop| {
+                if listen {
+                    // Clips that came later have no words yet. The others are not heard twice.
+                    recipes::listen(&ws, &dir, &project, stop, tell)?;
+                }
+                Proposal::new(&project, &dir)
+            }),
         });
         if self.playback.playing {
             self.invalidate_preview();
@@ -260,46 +260,42 @@ impl Studio {
         if first_pass {
             review.job.poll();
         }
-        let modal = egui::Modal::new(egui::Id::unique("caption_review")).show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() - 56.0).clamp(280.0, 650.0));
-            ui.label(egui::RichText::new("Review captions").text_style(theme::title()));
+        let width = ctx.content_rect().width().clamp(320.0, 690.0) - 40.0;
+        let dialog = crate::kit::dialog(ctx, "New captions", width, |ui| {
             let mut can_apply = false;
             match &mut review.job.result {
-                None => {
-                    ui.label("Building pages from the transcript…");
-                    ctx.request_repaint_after(Duration::from_millis(35));
-                }
+                None => review.job.show(ui, "Listening"),
                 Some(Err(error)) => {
-                    ui.label(error.as_str());
+                    crate::kit::finding(ui, crate::kit::Tone::Bad, error, |_| {});
                 }
                 Some(Ok(_)) if doc.revision != review.revision => {
-                    ui.label("The edit changed. Close this review and rebuild again.");
+                    ui.label("The edit changed meanwhile. Close this and listen again.");
                 }
                 Some(Ok(plan)) if plan.changes == 0 => {
-                    ui.label("The caption words and timing already match. Nothing to replace.");
+                    ui.label("Your captions are up to date.");
                 }
                 Some(Ok(plan)) => {
                     plan.show(ui, &doc.project, first_pass);
                     if plan.changes == plan.kept {
-                        ui.label("All current pages kept. Nothing to replace.");
+                        ui.label("All of them stay. There is nothing to replace.");
                     } else {
                         can_apply = !self.services.agent_busy && doc.locked.is_none();
                     }
                 }
             }
-            ui.separator();
-            ui.horizontal(|ui| {
-                let apply = can_apply && ui.add(theme::primary("Rebuild captions")).clicked();
-                (
-                    apply,
-                    ui.button(if can_apply { "Cancel" } else { "Close" })
-                        .clicked(),
-                )
+            if review.job.result.is_none() {
+                return (false, false);
+            }
+            crate::kit::buttons(ui, |ui| {
+                let button = crate::kit::filled("Replace captions");
+                let apply = can_apply && ui.add(button).clicked();
+                let words = if can_apply { "Cancel" } else { "Close" };
+                (apply, ui.button(words).clicked())
             })
-            .inner
         });
-        let (apply, cancel) = modal.inner;
-        if cancel || modal.should_close() {
+        let stopped = review.job.cancelling() && review.ready();
+        let (apply, cancel) = dialog.inner;
+        if cancel || dialog.close || stopped {
             self.caption_review = None;
         } else if apply {
             let revision = review.revision;
@@ -326,10 +322,11 @@ impl Studio {
                                 self.selection.remove(&page.id);
                             }
                         }
-                        self.post_status(StatusKind::Success, format!("Rebuilt {count} caption pages. Undo restores the previous captions."));
+                        let said = format!("{count} captions. Undo brings the old ones back.");
+                        self.post_status(StatusKind::Success, said);
                     }
                 }
-                Err(error) => self.notice(format!("Could not rebuild captions: {error:#}")),
+                Err(error) => self.notice(format!("Could not replace the captions: {error:#}")),
             }
         }
     }
@@ -374,7 +371,7 @@ mod tests {
                 confidence: None,
             }],
         };
-        captions::apply(&mut project, &t).unwrap();
+        captions::apply(&mut project, std::slice::from_ref(&t)).unwrap();
         let mut doc = Document {
             project,
             path: dir.join(PROJECT_FILE),

@@ -1,6 +1,6 @@
 //! The open project and its undo history. Saves and reloads go through here because the CLI and
 //! agents edit the same file.
-use veecut_engine::{project::Access, workspace::Conflict};
+use veecut_engine::{derive, project::Access, workspace::Conflict};
 
 use super::*;
 use crate::services::StyleShot;
@@ -62,15 +62,22 @@ impl Document {
         Ok(true)
     }
 
-    pub(super) fn restore_note(&mut self, before: &Project, after: &Project) -> Result<()> {
-        if &self.project != after {
-            anyhow::bail!("The project changed after this note. Undo the newer edits first.");
-        }
+    /// Puts `project` in place of the edit, as one undo step. False when it is the same.
+    pub(super) fn replace(&mut self, project: &Project) -> Result<bool> {
         self.apply(&[Op::Set {
             path: "/".into(),
-            value: json!(before),
-        }])?;
-        Ok(())
+            value: json!(project),
+        }])
+    }
+
+    /// How many edits were made since the edit was `then`. None when nobody knows any more: it was
+    /// in another session, or more than a hundred edits ago.
+    pub(super) fn edits_since(&self, then: &Project) -> Option<usize> {
+        if self.project == *then {
+            return Some(0);
+        }
+        let at = self.undo.iter().rposition(|old| old == then)?;
+        Some(self.undo.len() - at)
     }
 
     fn undo(&mut self, redo: bool) -> bool {
@@ -96,16 +103,29 @@ impl Document {
 
 impl Studio {
     /// Applies `changes` as one undo step. False when nothing changed.
-    pub(super) fn apply(&mut self, changes: Vec<Op>) -> bool {
+    pub(super) fn apply(&mut self, mut changes: Vec<Op>) -> bool {
         let Some(doc) = &mut self.document else {
             return false;
         };
+        // In another shape, a clip that follows somebody shows its whole picture again.
+        let shape = |op: &Op| matches!(op, Op::Set { path, .. } if path.starts_with("/canvas"));
+        if changes.iter().any(shape) {
+            let mut next = doc.project.clone();
+            if ops::apply_all(&mut next, &changes).is_ok()
+                && let Ok((whole, _)) = derive::let_go(&self.workspace, doc.dir(), &next)
+            {
+                changes.extend(derive::changes(&next, &whole));
+            }
+        }
+        let changes = self.picture.keep_clear(&doc.project, changes);
+        let changes = timeline::edit::with_room(&doc.project, changes);
         match doc.apply(&changes) {
             Ok(true) => {
                 if let Some(old) = doc.undo.last() {
-                    self.timeline.landed(old, &doc.project, false);
+                    let moments = self.timeline.landed(old, &doc.project, false);
+                    self.notes.edited(&moments);
                 }
-                self.notices.clear_change();
+                self.ask.edited();
                 self.selection.retain(|id| doc.project.find(id).is_some());
                 self.playhead = self.playhead.min(doc.project.duration());
                 self.autosave_failed = false;
@@ -114,11 +134,34 @@ impl Studio {
                 true
             }
             Ok(false) => false,
-            Err(error) => {
+            // Why a project from a newer VeeCut stays as it is was written for a person.
+            Err(error) if doc.locked.is_some() => {
                 self.notice(format!("{error:#}"));
                 false
             }
+            Err(error) => {
+                let says = format!("That does not work {}.", on_what(&doc.project, &changes));
+                self.notice_as(says, &error);
+                false
+            }
         }
+    }
+
+    /// Puts what is still being typed or dragged into the edit: a value in the inspector, words on
+    /// the picture, an open caption and the project's name. Whatever saves, exports, reads or
+    /// replaces the edit for somebody does this first.
+    pub(super) fn finish_typing(&mut self) {
+        if let Some(ctx) = &self.context {
+            let held = inspector::take_draft(ctx);
+            self.apply(held);
+        }
+        if let Some(doc) = &self.document
+            && let Some(words) = self.picture.finish_typing(&doc.project)
+        {
+            self.apply(vec![words]);
+        }
+        self.finish_line();
+        self.finish_rename();
     }
 
     pub(super) fn undo(&mut self, redo: bool) {
@@ -128,13 +171,16 @@ impl Studio {
         if doc.undo(redo) {
             let old = if redo { &doc.undo } else { &doc.redo };
             if let Some(old) = old.last() {
-                self.timeline.landed(old, &doc.project, false);
+                let moments = self.timeline.landed(old, &doc.project, false);
+                self.notes.edited(&moments);
             }
-            self.notices.clear_change();
+            self.ask.edited();
             self.selection.retain(|id| doc.project.find(id).is_some());
             self.playhead = self.playhead.min(doc.project.duration());
             self.autosave_failed = false;
             self.invalidate_preview();
+            self.queue_waveforms();
+            self.follow_request(redo);
         }
     }
 
@@ -173,59 +219,68 @@ impl Studio {
             return Ok(());
         }
         let loaded = self.workspace.load_project(doc.dir())?;
+        if loaded.revision == doc.base {
+            // Nobody else wrote it, so an edit that is not saved yet stays and is saved later.
+            doc.modified = modified;
+            return Ok(());
+        }
         loaded.project.validate()?;
+        let next = loaded.project;
+        let same = next == doc.project;
+        // While this cannot be kept, the next save must still find that the file is another one.
+        let kept = match doc.dirty {
+            Some(_) if !same => Some(doc.keep_unsaved()?),
+            _ => None,
+        };
         doc.modified = modified;
         doc.base = loaded.revision;
         doc.locked = locked(loaded.access);
-        let next = loaded.project;
-        if next == doc.project {
+        if same {
             return Ok(());
         }
-        let unsaved = doc.dirty.is_some();
-        // While a note runs, the changes are the agent's. `finish_note` names it at the end.
-        let who = if self.services.agent_busy {
-            "The agent"
-        } else {
-            "Outside Studio"
-        };
-        let mut message = format!(
-            "{who}: {}",
-            notes::change_lines(&doc.project, &next).join(". ")
-        );
-        if doc.dirty.is_some() {
-            let recovery = doc.keep_unsaved()?;
-            message = format!(
-                "Project updated outside Studio. Your unsaved edit is in {}",
-                recovery.display()
-            );
+        let old = std::mem::replace(&mut doc.project, next);
+        // An agent saves many times for one request. Undo takes the request back in one step.
+        let running = self.services.agent_busy && self.notes.working().is_some();
+        if !(running && self.notes.landed) {
+            if doc.undo.len() == 100 {
+                doc.undo.remove(0);
+            }
+            doc.undo.push(old.clone());
         }
-        if doc.undo.len() == 100 {
-            doc.undo.remove(0);
-        }
-        doc.undo.push(std::mem::replace(&mut doc.project, next));
+        self.notes.landed = running;
         doc.redo.clear();
         doc.dirty = None;
         doc.revision += 1;
-        let moments = doc
-            .undo
-            .last()
-            .map(|old| self.timeline.landed(old, &doc.project, true));
+        self.show_landing(&old);
+        if let Some(kept) = kept {
+            let kept = kept.display();
+            self.post_status(
+                StatusKind::Warning,
+                format!("Another program changed this project. Your unsaved edit is in {kept}"),
+            );
+        } else if !running {
+            self.changed_outside(&old);
+        }
+        Ok(())
+    }
+
+    /// Someone else's edit has taken the place of `old`: the timeline shows what is new, and the
+    /// playhead stays on the same moment of the footage, where playback goes on.
+    pub(super) fn show_landing(&mut self, old: &Project) {
+        let Some(doc) = &self.document else { return };
+        let moments = self.timeline.landed(old, &doc.project, true);
+        for note in self.notes.rows.iter_mut() {
+            if note.state == notes::State::Queued {
+                note.follow(&moments);
+            }
+        }
         self.selection.retain(|id| doc.project.find(id).is_some());
-        // The playhead stays on the same moment of the footage, and playback goes on from there.
         let at = self.playback.position().unwrap_or(self.playhead);
-        self.playhead = moments
-            .map_or(at, |moments| moments.follow(at))
-            .min(doc.project.duration());
+        self.playhead = moments.follow(at).min(doc.project.duration());
         self.resume =
             self.playback.playing && self.playback.whole && self.playhead < doc.project.duration();
         self.invalidate_preview();
         self.queue_waveforms();
-        if unsaved {
-            self.post_status(StatusKind::Warning, message);
-        } else {
-            self.post_change(message, None);
-        }
-        Ok(())
     }
 
     /// Saves 800 ms after the last edit. After a failure it waits for the next edit instead of
@@ -245,6 +300,28 @@ impl Studio {
     }
 }
 
+/// "on this text", when `changes` are about one item.
+fn on_what(project: &Project, changes: &[Op]) -> String {
+    let item = |change: &Op| match change {
+        Op::Trim { item, .. }
+        | Op::Move { item, .. }
+        | Op::Delete { item }
+        | Op::Duplicate { item }
+        | Op::SetSpeed { item, .. }
+        | Op::Patch { item, .. } => project.find(item),
+        _ => None,
+    };
+    let mut places = changes.iter().map(item);
+    match places.next().flatten() {
+        Some((track, index)) if places.all(|place| place == Some((track, index))) => {
+            let track = &project.tracks[track];
+            let thing = crate::changes::thing(project, track, &track.items[index]);
+            format!("on this {thing}")
+        }
+        _ => "here".into(),
+    }
+}
+
 /// The key a newer VeeCut wrote into the project that this build would drop on save.
 pub(super) fn locked(access: Access) -> Option<String> {
     match access {
@@ -260,19 +337,6 @@ pub(super) fn locked_message(field: &str) -> String {
     )
 }
 
-/// Writes an auto-edit's receipt into the project it made. `recipes::edit` already does this
-/// before it returns, so CLI and agent drafts have the same markers. A second call skips lines
-/// already stored. Markers stay off the timeline (`at` -1) and are part of the draft, not an
-/// undo step Studio takes back.
-pub(super) fn store_report(
-    ws: &Workspace,
-    dir: &Path,
-    summary: &[String],
-    review: &[String],
-) -> Result<()> {
-    veecut_engine::recipes::save_edit_receipt(ws, dir, summary, review)
-}
-
 pub(super) fn mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
@@ -280,13 +344,14 @@ pub(super) fn mtime(path: &Path) -> Option<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use veecut_engine::recipes::save_edit_receipt;
 
     #[test]
-    fn note_undo_restores_pre_run_edit_without_overwriting_later_edits() {
-        let before = Project::new("Before", VideoKind::default(), Canvas::square());
-        let after = Project::new("After", VideoKind::default(), Canvas::square());
+    fn later_edits_are_counted_back_to_the_edit_a_request_left() {
+        let project = |name: &str| Project::new(name, VideoKind::default(), Canvas::square());
+        let (before, after) = (project("Before"), project("After"));
         let mut doc = Document {
-            project: after.clone(),
+            project: before.clone(),
             path: PathBuf::new(),
             modified: None,
             base: [0; 32],
@@ -296,16 +361,25 @@ mod tests {
             undo: Vec::new(),
             redo: Vec::new(),
         };
-        doc.apply(&[Op::Set {
-            path: "/name".into(),
-            value: json!("Newer"),
-        }])
-        .unwrap();
-        assert!(doc.restore_note(&before, &after).is_err());
-        assert_eq!(doc.project.name, "Newer");
+        assert!(doc.replace(&after).unwrap());
+        assert_eq!(doc.edits_since(&after), Some(0));
+        for (n, name) in ["One", "Two"].into_iter().enumerate() {
+            doc.apply(&[Op::Set {
+                path: "/name".into(),
+                value: json!(name),
+            }])
+            .unwrap();
+            assert_eq!(doc.edits_since(&after), Some(n + 1));
+        }
+        assert_eq!(doc.edits_since(&project("Another session")), None);
+        // Undo and redo do not count as edits of their own.
         assert!(doc.undo(false));
-        doc.restore_note(&before, &after).unwrap();
+        assert_eq!(doc.edits_since(&after), Some(1));
+        // Going back is one step, which Undo takes back.
+        doc.replace(&before).unwrap();
         assert_eq!(doc.project, before);
+        assert!(doc.undo(false));
+        assert_eq!(doc.project.name, "One");
     }
 
     #[test]
@@ -362,7 +436,7 @@ mod tests {
             "Possible retake kept at 17.00-19.00s of the source.".into(),
             "Caption hidden at timeline 2.0 s.".into(),
         ];
-        store_report(&ws, &dir, &[], &review).unwrap();
+        save_edit_receipt(&ws, &dir, &[], &review, &[]).unwrap();
         let mut doc = document(Project::load(&path).unwrap());
         assert!(
             doc.undo.is_empty(),
@@ -426,7 +500,7 @@ mod tests {
             "receipt: Talking head, short at 1080x1920, 21.5 s, 6 clips".to_string(),
         ];
         let review = ["Automatic hook: \"Hi!\". Check that it works as the opener.".to_string()];
-        store_report(&ws, &dir, &summary, &review).unwrap();
+        save_edit_receipt(&ws, &dir, &summary, &review, &[]).unwrap();
 
         let project = Project::load(&dir.join(PROJECT_FILE)).unwrap();
         let stored: Vec<&str> = project

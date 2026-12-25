@@ -91,6 +91,19 @@ struct Piece {
 pub(crate) struct Moments(Vec<Piece>);
 
 impl Moments {
+    /// The other way: from a time in the new edit to the same moment in the old one.
+    pub fn back(&self) -> Self {
+        let turned = self.0.iter().map(|piece| Piece {
+            from: piece.start,
+            to: piece.end,
+            start: piece.from,
+            end: piece.to,
+        });
+        let mut pieces: Vec<_> = turned.collect();
+        pieces.sort_by(|a, b| a.from.total_cmp(&b.from));
+        Self(pieces)
+    }
+
     pub fn follow(&self, at: f64) -> f64 {
         let Some(last) = self.0.last() else { return at };
         if at >= last.to {
@@ -223,13 +236,15 @@ fn main_track<'a>(
     // The end of the last kept stretch, while nothing new came after it.
     let mut last = Some(0.0);
     let mut latest: f64 = 0.0;
+    // In a crossfade the clip before goes on under this one.
+    let overlap = |item: &Item| item.clip().map_or(0.0, |clip| clip.overlap());
     for item in &new.main().items {
         let Some(was) = origin(new.main(), item) else {
             last = None;
             continue;
         };
         let piece = piece(was, item);
-        if piece.from < latest - SAME {
+        if piece.from < latest - overlap(was).max(overlap(item)) - SAME {
             swapped.insert(item.id.clone());
         }
         if let Some(end) = last {
@@ -312,6 +327,10 @@ fn only_cut(was: &Item, item: &Item) -> bool {
                     && (a.volume, a.muted, a.opacity) == (b.volume, b.muted, b.opacity)
                     && (a.fit, a.focus, a.frame) == (b.fit, b.focus, b.frame)
                     && a.grade == b.grade
+                    // It can take a transition off or make it shorter, but brings none.
+                    && b.transition.as_ref().is_none_or(|new| {
+                        a.transition.as_ref().is_some_and(|old| old.kind == new.kind)
+                    })
             }
             (ItemBody::Caption(a), ItemBody::Caption(b)) => a
                 .words
@@ -474,6 +493,61 @@ mod tests {
         // A marker or a new name moves nothing.
         let (_, diff) = after(&old, &[patch("/name", "Other".into())]);
         assert!(diff.landing.is_none() && diff.changed.is_empty());
+    }
+
+    #[test]
+    fn after_a_crossfade_only_what_changed_is_marked() {
+        let patch = |id: &str, patch: serde_json::Value| Op::Patch {
+            item: id.into(),
+            patch,
+        };
+        let fade = serde_json::json!({ "kind": "crossfade", "duration": 0.5 });
+        let title = Op::AddText {
+            text: "Space weather".into(),
+            start: 5.0,
+            duration: 2.0,
+            preset: Default::default(),
+            position: None,
+            style: None,
+            anim_in: None,
+            anim_out: None,
+            track: None,
+        };
+        // A clip gets longer to go on under the next one. That alone is not what was asked for.
+        let both = [
+            patch("clip-0", serde_json::json!({ "duration": 4.5 })),
+            patch(
+                "clip-1",
+                serde_json::json!({ "duration": 4.5, "transition": fade, "over_still": false }),
+            ),
+            patch(
+                "clip-2",
+                serde_json::json!({ "transition": fade, "over_still": false }),
+            ),
+        ];
+        let (old, diff) = after(&edit(), &both);
+        assert_eq!(
+            diff.changed,
+            HashSet::from(["clip-1".into(), "clip-2".into()])
+        );
+        let ends = |project: &Project, n: usize| project.main().items[n].end();
+        assert!(
+            ends(&old, 0) > old.main().items[1].start + 0.4,
+            "they overlap"
+        );
+        let (new, diff) = after(&old, std::slice::from_ref(&title));
+        let titles = new.track_of_kind(TrackKind::Text).unwrap();
+        let added = new.tracks[titles].items[0].id.clone();
+        assert_eq!(diff.changed, HashSet::from([added]));
+        assert!(diff.seams.is_empty());
+        // Clips that change places are still told apart from ones that overlap.
+        let first = Op::Move {
+            item: "clip-2".into(),
+            start: None,
+            track: None,
+            index: Some(0),
+        };
+        assert!(!after(&old, &[first]).1.changed.is_empty());
     }
 
     #[test]

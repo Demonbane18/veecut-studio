@@ -14,30 +14,42 @@ use serde::{Deserialize, Serialize};
 use crate::project::AssetKind;
 use crate::render::hdr::{self, Hdr};
 
-static FFMPEG: LazyLock<Result<PathBuf, String>> = LazyLock::new(|| {
-    let path = find_tool("VEECUT_FFMPEG", "ffmpeg").ok_or("ffmpeg is not installed. Install it (macOS: brew install ffmpeg, Windows: winget install Gyan.FFmpeg, Linux: your package manager), or set VEECUT_FFMPEG to its path.")?;
-    let version = run(Command::new(&path).arg("-version")).unwrap_or_default();
-    match too_old(&String::from_utf8_lossy(&version)) {
-        Some(version) => Err(format!(
-            "{} is version {version}, and VeeCut needs ffmpeg 5.1 or newer. Update it (macOS: brew upgrade ffmpeg, Windows: winget upgrade Gyan.FFmpeg, Linux: your package manager or a build from ffmpeg.org), or set VEECUT_FFMPEG to a newer one.",
-            path.display()
-        )),
-        None => Ok(path),
+static FFMPEG: Mutex<Option<PathBuf>> = Mutex::new(None);
+static FFPROBE: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// What `find` finds, kept for this run. As long as there is nothing it looks again, because VeeCut
+/// can fetch the programs meanwhile.
+fn known(
+    place: &Mutex<Option<PathBuf>>,
+    find: impl FnOnce() -> Result<PathBuf>,
+) -> Result<PathBuf> {
+    let mut place = place.lock().unwrap_or_else(|broken| broken.into_inner());
+    if let Some(path) = &*place {
+        return Ok(path.clone());
     }
-});
+    Ok(place.insert(find()?).clone())
+}
 
-static FFPROBE: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
-    find_tool("VEECUT_FFPROBE", "ffprobe").or_else(|| {
-        let ff = std::env::var_os("VEECUT_FFMPEG").map(PathBuf::from)?;
-        let probe = ff.with_file_name(format!("ffprobe{}", std::env::consts::EXE_SUFFIX));
-        probe.is_file().then_some(probe)
-    })
-});
-
-/// `ffmpeg` from `VEECUT_FFMPEG`, the PATH or the usual install folders. One that is too old for
-/// VeeCut is an error that says so.
+/// `ffmpeg` from `VEECUT_FFMPEG`, the PATH, the usual install folders or VeeCut's own
+/// ([`crate::ffmpeg`]). One that is too old for VeeCut is an error that says so.
 pub fn ffmpeg() -> Result<PathBuf> {
-    FFMPEG.clone().map_err(anyhow::Error::msg)
+    known(&FFMPEG, || {
+        let own = crate::ffmpeg::fetched("ffmpeg");
+        let Some(path) = find_tool("VEECUT_FFMPEG", "ffmpeg").or(own.clone()) else {
+            bail!(
+                "ffmpeg is not installed. Install it (macOS: brew install ffmpeg, Windows: winget install Gyan.FFmpeg, Linux: your package manager), let VeeCut fetch one for itself with `veecut doctor --ffmpeg`, or set VEECUT_FFMPEG to its path."
+            );
+        };
+        let version = run(Command::new(&path).arg("-version")).unwrap_or_default();
+        match too_old(&String::from_utf8_lossy(&version)) {
+            None => Ok(path),
+            Some(_) if own.as_ref().is_some_and(|own| *own != path) => Ok(own.expect("checked")),
+            Some(version) => bail!(
+                "{} is version {version}, and VeeCut needs ffmpeg 5.1 or newer. Update it (macOS: brew upgrade ffmpeg, Windows: winget upgrade Gyan.FFmpeg, Linux: your package manager or a build from ffmpeg.org), let VeeCut fetch one for itself with `veecut doctor --ffmpeg`, or set VEECUT_FFMPEG to a newer one.",
+                path.display()
+            ),
+        }
+    })
 }
 
 /// The version in `ffmpeg -version`'s answer when it is older than 5.1, which brought the
@@ -53,11 +65,20 @@ fn too_old(answer: &str) -> Option<&str> {
     (filters < (8, 44)).then(|| answer.split_whitespace().nth(2).unwrap_or("unknown"))
 }
 
-/// `ffprobe` from `VEECUT_FFPROBE`, next to ffmpeg, the PATH or the usual install folders.
+/// `ffprobe` from `VEECUT_FFPROBE`, the PATH, the usual install folders, next to `VEECUT_FFMPEG` or
+/// VeeCut's own.
 pub fn ffprobe() -> Result<PathBuf> {
-    FFPROBE
-        .clone()
-        .ok_or_else(|| anyhow!("ffprobe is not installed; it ships with ffmpeg"))
+    known(&FFPROBE, || {
+        let beside = || {
+            let ffmpeg = std::env::var_os("VEECUT_FFMPEG").map(PathBuf::from)?;
+            let probe = ffmpeg.with_file_name(format!("ffprobe{}", std::env::consts::EXE_SUFFIX));
+            probe.is_file().then_some(probe)
+        };
+        find_tool("VEECUT_FFPROBE", "ffprobe")
+            .or_else(beside)
+            .or_else(|| crate::ffmpeg::fetched("ffprobe"))
+            .context("ffprobe is not installed; it ships with ffmpeg")
+    })
 }
 
 /// A desktop app starts with a minimal PATH (macOS: /usr/bin:/bin:/usr/sbin:/sbin), so this
@@ -237,7 +258,10 @@ pub(crate) enum Frames {
 /// frame decodes again with [`Frames::UpTo`]. A file with none there either is an error that
 /// names it.
 pub(crate) fn picture_args(cmd: &mut Command, path: &Path, t: f64, frames: Frames, filter: &str) {
-    cmd.args(["-noaccurate_seek", "-ss", &format!("{:.6}", t.max(0.0))]);
+    // Every file opens at its start. From a JPEG asked for that, ffmpeg 9 reads no picture.
+    if t >= 1e-6 {
+        cmd.args(["-noaccurate_seek", "-ss", &format!("{t:.6}")]);
+    }
     cmd.arg("-i")
         .arg(path)
         .args(["-map", &format!("0:{PICTURE}"), "-vf"]);
@@ -347,6 +371,23 @@ fn rate(s: Option<&str>) -> Option<f64> {
 }
 
 const IMAGE_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "bmp", "tiff"];
+const VIDEO_EXTENSIONS: [&str; 8] = ["mp4", "mov", "m4v", "mkv", "webm", "avi", "mts", "mpg"];
+const AUDIO_EXTENSIONS: [&str; 7] = ["mp3", "wav", "m4a", "aac", "flac", "ogg", "aiff"];
+
+/// What a file is by its name, without opening it.
+pub fn kind_by_name(path: &Path) -> Option<AssetKind> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    let is = |list: &[&str]| list.contains(&extension.as_str());
+    if is(&VIDEO_EXTENSIONS) {
+        Some(AssetKind::Video)
+    } else if is(&IMAGE_EXTENSIONS) {
+        Some(AssetKind::Image)
+    } else if is(&AUDIO_EXTENSIONS) {
+        Some(AssetKind::Audio)
+    } else {
+        None
+    }
+}
 
 pub fn probe(path: &Path) -> Result<MediaInfo> {
     probe_with(path, &[])
@@ -379,6 +420,25 @@ fn probe_json(path: &Path, input_options: &[&str]) -> Result<ProbeJson> {
 fn probe_with(path: &Path, input_options: &[&str]) -> Result<MediaInfo> {
     if !path.is_file() {
         bail!("{} does not exist", path.display());
+    }
+    // A color file has no streams for ffprobe to read; reading its table is the check.
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cube"))
+    {
+        crate::render::grade_lut::read_cube(path)?;
+        return Ok(MediaInfo {
+            kind: AssetKind::Lut,
+            duration: 0.0,
+            width: 0,
+            height: 0,
+            fps: 0.0,
+            has_video: false,
+            has_audio: false,
+            audio_channels: 0,
+            audio_rate: 0,
+            audio_tracks: 0,
+        });
     }
     let json = probe_json(path, input_options)
         .with_context(|| format!("{} is not a media file ffmpeg can read", path.display()))?;
@@ -472,6 +532,16 @@ fn probe_with(path: &Path, input_options: &[&str]) -> Result<MediaInfo> {
 
 /// Decodes audio to mono f32 samples at `sample_rate`. `range` is (start, end) in source seconds.
 pub fn pcm_mono(path: &Path, sample_rate: u32, range: Option<(f64, f64)>) -> Result<Vec<f32>> {
+    pcm(path, sample_rate, 1, range)
+}
+
+/// [`pcm_mono`] with any number of channels, their samples in turn.
+pub(crate) fn pcm(
+    path: &Path,
+    sample_rate: u32,
+    channels: u32,
+    range: Option<(f64, f64)>,
+) -> Result<Vec<f32>> {
     let mut cmd = ffmpeg_command()?;
     if let Some((start, _)) = range {
         cmd.arg("-ss").arg(format!("{start:.6}"));
@@ -486,7 +556,7 @@ pub fn pcm_mono(path: &Path, sample_rate: u32, range: Option<(f64, f64)>) -> Res
         "-af",
         IN_TIME,
         "-ac",
-        "1",
+        &channels.to_string(),
         "-ar",
         &sample_rate.to_string(),
         "-f",
@@ -505,7 +575,11 @@ pub fn pcm_mono(path: &Path, sample_rate: u32, range: Option<(f64, f64)>) -> Res
 /// One frame of a video or image at source time `t`, scaled down to at most `max_width` pixels
 /// wide (aspect kept, even height). Past the picture's last frame it is that last frame.
 pub fn frame_rgba(path: &Path, t: f64, max_width: u32) -> Result<image::RgbaImage> {
-    let info = probe(path)?;
+    frame_of(path, &probe(path)?, t, max_width)
+}
+
+/// [`frame_rgba`] of a file that was probed already.
+pub fn frame_of(path: &Path, info: &MediaInfo, t: f64, max_width: u32) -> Result<image::RgbaImage> {
     if info.width == 0 || info.height == 0 {
         bail!("{} has no picture", path.display());
     }

@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- VeeCut: one long take, and the same take cut into clips. Together they are the V. -->
+  <defs>
+    <path id="tile" d="M 383.4 100 L 640.6 100 C 722.2 100 763 100 806.9 113.9 C 854.9 131.3 892.7 169.1 910.1 217.1 C 924 261 924 301.8 924 383.4 L 924 640.6 C 924 722.2 924 763 910.1 806.9 C 892.7 854.9 854.9 892.7 806.9 910.1 C 763 924 722.2 924 640.6 924 L 383.4 924 C 301.8 924 261 924 217.1 910.1 C 169.1 892.7 131.3 854.9 113.9 806.9 C 100 763 100 722.2 100 640.6 L 100 383.4 C 100 301.8 100 261 113.9 217.1 C 131.3 169.1 169.1 131.3 217.1 113.9 C 261 100 301.8 100 383.4 100 Z"/>
+    <path id="long" d="M 235 297.3 C 233 292.7 231.1 288.1 231.3 281.8 A 28 28 0 0 1 247.3 257.7 C 253 255 258 255 262.9 255 L 320.5 255 C 323.3 255 326.2 255 329.7 256 A 28 28 0 0 1 344.5 265.7 C 346.8 268.6 347.9 271.3 349 273.9 L 506.5 645 C 506.9 645.8 507.3 646.7 507.9 647.7 A 14 14 0 0 0 512.1 651.9 C 513.1 652.5 513.9 652.9 514.8 653.2 L 590.9 685.5 C 594.4 687 598 688.6 601.6 692 A 28 28 0 0 1 610.4 713.7 C 610.2 718.7 608.7 722.3 607.1 725.8 L 593.4 758.1 C 592.3 760.7 591.2 763.4 588.9 766.3 A 28 28 0 0 1 574.2 776 C 570.6 777 567.8 777 564.9 777 L 459.1 777 C 456.2 777 453.4 777 449.8 776 A 28 28 0 0 1 435.1 766.3 C 432.8 763.4 431.7 760.7 430.6 758.1 Z"/>
+    <path id="low" d="M 578 488.2 C 579.5 484.7 581 481.1 584.5 477.5 A 28 28 0 0 1 606.2 468.7 C 611.2 468.9 614.7 470.4 618.3 471.9 L 671.9 494.7 C 675.4 496.2 679 497.7 682.6 501.1 A 28 28 0 0 1 691.4 522.9 C 691.2 527.9 689.7 531.4 688.2 535 L 640.5 647.2 C 639 650.7 637.5 654.3 634.1 657.9 A 28 28 0 0 1 612.4 666.7 C 607.4 666.5 603.8 664.9 600.2 663.4 L 546.7 640.7 C 543.1 639.2 539.5 637.7 535.9 634.3 A 28 28 0 0 1 527.1 612.5 C 527.4 607.5 528.9 604 530.4 600.4 Z"/>
+    <path id="top" d="M 669 273.9 C 670.1 271.3 671.2 268.6 673.5 265.7 A 28 28 0 0 1 688.3 256 C 691.8 255 694.7 255 697.5 255 L 761.1 255 C 766 255 771 255 776.7 257.7 A 28 28 0 0 1 792.7 281.8 C 792.9 288.1 791 292.7 789 297.3 L 721.6 456.3 C 720 459.9 718.5 463.4 715.1 467.1 A 28 28 0 0 1 693.4 475.8 C 688.4 475.6 684.8 474.1 681.2 472.6 L 627.7 449.8 C 624.1 448.3 620.6 446.8 616.9 443.4 A 28 28 0 0 1 608.1 421.7 C 608.4 416.7 609.9 413.1 611.4 409.5 Z"/>
+    <g id="mark">
+      <use xlink:href="#long"/>
+      <use xlink:href="#low"/>
+      <use xlink:href="#top"/>
+    </g>
+    <clipPath id="in-tile"><use xlink:href="#tile"/></clipPath>
+    <clipPath id="in-long"><use xlink:href="#long"/></clipPath>
+    <clipPath id="in-low"><use xlink:href="#low"/></clipPath>
+    <clipPath id="in-top"><use xlink:href="#top"/></clipPath>
+
+    <linearGradient id="night" gradientUnits="userSpaceOnUse" x1="512" y1="100" x2="512" y2="924">
+      <stop offset="0" stop-color="#2C2940"/>
+      <stop offset=".5" stop-color="#1A1824"/>
+      <stop offset="1" stop-color="#0E0D14"/>
+    </linearGradient>
+    <linearGradient id="take" gradientUnits="userSpaceOnUse" x1="260.4" y1="255" x2="556.1" y2="777">
+      <stop offset="0" stop-color="#8D8BFE"/>
+      <stop offset=".5" stop-color="#945BFE"/>
+      <stop offset="1" stop-color="#C621D6"/>
+    </linearGradient>
+    <linearGradient id="low-clip" gradientUnits="userSpaceOnUse" x1="590" y1="459.9" x2="518.4" y2="628.7">
+      <stop offset="0" stop-color="#FD607E"/>
+      <stop offset="1" stop-color="#F22199"/>
+    </linearGradient>
+    <linearGradient id="top-clip" gradientUnits="userSpaceOnUse" x1="677" y1="255" x2="599.4" y2="437.8">
+      <stop offset="0" stop-color="#FFAF7E"/>
+      <stop offset="1" stop-color="#FE816E"/>
+    </linearGradient>
+    <!-- light from above, on the rim of the tile and the top of every piece -->
+    <linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="512" y1="100" x2="512" y2="924">
+      <stop offset="0" stop-color="#FFF" stop-opacity=".42"/>
+      <stop offset=".3" stop-color="#FFF" stop-opacity=".1"/>
+      <stop offset="1" stop-color="#FFF" stop-opacity=".05"/>
+    </linearGradient>
+    <linearGradient id="light" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFF" stop-opacity=".6"/>
+      <stop offset=".25" stop-color="#FFF" stop-opacity=".2"/>
+      <stop offset="1" stop-color="#FFF" stop-opacity="0"/>
+    </linearGradient>
+
+    <filter id="blur-9" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="9"/></filter>
+    <filter id="blur-13" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="13"/></filter>
+    <filter id="blur-30" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="30"/></filter>
+    <filter id="blur-70" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="70"/></filter>
+  </defs>
+  <use xlink:href="#tile" opacity=".32" transform="translate(0 12)" filter="url(#blur-13)"/>
+  <use xlink:href="#tile" fill="url(#night)"/>
+  <!-- the glow and the shadows of the mark stay on the tile -->
+  <g clip-path="url(#in-tile)">
+    <g opacity=".26" filter="url(#blur-70)">
+      <use xlink:href="#long" fill="url(#take)"/>
+      <use xlink:href="#low" fill="#E0209C"/>
+      <use xlink:href="#top" fill="#D61F9C"/>
+    </g>
+    <use xlink:href="#mark" fill="#05030C" opacity=".6" transform="translate(0 30)" filter="url(#blur-30)"/>
+    <use xlink:href="#mark" fill="#05030C" opacity=".45" transform="translate(0 8)" filter="url(#blur-9)"/>
+    <use xlink:href="#tile" fill="none" stroke="url(#rim)" stroke-width="6"/>
+  </g>
+  <use xlink:href="#long" fill="url(#take)" stroke="url(#light)" stroke-width="7" clip-path="url(#in-long)"/>
+  <use xlink:href="#low" fill="url(#low-clip)" stroke="url(#light)" stroke-width="7" clip-path="url(#in-low)"/>
+  <use xlink:href="#top" fill="url(#top-clip)" stroke="url(#light)" stroke-width="7" clip-path="url(#in-top)"/>
+</svg>

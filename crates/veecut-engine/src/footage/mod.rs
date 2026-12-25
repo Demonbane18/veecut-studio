@@ -1,4 +1,4 @@
-//! Free, licence-tracked footage and pictures: search, contact sheets, download and provenance.
+//! Free, licence-tracked footage, pictures, music and sounds: search, contact sheets, download and provenance.
 //!
 //! Providers: NASA Image and Video Library, Wikimedia Commons, Internet Archive, Openverse (all
 //! keyless) and Pexels (only with `PEXELS_API_KEY`). Every candidate carries its licence and a
@@ -13,6 +13,7 @@ mod openverse;
 mod pexels;
 mod rights;
 mod sheet;
+pub(crate) mod wikipedia;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -27,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::media;
 use crate::ops::{self, Op};
-use crate::project::{AssetKind, AssetRole, Project, Source};
+use crate::project::{AssetKind, AssetRole, Backdrop, Project, Source};
 use crate::workspace::Workspace;
 
 pub use sheet::contact_sheet;
@@ -37,6 +38,8 @@ pub use sheet::contact_sheet;
 pub const VIDEO_CAP: u64 = 150 * 1024 * 1024;
 /// Largest picture file `fetch` downloads.
 pub const IMAGE_CAP: u64 = 40 * 1024 * 1024;
+/// Largest music or sound file `fetch` downloads: half an hour of good MP3.
+pub const AUDIO_CAP: u64 = 80 * 1024 * 1024;
 
 /// Wikimedia asks every client for a descriptive User-Agent with a contact.
 const USER_AGENT: &str = "VeeCutStudio/0.1 (https://github.com/Demonbane18/veecut-studio)";
@@ -102,6 +105,12 @@ impl Provider {
             })
     }
 
+    /// Whether it has music and sounds.
+    pub fn has_audio(self) -> bool {
+        matches!(self, Provider::Openverse | Provider::Commons)
+    }
+
+    /// Asks for sounds only where [`Provider::has_audio`].
     fn search(self, query: &str, kind: Option<MediaKind>, count: usize) -> Result<Vec<Candidate>> {
         let list = match self {
             Provider::Nasa => nasa::search(query, kind, count),
@@ -131,6 +140,43 @@ impl Provider {
 pub enum MediaKind {
     Image,
     Video,
+    Music,
+    /// A sound effect.
+    Sound,
+}
+
+impl MediaKind {
+    /// Something to hear, not to see.
+    pub fn is_audio(self) -> bool {
+        matches!(self, MediaKind::Music | MediaKind::Sound)
+    }
+
+    /// The id of a music or sound file with what it is in front, `music/123`: no provider can tell
+    /// a song from a sound effect by the file, so what it was found as is what it is.
+    fn audio_id(self, id: &str) -> String {
+        match self {
+            MediaKind::Sound => format!("sound/{id}"),
+            _ => format!("music/{id}"),
+        }
+    }
+
+    /// What [`MediaKind::audio_id`] made, apart again. `None` is a picture or a video.
+    fn of_audio(id: &str) -> Option<(MediaKind, &str)> {
+        match id.split_once('/')? {
+            ("music", id) => Some((MediaKind::Music, id)),
+            ("sound", id) => Some((MediaKind::Sound, id)),
+            _ => None,
+        }
+    }
+
+    /// The most bytes a file of this kind may have.
+    pub(crate) fn cap(self) -> u64 {
+        match self {
+            MediaKind::Video => VIDEO_CAP,
+            MediaKind::Image => IMAGE_CAP,
+            MediaKind::Music | MediaKind::Sound => AUDIO_CAP,
+        }
+    }
 }
 
 /// One search result.
@@ -141,13 +187,17 @@ pub struct Candidate {
     pub provider: Provider,
     pub kind: MediaKind,
     pub title: String,
+    /// What else its page says of it: a description, categories, tags. Only for choosing.
+    #[serde(skip)]
+    pub about: String,
     /// The page that describes the file.
     pub page_url: String,
+    /// A small picture of it. For music and sounds the file itself, to listen to it first.
     pub thumb_url: String,
     /// Pixels; 0 when the provider does not say before download.
     pub width: u32,
     pub height: u32,
-    /// Seconds; 0 for pictures or when unknown before download.
+    /// Seconds; 0 for pictures, or when unknown before download.
     pub duration: f64,
     /// VeeCut's short form: "public domain", "CC0", "CC BY 4.0", "Pexels License", "unknown"...
     pub license: String,
@@ -161,7 +211,10 @@ pub struct Candidate {
 impl Candidate {
     /// Fills the licence fields from any licence text (see [`rights::classify`]).
     fn set_rights(&mut self, text: &str) {
-        let r = rights::classify(text);
+        let r = match self.kind.is_audio() {
+            true => rights::classify_audio(text),
+            false => rights::classify(text),
+        };
         self.license = r.license;
         self.flag = r.flag.is_some();
         self.flag_reason = r.flag;
@@ -210,6 +263,7 @@ impl Candidate {
             provider,
             kind,
             title: String::new(),
+            about: String::new(),
             page_url: String::new(),
             thumb_url: String::new(),
             width: 0,
@@ -232,7 +286,7 @@ pub fn check_pexels_key(key: &str) -> Result<bool> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchOptions {
-    /// Pictures, videos, or both (`None`).
+    /// `None` is pictures and videos. Music and sounds are only found when asked for.
     pub kind: Option<MediaKind>,
     /// Empty means [`Provider::available`].
     pub providers: Vec<Provider>,
@@ -265,11 +319,19 @@ pub fn search(query: &str, opts: &SearchOptions) -> Result<SearchResult> {
         !query.is_empty(),
         "say what to look for, for example \"rocket launch\""
     );
-    let providers = if opts.providers.is_empty() {
+    let mut providers = if opts.providers.is_empty() {
         Provider::available()
     } else {
         opts.providers.clone()
     };
+    let audio = opts.kind.is_some_and(MediaKind::is_audio);
+    if audio {
+        providers.retain(|p| p.has_audio());
+        ensure!(
+            !providers.is_empty(),
+            "music and sounds come from openverse and commons; leave the other providers out"
+        );
+    }
     let count = opts.per_provider.clamp(1, 20);
     let answers: Vec<(Provider, Result<Vec<Candidate>>)> = std::thread::scope(|s| {
         let jobs: Vec<_> = providers
@@ -292,6 +354,8 @@ pub fn search(query: &str, opts: &SearchOptions) -> Result<SearchResult> {
             Ok(list) => out.candidates.extend(
                 list.into_iter()
                     .filter(|c| opts.kind.is_none_or(|k| k == c.kind))
+                    // There is enough music that needs nothing but a credit.
+                    .filter(|c| !(audio && c.flag))
                     .filter(|c| seen.insert(c.id.clone()))
                     .take(count),
             ),
@@ -364,17 +428,14 @@ pub fn fetch(ws: &Workspace, id: &str) -> Result<Fetched> {
     let (mut candidate, urls) = provider.resolve(key)?;
     ensure!(
         !urls.is_empty(),
-        "{id} has no file VeeCut can download (it wants jpg, png or webp pictures and mp4, webm or ogv videos); pick another candidate"
+        "{id} has no file VeeCut can download (it wants jpg, png or webp pictures, mp4, webm or ogv videos, and mp3, ogg, flac, m4a or wav sound); pick another candidate"
     );
-    let cap = match candidate.kind {
-        MediaKind::Video => VIDEO_CAP,
-        MediaKind::Image => IMAGE_CAP,
-    };
+    let cap = candidate.kind.cap();
     let part = dir.join(format!("{stem}.part"));
     let mut errors = Vec::new();
     let mut got = None;
     for url in &urls {
-        match download(url, &part, cap, candidate.kind, false, None, None) {
+        match download_found(url, &part, cap, candidate.kind) {
             Ok(ext) => {
                 got = Some(ext);
                 break;
@@ -415,7 +476,6 @@ pub fn fetch(ws: &Workspace, id: &str) -> Result<Fetched> {
 }
 
 /// Downloads a generated result with the same caps, signature and probe checks as found media.
-/// Unlike footage search, generation accepts HTTPS only, including every redirect.
 pub(crate) fn fetch_generated(
     ws: &Workspace,
     id: &str,
@@ -432,10 +492,7 @@ pub(crate) fn fetch_generated(
     let dir = download_dir(ws)?;
     let stem = format!("higgsfield-{}", file_safe(id));
     let part = dir.join(format!("{stem}.part"));
-    let cap = match kind {
-        MediaKind::Image => IMAGE_CAP,
-        MediaKind::Video => VIDEO_CAP,
-    };
+    let cap = kind.cap();
     let result = (|| {
         let ext = download(url, &part, cap, kind, true, Some(stop), Some(deadline))?;
         ensure!(
@@ -458,6 +515,7 @@ fn check_download(path: &Path, kind: MediaKind) -> Result<media::MediaInfo> {
     let want = match kind {
         MediaKind::Image => AssetKind::Image,
         MediaKind::Video => AssetKind::Video,
+        MediaKind::Music | MediaKind::Sound => AssetKind::Audio,
     };
     match media::probe(path) {
         Ok(info) if info.kind == want => Ok(info),
@@ -471,7 +529,7 @@ fn check_download(path: &Path, kind: MediaKind) -> Result<media::MediaInfo> {
     }
 }
 
-fn sidecar_path(file: &Path) -> PathBuf {
+pub(crate) fn sidecar_path(file: &Path) -> PathBuf {
     let mut name = file.as_os_str().to_owned();
     name.push(".source.json");
     PathBuf::from(name)
@@ -581,18 +639,29 @@ pub fn source_op(project: &Project, asset: &str, source: &Source) -> Result<Op> 
     })
 }
 
-/// Asset ids that clips on any track use.
+/// Asset ids the edit shows or plays: clips on any track, a picture backdrop and the files
+/// filters read.
 pub fn used_assets(project: &Project) -> BTreeSet<&str> {
-    project
-        .tracks
-        .iter()
-        .flat_map(|t| &t.items)
-        .filter_map(|i| i.clip())
+    let clips = || {
+        project
+            .tracks
+            .iter()
+            .flat_map(|t| &t.items)
+            .filter_map(|i| i.clip())
+    };
+    let backdrop = match &project.canvas.backdrop {
+        Some(Backdrop::Image { asset }) => Some(asset.as_str()),
+        _ => None,
+    };
+    let filters = clips().map(|c| &c.filter).chain([&project.look.filter]);
+    clips()
         .map(|c| c.asset.as_str())
+        .chain(backdrop)
+        .chain(filters.filter_map(|filter| filter.as_ref()?.lut()))
         .collect()
 }
 
-/// Flagged sources nobody approved that the project's clips use.
+/// Flagged sources nobody approved that the edit uses.
 pub fn blocking_sources(project: &Project) -> Vec<(String, Source)> {
     let used = used_assets(project);
     project
@@ -687,8 +756,9 @@ fn get_json<T: DeserializeOwned>(
 /// GETs a small file (a thumbnail) into memory.
 fn get_bytes(url: &str, cap: u64) -> Result<Vec<u8>> {
     let mut resp = HTTP
-        .get(&safe_url(url))
+        .get(&safe_url(&nasa::https(url)))
         .config()
+        .https_only(true)
         .timeout_global(Some(Duration::from_secs(20)))
         .build()
         .call()
@@ -709,8 +779,15 @@ fn create_download_part(part: &Path) -> Result<fs::File> {
         .with_context(|| format!("creating {}", part.display()))
 }
 
+/// [`download`] from an address a provider gave. Somebody on the same network could swap a file
+/// that comes without encryption, and ffmpeg opens it next.
+fn download_found(url: &str, part: &Path, cap: u64, kind: MediaKind) -> Result<&'static str> {
+    download(&nasa::https(url), part, cap, kind, true, None, None)
+}
+
 /// Streams `url` into `part`, at most `cap` bytes, and returns the file extension its first
-/// bytes show. Redirects are followed; an HTML check page or the wrong kind of file is refused.
+/// bytes show. Redirects are followed, with `https_only` never to a plain `http://` address; an
+/// HTML check page or the wrong kind of file is refused. Only a generated result has a `stop`.
 fn download(
     url: &str,
     part: &Path,
@@ -726,7 +803,8 @@ fn download(
             && remaining.is_none_or(|time| !time.is_zero()),
         "Higgsfield download paused; resume the job"
     );
-    let label = if https_only { "Higgsfield result" } else { url };
+    let generated = stop.is_some();
+    let label = if generated { "Higgsfield result" } else { url };
     let resp = HTTP
         .get(&safe_url(url))
         .config()
@@ -748,7 +826,7 @@ fn download(
         .build()
         .call()
         .map_err(|e| {
-            if https_only {
+            if generated {
                 match e {
                     ureq::Error::StatusCode(code) => {
                         anyhow!("Higgsfield result answered HTTP {code}")
@@ -794,12 +872,19 @@ fn download(
         file.write_all(&buf[..n])?;
     }
     file.flush()?;
-    match sniff(&head) {
+    let found = match sniff(&head) {
+        // One container for both; `check_download` sees what is in it.
+        Some(("ogv", _)) if kind.is_audio() => Some(("ogg", kind)),
+        Some(("mp4", _)) if kind.is_audio() => Some(("m4a", kind)),
+        Some((ext, found)) if kind.is_audio() && found.is_audio() => Some((ext, kind)),
+        found => found,
+    };
+    match found {
         Some((ext, k)) if k == kind => Ok(ext),
         Some((ext, _)) => bail!("{label} sent a {ext} file, not the expected {kind:?}"),
         None => {
             bail!(
-                "{label} did not send a picture or video (it may be a check page or an error page)"
+                "{label} did not send a picture, video or sound (it may be a check page or an error page)"
             )
         }
     }
@@ -807,7 +892,7 @@ fn download(
 
 /// The file type from its first bytes.
 pub(crate) fn sniff(head: &[u8]) -> Option<(&'static str, MediaKind)> {
-    use MediaKind::{Image, Video};
+    use MediaKind::{Image, Music, Video};
     let at = |i: usize, s: &[u8]| head.get(i..i + s.len()) == Some(s);
     Some(if at(0, &[0xFF, 0xD8, 0xFF]) {
         ("jpg", Image)
@@ -827,6 +912,13 @@ pub(crate) fn sniff(head: &[u8]) -> Option<(&'static str, MediaKind)> {
         ("mpg", Video)
     } else if at(0, b"RIFF") && at(8, b"AVI ") {
         ("avi", Video)
+    } else if at(0, b"RIFF") && at(8, b"WAVE") {
+        ("wav", Music)
+    } else if at(0, b"fLaC") {
+        ("flac", Music)
+    } else if at(0, b"ID3") || (at(0, &[0xFF]) && head.get(1).is_some_and(|b| b & 0xE6 == 0xE2)) {
+        // A tag, or the sync word of MPEG layer 3.
+        ("mp3", Music)
     } else {
         return None;
     })
@@ -937,6 +1029,28 @@ mod tests {
         .unwrap();
         assert_eq!(ext, "png");
         server.join().unwrap();
+    }
+
+    #[test]
+    fn found_files_are_asked_for_with_encryption() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let url = format!("http://{address}/song.mp3");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 3];
+            std::io::Read::read_exact(&mut stream, &mut request).unwrap();
+            request
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("song.part");
+        assert!(download_found(&url, &part, IMAGE_CAP, MediaKind::Music).is_err());
+        // When nobody asked the server, as behind a proxy, this ends its wait and fails the test.
+        let _ = std::net::TcpStream::connect(address);
+        assert_ne!(&server.join().unwrap(), b"GET");
+        // Nor does a server get a request that a redirect or a caller left without it.
+        let plain = download(&url, &part, IMAGE_CAP, MediaKind::Music, true, None, None);
+        assert!(plain.unwrap_err().to_string().contains("https"));
     }
 
     #[cfg(unix)]
@@ -1153,6 +1267,26 @@ mod tests {
         };
         ops::apply(&mut cleared, &approve).unwrap();
         assert!(check_final(&cleared).is_ok());
+
+        // The edit also shows a picture behind it and the colors of a filter's file.
+        for (path, value) in [
+            (
+                "/canvas/backdrop",
+                serde_json::json!({"image": {"asset": "asset-2"}}),
+            ),
+            (
+                "/look/filter",
+                serde_json::json!({"look": {"lut": {"asset": "asset-2"}}}),
+            ),
+        ] {
+            let mut p = cleared.clone();
+            if path == "/look/filter" {
+                p.assets[1].kind = AssetKind::Lut;
+            }
+            let path = path.into();
+            ops::apply(&mut p, &Op::Set { path, value }).unwrap();
+            assert!(check_final(&p).unwrap_err().to_string().contains("asset-2"));
+        }
     }
 
     #[test]

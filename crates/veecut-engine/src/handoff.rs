@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 use crate::captions;
 use crate::fsutil;
 use crate::project::{
-    Asset, AssetKind, AssetRole, Clip, Fit, Item, Look, Point, Project, Track, TrackKind,
+    Asset, AssetKind, AssetRole, Clip, Fit, Item, ItemBody, Look, Point, Project, Track, TrackKind,
 };
 use crate::render::math::cover_crop;
 
@@ -139,6 +139,9 @@ pub fn fcpxml(project: &Project, project_dir: &Path) -> Result<Handoff> {
         resources: String::new(),
         left_out: BTreeMap::new(),
     };
+    if project.canvas.backdrop.is_some() {
+        writer.leave_all("background behind the picture");
+    }
     let end = rate.frame(project.duration());
     if end == 0 {
         bail!("there is nothing in this edit to hand over yet");
@@ -188,7 +191,15 @@ pub fn fcpxml(project: &Project, project_dir: &Path) -> Result<Handoff> {
         };
         for item in &track.items {
             let Some(clip) = item.clip() else {
-                writer.leave("shape or adjustment layer", 1);
+                let title = matches!(item.body, ItemBody::Text(_));
+                writer.leave(
+                    if title {
+                        "title"
+                    } else {
+                        "shape or adjustment layer"
+                    },
+                    1,
+                );
                 continue;
             };
             let (from, to) = (rate.frame(item.start), rate.frame(item.end()).min(end));
@@ -240,6 +251,13 @@ pub fn fcpxml(project: &Project, project_dir: &Path) -> Result<Handoff> {
 /// Writes the hand-off to `out`, and the captions beside it with the same name and `.srt`.
 pub fn save(project: &Project, project_dir: &Path, out: &Path) -> Result<Saved> {
     let handoff = fcpxml(project, project_dir)?;
+    let beside = out.with_extension("srt");
+    if beside.exists() && !out.exists() {
+        bail!(
+            "{} is there already and is not from a hand-off. Choose another name.",
+            beside.display()
+        );
+    }
     if let Some(folder) = out.parent() {
         std::fs::create_dir_all(folder)
             .with_context(|| format!("creating {}", folder.display()))?;
@@ -249,9 +267,8 @@ pub fn save(project: &Project, project_dir: &Path, out: &Path) -> Result<Saved> 
     let srt = if srt.is_empty() {
         None
     } else {
-        let path = out.with_extension("srt");
-        fsutil::write_atomic(&path, srt.as_bytes())?;
-        Some(path)
+        fsutil::write_atomic(&beside, srt.as_bytes())?;
+        Some(beside)
     };
     Ok(Saved {
         fcpxml: out.to_owned(),
@@ -346,7 +363,8 @@ impl<'a> Writer<'a> {
             open += &self.framing(clip, asset);
         }
         if sound {
-            let gain = if clip.muted || track.muted || clip.volume <= 0.0 {
+            let silent = track.kind == TrackKind::Overlay && !clip.heard;
+            let gain = if clip.muted || track.muted || silent || clip.volume <= 0.0 {
                 Some(-96.0)
             } else {
                 Some(20.0 * clip.volume.log10()).filter(|db| db.abs() >= 0.05)
@@ -410,7 +428,16 @@ impl<'a> Writer<'a> {
             clip.zooms.len() + usize::from(clip.ken_burns.is_some()),
         );
         self.leave("transition", usize::from(clip.transition.is_some()));
-        self.leave("cut-out speaker", usize::from(clip.mask.is_some()));
+        self.leave("cut-out speaker", usize::from(clip.cut_out()));
+        let blurred = clip.mask.is_some() && !clip.cut_out();
+        self.leave("blurred background", usize::from(blurred));
+        self.leave("crop", usize::from(clip.crop.is_some()));
+        self.leave("turned clip", usize::from(clip.turn != 0));
+        self.leave("mirrored clip", usize::from(clip.flip_x || clip.flip_y));
+        self.leave("shape cut-out", usize::from(clip.shape.is_some()));
+        self.leave("green screen", usize::from(clip.key.is_some()));
+        self.leave("clip animation", usize::from(clip.anim.is_some()));
+        self.leave("voice effect", usize::from(clip.voice.is_some()));
         self.leave("moving layer", usize::from(item.motion.is_some()));
         self.leave(
             "open rights check",
@@ -421,9 +448,16 @@ impl<'a> Writer<'a> {
                     .is_some_and(|source| source.blocks_final()),
             ),
         );
-        if clip.grade.is_some() || !item.effects.is_empty() || self.project.look != Look::default()
+        if clip.grade.is_some()
+            || clip.tune.is_some()
+            || clip.filter.is_some()
+            || !item.effects.is_empty()
+            || self.project.look != Look::default()
         {
             self.leave_all("color and effects");
+        }
+        if clip.clean.is_some() {
+            self.leave_all("voice clean-up");
         }
         if clip.duck && self.project.audio.duck_db > 0.0 && track.kind == TrackKind::Audio {
             self.leave_all("music getting quieter while someone speaks");
@@ -586,7 +620,9 @@ mod tests {
             json!({"op":"add_clip","asset":"talk","track":"main","src_in":20.0,"duration":3.0}),
             json!({"op":"add_clip","asset":"view","track":overlay,"src_in":1.0,"duration":1.0,"start":2.5}),
             json!({"op":"add_clip","asset":"still","track":overlay,"duration":1.0,"start":4.0,"frame":{"x":0.5,"y":0.0,"w":0.5,"h":0.25}}),
-            json!({"op":"add_clip","asset":"song","track":music,"src_in":0.0,"duration":6.0,"start":0.0,"volume":0.5}),
+            json!({"op":"add_clip","asset":"song","track":music,"start":0.0,"volume":0.5}),
+            // Added music ends with the picture; someone pulled this one out by a second.
+            json!({"op":"trim","item":"clip-5","end":6.0}),
         ] {
             let op: Op = serde_json::from_value(op).unwrap();
             ops::apply(&mut project, &op).unwrap();
@@ -649,6 +685,51 @@ mod tests {
     }
 
     #[test]
+    fn an_overlay_is_silent_until_heard_and_what_veecut_draws_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = edit(dir.path());
+        let mut change = |op| {
+            ops::apply(&mut project, &serde_json::from_value(op).unwrap()).unwrap();
+            fcpxml(&project, dir.path()).unwrap()
+        };
+        let talk = |made: &Handoff| {
+            let lane = |line: &&str| line.contains(" lane=") && line.contains("my talk #1.mp4");
+            made.fcpxml.lines().find(lane).unwrap().to_owned()
+        };
+        let made = change(json!({"op":"add_clip","asset":"talk","track":"broll","duration":1.0}));
+        assert!(
+            talk(&made).contains("amount=\"-96.0dB\""),
+            "{}",
+            talk(&made)
+        );
+        let id = "clip-6";
+        let made = change(json!({"op":"patch","item":id,"patch":{"heard":true}}));
+        assert!(!talk(&made).contains("adjust-volume"), "{}", talk(&made));
+        change(json!({"op":"set","path":"/canvas/backdrop","value":{"blur":{"amount":0.5}}}));
+        let made = change(json!({"op":"patch","item":id,"patch":{
+            "crop":{"x":0.1,"y":0.0,"w":0.5,"h":1.0}, "flip_x":true, "tune":{"tint":0.2}, "shape":{},
+            "key":{}, "clean":0.5, "voice":"radio", "anim":{"enter":"pop"}, "effects":[{"fx":"dust"}],
+        }}));
+        for thing in [
+            "background behind the picture",
+            "1 crop",
+            "1 mirrored clip",
+            "color and effects",
+            "1 shape cut-out",
+            "1 green screen",
+            "voice clean-up",
+            "1 voice effect",
+            "1 clip animation",
+        ] {
+            assert!(
+                made.left_out.iter().any(|t| t == thing),
+                "{thing}: {:?}",
+                made.left_out
+            );
+        }
+    }
+
+    #[test]
     fn a_retimed_clip_keeps_its_source_and_a_missing_file_is_named() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = edit(dir.path());
@@ -690,14 +771,11 @@ mod tests {
         let out = dir.path().join("out/edit.fcpxml");
         assert_eq!(save(&project, dir.path(), &out).unwrap().srt, None);
         let captions = project.track_of_kind(TrackKind::Captions).unwrap();
-        project.tracks[captions].items.push(Item {
-            id: "cap-1".into(),
-            start: 0.5,
-            duration: 1.0,
-            motion: None,
-            effects: Vec::new(),
-            blend: Default::default(),
-            body: ItemBody::Caption(crate::project::Caption {
+        project.tracks[captions].items.push(Item::new(
+            "cap-1",
+            0.5,
+            1.0,
+            ItemBody::Caption(crate::project::Caption {
                 words: vec![crate::project::Word {
                     text: "Hello".into(),
                     start: 0.0,
@@ -705,7 +783,7 @@ mod tests {
                     emphasis: false,
                 }],
             }),
-        });
+        ));
         let saved = save(&project, dir.path(), &out).unwrap();
         let srt = std::fs::read_to_string(saved.srt.unwrap()).unwrap();
         assert!(

@@ -96,6 +96,8 @@ pub fn contact_sheet(candidates: &[Candidate], out: &Path) -> Result<()> {
             (MediaKind::Video, false, _) => "video".to_string(),
             (MediaKind::Image, _, true) => format!("picture {}x{}", c.width, c.height),
             (MediaKind::Image, _, false) => "picture".to_string(),
+            (MediaKind::Music, ..) => "music".to_string(),
+            (MediaKind::Sound, ..) => "sound".to_string(),
         };
         let provider = match c.provider {
             Provider::Commons => "Commons",
@@ -138,9 +140,11 @@ pub fn contact_sheet(candidates: &[Candidate], out: &Path) -> Result<()> {
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
+    let mut png = std::io::Cursor::new(Vec::new());
     sheet
-        .save_with_format(out, image::ImageFormat::Png)
-        .with_context(|| format!("writing {}", out.display()))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .with_context(|| format!("writing {}", out.display()))?;
+    crate::fsutil::write_atomic(out, &png.into_inner())
 }
 
 fn thumbnail(url: &str) -> Option<RgbaImage> {

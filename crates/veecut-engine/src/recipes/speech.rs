@@ -1,41 +1,35 @@
 //! Recipes driven by speech: talking heads (short and long), screen tutorials, podcasts, long
 //! videos cut into clips, and faceless explainers.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use super::finding::{self, Share};
 use super::{
-    Job, SAMPLE_RATE, add_captions, audio_track, hook, hook_from, lay_main, music_bed, pcm,
-    place_audio, place_broll, text_sfx, track_face,
+    EditRequest, Job, Recording, SAMPLE_RATE, add_captions, audio_track, choose, edges,
+    faces_found, hear, hook, hook_from, lay_main, music_bed, pcm, place_audio, place_broll,
+    scenery, speaker, text_sfx,
 };
-use crate::analyze::{self, CutReason};
+use crate::analyze::{self, CutReason, Watched};
+use crate::fix::Fix;
+use crate::graphics;
 use crate::media;
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, AssetKind, AssetRole, CaptionMode, KenBurns, Point, Project, TextPreset, VideoKind, Zoom,
+    Anim, AssetKind, AssetRole, Canvas, CaptionMode, CaptionStyle, Color, Fit, KenBurns, Point,
+    Project, TextPreset, TextStyle, Turn, VideoKind, Zoom,
 };
+use crate::transcribe;
 use crate::transcript::Transcript;
 
 /// Herk Edit Kit's camera for talking heads: alternate wide and punched-in framing, switching
 /// at cuts and phrase boundaries, falling back to word gaps before `max_shot` (its measured
 /// reels: shots 1.1-1.4 s on average, none over about 2.8 s). Long-form uses slower numbers.
-pub(super) fn punch_ins(
-    project: &mut Project,
-    transcript: &Transcript,
-    min_shot: f64,
-    target: f64,
-    max_shot: f64,
-    scale: f32,
-) {
+pub(super) fn punch_ins(project: &mut Project, transcript: &Transcript, camera: Camera) {
     let asset = transcript.asset.as_str();
-    let mut points: Vec<(f64, bool, bool)> = project
-        .main()
-        .items
-        .iter()
-        .skip(1)
-        .map(|i| (i.start, true, true))
-        .collect();
+    let mut gaps = Vec::new();
     for pair in transcript.words.windows(2) {
         let (a, b) = (&pair[0], &pair[1]);
         let phrase_end =
@@ -48,9 +42,61 @@ pub(super) fn punch_ins(
         if let (Some(ta), Some(tb)) = (ta, tb)
             && (0.0..0.6).contains(&(tb - ta))
         {
-            points.push(((ta + tb) / 2.0, false, phrase_end));
+            gaps.push(((ta + tb) / 2.0, phrase_end));
         }
     }
+    punch_between(project, &gaps, camera);
+    // A whole picture between soft sides has nobody to go closer to.
+    let clips = project.main_mut().items.iter_mut();
+    for clip in clips.filter_map(|item| item.clip_mut()) {
+        if clip.fit == Fit::Contain {
+            clip.zooms.clear();
+        }
+    }
+}
+
+/// How often a talking head's framing changes, in seconds, and how far a punch-in goes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Camera {
+    pub min_shot: f64,
+    pub target: f64,
+    pub max_shot: f64,
+    pub scale: f32,
+}
+
+impl Camera {
+    pub(crate) fn for_kind(kind: VideoKind) -> Self {
+        let (min_shot, target, max_shot, scale) = match kind {
+            VideoKind::TalkingHeadLong => (4.0, 7.0, 10.0, 1.10),
+            VideoKind::Podcast => (5.0, 8.0, 12.0, 1.08),
+            _ => (1.2, 2.0, 2.8, 1.15),
+        };
+        Camera {
+            min_shot,
+            target,
+            max_shot,
+            scale,
+        }
+    }
+}
+
+/// [`punch_ins`] from the pauses between words on the timeline: each one's middle, and whether a
+/// phrase ends there. The clips' own cuts count as well.
+pub(crate) fn punch_between(project: &mut Project, gaps: &[(f64, bool)], camera: Camera) {
+    let Camera {
+        min_shot,
+        target,
+        max_shot,
+        scale,
+    } = camera;
+    let mut points: Vec<(f64, bool, bool)> = project
+        .main()
+        .items
+        .iter()
+        .skip(1)
+        .map(|i| (i.start, true, true))
+        .chain(gaps.iter().map(|&(t, phrase_end)| (t, false, phrase_end)))
+        .collect();
     points.sort_by(|x, y| x.0.total_cmp(&y.0));
     let end = project.duration();
     let (mut punched, mut shot_start) = (false, 0.0);
@@ -111,7 +157,7 @@ pub(super) fn source_video(job: &Job) -> Result<PathBuf> {
         .first()
         .cloned()
         .or_else(|| job.ws.newest_inbox_video())
-        .context("no video to edit: put a recording in inbox/ or pass its path")
+        .context("There is no recording to edit yet.")
 }
 
 /// Probes a recording the edit shows, before anything is transcribed or saved, so one that
@@ -135,7 +181,7 @@ fn recording(path: &Path, speech: bool) -> Result<media::MediaInfo> {
 fn note_tracks(job: &mut Job, source: &Path, info: &media::MediaInfo) {
     if info.audio_tracks > 1 {
         job.report.review.push(format!(
-            "{} has {} sound tracks, and VeeCut uses the first. If your voice is on another one, record or export it with one mixed track and run Auto-edit again.",
+            "{} has {} sound tracks, and VeeCut uses the first. If your voice is on another one, save the recording with one track and make the first cut again.",
             source.file_name().unwrap_or_default().to_string_lossy(),
             info.audio_tracks
         ));
@@ -150,11 +196,34 @@ pub(super) fn stem(path: &Path) -> String {
 }
 
 pub(super) fn note_reviews(job: &mut Job, removed: &[analyze::Removal]) {
-    for r in removed.iter().filter(|r| r.review) {
-        job.report.review.push(format!(
-            "Possible {:?} kept at {:.2}-{:.2}s of the source: \"{}\". {} Listen to both takes before editing; remove only a confirmed repeated phrase, preserving unique speech.",
-            r.reason, r.start, r.end, r.text, r.note
-        ));
+    // One doubled word is not worth a trip into the video.
+    let worth = |r: &&analyze::Removal| r.review && r.reason != CutReason::Stutter;
+    for r in removed.iter().filter(worth) {
+        let at = super::clock(r.start);
+        let line = match r.again.map(super::clock).filter(|again| *again != at) {
+            Some(again) => format!(
+                "This may be said twice, at {at} of the recording and at {again} of the recording: \"{}\". Listen to both, and cut the one you like less.",
+                shortened(&r.text)
+            ),
+            None => format!(
+                "This may be a mistake, at {at} of the recording: \"{}\". Listen to it and to what comes after, and cut only what is said twice.",
+                shortened(&r.text)
+            ),
+        };
+        if !job.report.review.contains(&line) {
+            job.report.review.push(line);
+        }
+    }
+}
+
+/// The first words of a line that would fill the list.
+fn shortened(text: &str) -> String {
+    const WORDS: usize = 16;
+    let mut words = text.split_whitespace();
+    let first: Vec<&str> = words.by_ref().take(WORDS).collect();
+    match words.next() {
+        Some(_) => first.join(" ") + "…",
+        None => text.to_owned(),
     }
 }
 
@@ -190,70 +259,154 @@ fn add_hook(
         hook(project, &text, 3.0, face)?;
         if job.req.hook.is_none() {
             job.report.review.push(format!(
-                "Automatic hook: \"{text}\". Check that it works as the opener."
+                "VeeCut chose \"{}\" as the opening title. Check that it works.",
+                text.replace('*', "")
             ));
         }
-    } else {
-        job.report.review.push(
-            "No complete short sentence fit an automatic hook, so the hook was left out. Add your own hook."
-                .into(),
-        );
     }
+    // Without one nothing is wrong: `actions::suggest` offers a title.
     Ok(())
 }
 
-/// Talking head (short or long) and screen tutorials.
+/// Talking head (short or long) and screen tutorials. Several recordings follow each other, each
+/// cut by its own words.
 pub(super) fn talking_head(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> {
     let kind = job.req.kind;
-    let source = source_video(job)?;
-    let info = recording(&source, true)?;
-    note_tracks(job, &source, &info);
-    let name = job.req.name.clone().unwrap_or_else(|| stem(&source));
-    let canvas = job.canvas(info.fps);
-    let (dir, mut p) = job.start(&name, canvas)?;
-    let src = job.ws.add_asset(&mut p, &dir, &source, AssetRole::Source)?;
-    let transcript = job.transcript(&dir, &p, &src, progress)?;
-    progress("Planning cuts");
-    let samples = pcm(&p, &dir, &src)?;
-    let plan = analyze::plan_cuts(&transcript, &samples, SAMPLE_RATE, &job.cut_settings());
-    note_reviews(job, &plan.removed);
-    if kind == VideoKind::Tutorial {
-        lay_tutorial(&mut p, &src, &plan, &transcript)?;
-    } else {
-        lay_main(&mut p, &src, &plan.keep)?;
+    let mut sources = job.req.sources.clone();
+    if sources.is_empty() {
+        sources.push(source_video(job)?);
     }
-    cut_summary(job, &plan.removed, info.duration, p.duration());
-
-    // Framing: keep the face in a cover crop and at the center of punch-ins, and track it so
-    // captions stay off the eyes, mouth and chin. Screen recordings have no face to find.
-    let face = if kind != VideoKind::Tutorial {
-        progress("Finding the face");
-        track_face(job, &mut p, &src, &source, (0.0, info.duration))
-    } else {
-        None
+    let infos = (sources.iter())
+        .map(|source| recording(source, true))
+        .collect::<Result<Vec<_>>>()?;
+    let name = job.name();
+    let canvas = job.canvas(infos[0].fps);
+    let (dir, mut p) = job.start(&name, canvas)?;
+    let (mut transcripts, mut removed) = (Vec::new(), Vec::new());
+    let (mut before, mut face, mut silent) = (0.0, None, None);
+    for (source, info) in sources.iter().zip(&infos) {
+        note_tracks(job, source, info);
+        let src = job.ws.add_asset(&mut p, &dir, source, AssetRole::Source)?;
+        let samples = pcm(&p, &dir, &src)?;
+        // Screen recordings have no face to find.
+        let eyes: &[PathBuf] = match kind {
+            VideoKind::Tutorial => &[],
+            _ => std::slice::from_ref(source),
+        };
+        let (heard, mut seen) = while_looking(eyes, &job.cancel, || {
+            job.transcript(&dir, &p, &src, &samples, progress)
+        });
+        let transcript = match heard {
+            Err(error) if sources.len() > 1 && error.is::<transcribe::NoSpeech>() => {
+                let name = source.file_name().unwrap_or_default().to_string_lossy();
+                job.report
+                    .review
+                    .push(format!("Nobody talks in {name}, so it is not in the edit."));
+                silent = Some(error);
+                continue;
+            }
+            transcript => transcript?,
+        };
+        progress("Planning cuts");
+        let mut plan = analyze::plan_cuts(&transcript, &samples, SAMPLE_RATE, &job.cut_settings());
+        note_reviews(job, &plan.removed);
+        if kind == VideoKind::Tutorial {
+            lay_tutorial(&mut p, &src, &plan, &transcript)?;
+        } else {
+            edges::settle(source, &transcript, &mut plan.keep);
+            if let Some(Ok(seen)) = seen.first() {
+                edges::off_shots(source, &transcript, &seen.cuts(), &mut plan.keep);
+            }
+            lay_main(&mut p, &src, &plan.keep)?;
+            // Framing: keep the face in a cover crop and at the center of punch-ins, and track it
+            // so captions stay off the eyes, mouth and chin.
+            progress("Finding the face");
+            let noted = (seen.pop().expect("one for each recording")).and_then(|seen| {
+                speaker::note_people(&mut p, &src, source, &seen, &transcript.words, WHOLE)
+            });
+            face = face.or(faces_found(job, &p, &src, noted));
+        }
+        before += info.duration;
+        removed.extend(plan.removed);
+        transcripts.push(transcript);
+    }
+    let Some(first) = transcripts.first() else {
+        return Err(silent.expect("a recording without a transcript"));
     };
+    cut_summary(job, &removed, before, p.duration());
     set_focus(&mut p, face);
-    match kind {
-        VideoKind::TalkingHeadShort => punch_ins(&mut p, &transcript, 1.2, 2.0, 2.8, 1.15),
-        VideoKind::TalkingHeadLong => punch_ins(&mut p, &transcript, 4.0, 7.0, 10.0, 1.10),
+    show_speaker(job, &mut p)?;
+    let punch = |own: &mut Project, transcript: &Transcript| match kind {
+        VideoKind::TalkingHeadShort | VideoKind::TalkingHeadLong => {
+            punch_ins(own, transcript, Camera::for_kind(kind))
+        }
         _ => {}
+    };
+    for transcript in &transcripts {
+        // Each recording by its own words and cuts.
+        let mut own = p.clone();
+        own.main_mut().items.retain(|item| {
+            item.clip()
+                .is_some_and(|clip| clip.asset == transcript.asset)
+        });
+        own.normalize();
+        punch(&mut own, transcript);
+        for item in &own.main().items {
+            if let (Some(clip), Some(punched)) = (
+                p.item_mut(&item.id).and_then(|item| item.clip_mut()),
+                item.clip(),
+            ) {
+                clip.zooms.clone_from(&punched.zooms);
+            }
+        }
     }
     if kind == VideoKind::Tutorial && p.captions.mode != CaptionMode::Off {
-        // The screen is the content: plain subtitles low in the frame.
-        p.captions.mode = CaptionMode::Subtitle;
+        // The screen is the content: plain captions low in the frame. They lie on small dark letters
+        // on white, so their outline is wide.
+        p.captions.mode = CaptionMode::Highlight;
+        p.captions.stroke = p.captions.stroke.max(0.18);
         p.captions.position = 0.88;
         p.captions.uppercase = false;
         p.captions.max_words = 10;
         p.captions.max_chars = 42;
     }
     if kind == VideoKind::TalkingHeadShort && (job.req.hook.is_some() || job.style.hook()) {
-        add_hook(job, &mut p, &transcript, face)?;
+        add_hook(job, &mut p, first, face)?;
     }
-    place_broll(job, &dir, &mut p, &transcript)?;
-    add_captions(job, &mut p, &transcript)?;
+    if kind == VideoKind::Tutorial {
+        progress("Looking for room for the captions");
+        let made = super::writing::make_room(&mut p, &dir)?;
+        job.report.summary.extend(made.map(String::from));
+    }
+    place_broll(job, &dir, &mut p, &transcripts)?;
+    add_captions(job, &mut p, &transcripts)?;
     music_bed(job, &dir, &mut p, true)?;
     text_sfx(job, &dir, &mut p)?;
     job.finish(&dir, &mut p, progress)
+}
+
+/// A recording from one end to the other.
+const WHOLE: (f64, f64) = (0.0, f64::INFINITY);
+
+/// Looks through `recordings` for people while `listen` hears what they say: the two do not need
+/// each other, and each takes a while.
+fn while_looking<T>(
+    recordings: &[PathBuf],
+    stop: &crate::generate::Stop,
+    listen: impl FnOnce() -> T,
+) -> (T, Vec<Result<Watched>>) {
+    std::thread::scope(|scope| {
+        let look = |file: &PathBuf| speaker::look(file, WHOLE, stop);
+        let eyes = scope.spawn(move || recordings.iter().map(look).collect());
+        (listen(), eyes.join().expect("looking does not panic"))
+    })
+}
+
+/// Aims each part of a cropped video at the one who speaks in it.
+fn show_speaker(job: &mut Job, p: &mut Project) -> Result<()> {
+    let unsure = speaker::follow(p, &[])?;
+    job.report.review.extend(speaker::unsure_note(&unsure));
+    Ok(())
 }
 
 /// Tutorials keep long silent stretches (typing, loading) but play them fast and muted, with
@@ -286,6 +439,13 @@ fn lay_tutorial(
         }
     }
     segments.sort_by(|a, b| a.0.total_cmp(&b.0));
+    segments.dedup_by(|next, last| {
+        let joins = next.2 == last.2 && next.0 - last.1 < 1e-6;
+        if joins {
+            last.1 = next.1;
+        }
+        joins
+    });
     lay_main(
         p,
         src,
@@ -296,7 +456,7 @@ fn lay_tutorial(
         .items
         .iter()
         .filter_map(|item| {
-            let clip = item.clip()?;
+            let clip = item.clip().filter(|clip| clip.asset == src)?;
             let seg = segments
                 .iter()
                 .find(|s| (s.0 - clip.src_in).abs() < 1e-6 && s.2 > 1.0)?;
@@ -320,8 +480,8 @@ fn lay_tutorial(
                 start,
                 duration,
                 preset: TextPreset::Label,
-                position: Some(Point::new(0.5, 0.92)),
-                style: None,
+                position: Some(speed_place(&p.canvas)),
+                style: Some(speed_label()),
                 anim_in: Some(Anim::Fade),
                 anim_out: Some(Anim::Fade),
                 track: None,
@@ -329,6 +489,20 @@ fn lay_tutorial(
         )?;
     }
     Ok(())
+}
+
+/// Where "8× SPEED" stands: at the top, since a label among the captions would send all of them
+/// there.
+pub(crate) fn speed_place(canvas: &Canvas) -> Point {
+    Point::new(0.5, graphics::safe_area(canvas).y + 0.03)
+}
+
+/// How "8× SPEED" looks over a stretch that runs fast.
+pub(crate) fn speed_label() -> TextStyle {
+    TextStyle {
+        color: Some(Color::WHITE),
+        ..TextStyle::unboxed()
+    }
 }
 
 /// 100 Hz loudness envelope in dB (floored at -70). Decibels make a microphone's quiet bleed
@@ -345,38 +519,122 @@ fn envelope(samples: &[f32]) -> Vec<f32> {
         .collect()
 }
 
-/// Seconds to add to a time in `reference` to get the same moment in `other`, found by
-/// cross-correlating loudness envelopes over the first minute (search within 10 s).
-fn sync_offset(reference: &[f32], other: &[f32]) -> f64 {
+/// Most cameras a podcast takes.
+pub(super) const CAMERAS: usize = 4;
+
+/// How alike two recordings of the same thing sound. Two talks that only sound alike stay under
+/// [`UNLIKE`].
+const ALIKE: f32 = 0.8;
+const UNLIKE: f32 = 0.65;
+
+/// Whether two recordings hear the same thing: their loudness rises and falls together.
+pub(super) fn in_sync(reference: &[f32], other: &[f32]) -> bool {
+    sync(reference, other).1 > ALIKE
+}
+
+/// Seconds to add to a time in `reference` to get the same moment in `other`, and how alike the two
+/// sound there, up to 1. First they are taken to begin within 10 s of each other; when they do not
+/// sound alike then, one of them may have begun much later.
+fn sync(reference: &[f32], other: &[f32]) -> (f64, f32) {
     let (a, b) = (envelope(reference), envelope(other));
-    let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len().max(1) as f32;
-    let (ma, mb) = (mean(&a), mean(&b));
-    let window = a.len().min(6000);
-    let mut best = (f32::MIN, 0i64);
-    for lag in -1000i64..=1000 {
-        let mut sum = 0.0f32;
-        for i in 0..window {
-            let j = i as i64 + lag;
-            if j >= 0 && (j as usize) < b.len() {
-                sum += (a[i] - ma) * (b[j as usize] - mb);
-            }
+    let near = best_lag(&a[..a.len().min(6000)], &b, -1000, 1000);
+    let mut found = (near, alike(&a, &b, near));
+    if found.1 <= ALIKE {
+        let tenths = |v: &[f32]| -> Vec<f32> {
+            v.chunks(10)
+                .map(|c| c.iter().sum::<f32>() / c.len() as f32)
+                .collect()
+        };
+        // They share at least half a minute, among the first 20.
+        let (few_a, few_b) = (tenths(&a), tenths(&b));
+        let few_a = &few_a[..few_a.len().min(12_000)];
+        let far = best_lag(
+            few_a,
+            &few_b,
+            300 - few_a.len() as i64,
+            few_b.len() as i64 - 300,
+        );
+        let far = best_lag(&a, &b, far * 10 - 15, far * 10 + 15);
+        let sounds = alike(&a, &b, far);
+        if sounds > ALIKE {
+            found = (far, sounds);
         }
+    }
+    (found.0 as f64 / 100.0, found.1)
+}
+
+/// The lag of `b` behind `a` at which their loudness rises and falls together the most, 0 when
+/// there is none to try.
+fn best_lag(a: &[f32], b: &[f32], from: i64, to: i64) -> i64 {
+    let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len().max(1) as f32;
+    let (ma, mb) = (mean(a), mean(b));
+    let mut best = (f32::MIN, 0);
+    for lag in from..=to {
+        let (skip_a, skip_b) = ((-lag).max(0) as usize, lag.max(0) as usize);
+        let pairs = a.iter().skip(skip_a).zip(b.iter().skip(skip_b));
+        let sum: f32 = pairs.map(|(x, y)| (x - ma) * (y - mb)).sum();
         if sum > best.0 {
             best = (sum, lag);
         }
     }
-    best.1 as f64 / 100.0
+    best.1
 }
 
-/// Podcasts and interviews. One camera: natural cuts and gentle punch-ins. Two to four cameras
-/// (each with its own microphone): cameras are synced by sound and the edit cuts to whoever is
-/// talking, while the audio stays on one continuous voice track.
+/// How much two envelopes rise and fall together where both have something, up to 1.
+fn alike(a: &[f32], b: &[f32], lag: i64) -> f32 {
+    let (skip_a, skip_b) = ((-lag).max(0) as usize, lag.max(0) as usize);
+    let pairs: Vec<(f32, f32)> = (a.iter().skip(skip_a).copied())
+        .zip(b.iter().skip(skip_b).copied())
+        .collect();
+    let n = pairs.len().max(1) as f32;
+    let (ma, mb) = pairs
+        .iter()
+        .fold((0.0, 0.0), |m, p| (m.0 + p.0 / n, m.1 + p.1 / n));
+    let (mut both, mut aa, mut bb) = (0.0f32, 0.0f32, 0.0f32);
+    for (x, y) in pairs {
+        both += (x - ma) * (y - mb);
+        aa += (x - ma) * (x - ma);
+        bb += (y - mb) * (y - mb);
+    }
+    both / (aa * bb).sqrt().max(f32::MIN_POSITIVE)
+}
+
+/// The recordings of an edit that are cameras of one talk, each with its [`sync`] offset from
+/// the sound people hear. Empty when there are fewer than two.
+pub(crate) fn line_up(p: &Project, dir: &Path) -> Result<Vec<(String, f64)>> {
+    let recordings: Vec<&str> = (p.assets.iter())
+        .filter(|asset| asset.role == AssetRole::Source)
+        .filter(|asset| asset.kind == AssetKind::Video && asset.has_audio)
+        .map(|asset| asset.id.as_str())
+        .collect();
+    let speakers = super::speakers(p);
+    let Some(talk) = speakers
+        .first()
+        .filter(|_| (2..=CAMERAS).contains(&recordings.len()))
+    else {
+        return Ok(Vec::new());
+    };
+    let sound = pcm(p, dir, &talk.id)?;
+    let mut found = Vec::new();
+    for id in recordings {
+        let own = pcm(p, dir, id)?;
+        let (offset, sounds) = sync(&sound, &own);
+        if sounds > ALIKE {
+            found.push((id.to_string(), offset));
+        }
+    }
+    found.truncate(if found.len() < 2 { 0 } else { CAMERAS });
+    Ok(found)
+}
+
+/// Podcasts and interviews. One camera: natural cuts and gentle punch-ins. Two to four cameras:
+/// they are synced by sound and the edit cuts to whoever is talking (see [`change_cameras`]), while the
+/// audio stays on one continuous voice track.
 pub(super) fn podcast(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> {
     let mut sources = job.req.sources.clone();
     if sources.is_empty() {
         sources.push(source_video(job)?);
     }
-    sources.truncate(4);
     // Every camera is a picture; the voice, else the first camera, is what gets transcribed.
     let voice = job.req.voice.as_deref();
     let infos = sources
@@ -393,7 +651,7 @@ pub(super) fn podcast(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<(
         );
     }
     let first = &infos[0];
-    let name = job.req.name.clone().unwrap_or_else(|| stem(&sources[0]));
+    let name = job.name();
     let canvas = job.canvas(first.fps);
     let (dir, mut p) = job.start(&name, canvas)?;
     let mut cams = Vec::new();
@@ -408,68 +666,107 @@ pub(super) fn podcast(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<(
     } else {
         cams[0].clone()
     };
-    let transcript = job.transcript(&dir, &p, &speech, progress)?;
-    progress("Planning cuts");
     let speech_pcm = pcm(&p, &dir, &speech)?;
-    let plan = analyze::plan_cuts(&transcript, &speech_pcm, SAMPLE_RATE, &job.cut_settings());
+    let (heard, seen) = while_looking(&sources, &job.cancel, || {
+        job.transcript(&dir, &p, &speech, &speech_pcm, progress)
+    });
+    let transcript = heard?;
+    progress("Planning cuts");
+    let mut plan = analyze::plan_cuts(&transcript, &speech_pcm, SAMPLE_RATE, &job.cut_settings());
     note_reviews(job, &plan.removed);
 
     if !multi {
+        edges::settle(&sources[0], &transcript, &mut plan.keep);
+        if let Some(Ok(seen)) = seen.first() {
+            edges::off_shots(&sources[0], &transcript, &seen.cuts(), &mut plan.keep);
+        }
         lay_main(&mut p, &cams[0], &plan.keep)?;
         if speech != cams[0] {
             mute_main(&mut p)?;
             lay_voice(&mut p, &speech, &plan.keep)?;
         }
-        punch_ins(&mut p, &transcript, 5.0, 8.0, 12.0, 1.08);
+        let noted = seen
+            .into_iter()
+            .next()
+            .expect("one camera")
+            .and_then(|seen| {
+                speaker::note_people(
+                    &mut p,
+                    &cams[0],
+                    &sources[0],
+                    &seen,
+                    &transcript.words,
+                    WHOLE,
+                )
+            });
+        let face = faces_found(job, &p, &cams[0], noted);
+        set_focus(&mut p, face);
+        show_speaker(job, &mut p)?;
+        punch_ins(&mut p, &transcript, Camera::for_kind(VideoKind::Podcast));
         job.report
             .summary
-            .push("One camera: natural cuts with gentle punch-ins".into());
+            .push("One camera: natural cuts with gentle zooms".into());
     } else {
         progress("Syncing cameras");
         let mut offsets = Vec::new();
         let mut tracks = Vec::new();
-        for cam in &cams {
+        for (k, cam) in cams.iter().enumerate() {
             let cam_pcm = pcm(&p, &dir, cam)?;
-            let off = sync_offset(&speech_pcm, &cam_pcm);
-            // The camera's own microphone, aligned to the speech timeline.
+            let (off, sounds) = sync(&speech_pcm, &cam_pcm);
+            if sounds < UNLIKE {
+                job.report.review.push(format!(
+                    "{} does not sound like the same talk as {}. Check that they are in step, or leave one out.",
+                    choose::file_name(&sources[k]),
+                    choose::file_name(&speech_file)
+                ));
+            }
+            // The camera's own microphone, aligned to the speech timeline. While it was not
+            // recording it says nothing about who speaks, so it hears what everybody hears.
             let shift = (off * SAMPLE_RATE as f64).round() as i64;
+            let own = |i: usize| cam_pcm.get(usize::try_from(i as i64 + shift).ok()?);
             tracks.push(
-                (0..speech_pcm.len() as i64)
-                    .map(|i| {
-                        cam_pcm
-                            .get((i + shift).max(0) as usize)
-                            .copied()
-                            .unwrap_or(0.0)
-                    })
+                (speech_pcm.iter().enumerate())
+                    .map(|(i, talk)| *own(i).unwrap_or(talk))
                     .collect::<Vec<f32>>(),
             );
             offsets.push(off);
         }
-        let turns = analyze::speaker_turns(&tracks, SAMPLE_RATE, 2.0);
-        let speaker_at = |t: f64| {
-            turns
-                .iter()
-                .rev()
-                .find(|(s, _)| *s <= t)
-                .map(|&(_, k)| k)
-                .unwrap_or(0)
-        };
-        let mut pieces = Vec::new();
-        for &(a, b) in &plan.keep {
-            let mut cuts: Vec<f64> = turns
-                .iter()
-                .map(|&(s, _)| s)
-                .filter(|&s| s > a && s < b)
-                .collect();
-            cuts.insert(0, a);
-            cuts.push(b);
-            for w in cuts.windows(2) {
-                pieces.push((w[0], w[1], speaker_at(w[0]).min(cams.len() - 1)));
+        let turns = change_cameras(job, &mut p, &cams, &offsets, seen, &tracks, &transcript)?;
+        // When each camera was recording, in seconds of the talk.
+        let on: Vec<(f64, f64)> = (cams.iter().zip(&offsets))
+            .filter_map(|(cam, off)| Some((-off, p.asset(cam)?.duration - off)))
+            .collect();
+        let filmed = speaker::filmed(&plan.keep, &on);
+        let long = |parts: &[(f64, f64)]| parts.iter().map(|(a, b)| b - a).sum::<f64>();
+        if filmed.is_empty() {
+            bail!("No camera was recording during this talk. Check that they belong together.");
+        }
+        if long(&plan.keep) - long(&filmed) > 1.0 {
+            job.report.review.push(format!(
+                "No camera was recording during {:.0} seconds of the talk, so they are left out.",
+                long(&plan.keep) - long(&filmed)
+            ));
+        }
+        let last = on.iter().map(|on| on.1).fold(0.0, f64::max);
+        if voice.is_none() && last - on[0].1 > 5.0 {
+            job.report.review.push(format!(
+                "The sound comes from the first camera, which stopped {:.0} seconds before another one. Put the longer one first to keep the end.",
+                last - on[0].1
+            ));
+        }
+        let pieces = camera_shots(&filmed, &turns, cams.len());
+        let mut pieces = speaker::recorded(pieces, &on, &transcript.words);
+        pieces.retain(|(a, b, _)| b - a > 0.1);
+        // The voice goes with the pictures to the frame.
+        let mut heard: Vec<(f64, f64)> = Vec::new();
+        for &(a, b, _) in &pieces {
+            match heard.last_mut().filter(|last| (a - last.1).abs() < 1e-6) {
+                Some(last) => last.1 = b,
+                None => heard.push((a, b)),
             }
         }
         let ops: Vec<Op> = pieces
             .iter()
-            .filter(|(a, b, _)| b - a > 0.1)
             .map(|&(a, b, k)| Op::AddClip {
                 asset: cams[k].clone(),
                 track: Some("main".into()),
@@ -484,35 +781,116 @@ pub(super) fn podcast(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<(
             .collect();
         ops::apply_all(&mut p, &ops)?;
         mute_main(&mut p)?;
-        lay_voice(&mut p, &speech, &plan.keep)?;
-        job.report.summary.push(format!(
-            "{} cameras synced by sound (offsets {:?} s); the edit cuts to whoever speaks",
-            cams.len(),
-            offsets
-                .iter()
-                .map(|o| (o * 100.0).round() / 100.0)
-                .collect::<Vec<_>>()
-        ));
-    }
-    // One camera: aim framing at its face. With several, each camera's face is tracked for the
-    // captions, but there is no single place to aim.
-    progress("Finding the faces");
-    let mut face = None;
-    for (k, (cam, source)) in cams.iter().zip(&sources).enumerate() {
-        let found = track_face(job, &mut p, cam, source, (0.0, infos[k].duration));
-        if k == 0 {
-            face = found;
-        }
-    }
-    if !multi {
-        set_focus(&mut p, face);
+        lay_voice(&mut p, &speech, &heard)?;
+        aim_cameras(&mut p);
     }
     cut_summary(job, &plan.removed, first.duration, p.duration());
-    place_broll(job, &dir, &mut p, &transcript)?;
-    add_captions(job, &mut p, &transcript)?;
+    place_broll(job, &dir, &mut p, std::slice::from_ref(&transcript))?;
+    add_captions(job, &mut p, std::slice::from_ref(&transcript))?;
     music_bed(job, &dir, &mut p, true)?;
     text_sfx(job, &dir, &mut p)?;
     job.finish(&dir, &mut p, progress)
+}
+
+/// Which camera is on from when, in seconds of the talk: whoever speaks, by the microphones when
+/// each has its own, else by the mouths. Without either the cameras take turns. The report says
+/// which it was, and the project keeps what is known of each camera.
+fn change_cameras(
+    job: &mut Job,
+    p: &mut Project,
+    cams: &[String],
+    offsets: &[f64],
+    seen: Vec<Result<Watched>>,
+    tracks: &[Vec<f32>],
+    transcript: &Transcript,
+) -> Result<Vec<(f64, usize)>> {
+    let length = tracks[0].len() as f64 / SAMPLE_RATE as f64;
+    let words = &transcript.words;
+    let seen: Vec<Watched> = seen.into_iter().map(Result::unwrap_or_default).collect();
+    let angles: Vec<speaker::Angle> = (seen.iter().zip(offsets))
+        .map(|(seen, &offset)| speaker::Angle { seen, offset })
+        .collect();
+    let (loudest, apart) = analyze::speaker_turns(tracks, SAMPLE_RATE, 2.0);
+    let ends = loudest.iter().skip(1).map(|turn| turn.0).chain([length]);
+    let by_sound: Vec<(f64, f64, usize)> = (loudest.iter().zip(ends))
+        .map(|(&(from, who), to)| (from, to, who))
+        .collect();
+    let mut lined_up = format!("Lined up {} cameras by their sound", cams.len());
+    // Where one microphone hears everybody, none is louder for the one who speaks.
+    let (shots, speaks) = if apart >= 0.4 {
+        lined_up.push_str(", and show whoever speaks");
+        (loudest, by_sound)
+    } else if let Some(speakers) = speaker::speakers(&angles, words, length) {
+        lined_up.push_str(", and show whoever speaks, by their mouths");
+        let turns = speakers.turns.iter();
+        let known = turns.filter_map(|&(from, to, who)| Some((from, to, who?)));
+        (speakers.shots(words, cams.len()), known.collect())
+    } else {
+        lined_up.push_str(", and change between them where sentences end");
+        job.report.review.push(
+            "VeeCut could not tell who speaks, so the cameras take turns. Say “show the other camera here” where it is the wrong one."
+                .into(),
+        );
+        let turns = speaker::in_turns(words, (0.0, length), speaker::RHYTHM, cams.len(), 0);
+        (turns, Vec::new())
+    };
+    job.report.summary.push(lined_up);
+    for (k, cam) in cams.iter().enumerate() {
+        let own = speaks.iter().filter(|turn| turn.2 == k);
+        let turns = own.map(|&(from, to, _)| Turn {
+            from: from + offsets[k],
+            to: to + offsets[k],
+            ..Turn::default()
+        });
+        let known = crate::project::Camera {
+            offset: Some(offsets[k]),
+            turns: turns.collect(),
+        };
+        let noted = speaker::note(p, cam, seen[k].largest(), known);
+        faces_found(job, p, cam, noted);
+    }
+    Ok(shots)
+}
+
+/// Aims every clip at the face its camera is for, where the canvas cuts something off.
+fn aim_cameras(p: &mut Project) {
+    let faces = p.faces.clone();
+    let cropped: Vec<bool> = (p.main().items.iter())
+        .map(|item| (item.clip()).is_some_and(|clip| speaker::cropped(p, &clip.asset)))
+        .collect();
+    for (item, cropped) in p.main_mut().items.iter_mut().zip(cropped) {
+        if let Some(clip) = item.clip_mut().filter(|_| cropped) {
+            clip.focus = faces
+                .get(&clip.asset)
+                .and_then(|track| analyze::focus(track));
+        }
+    }
+}
+
+/// (start, end, camera) in source seconds: who speaks in each kept stretch. Next to a cut the
+/// camera changes with the cut, not a moment before or after it.
+fn camera_shots(
+    keep: &[(f64, f64)],
+    turns: &[(f64, usize)],
+    cameras: usize,
+) -> Vec<(f64, f64, usize)> {
+    let close = analyze::MIN_PIECE;
+    let speaker_at = |t: f64| {
+        let turn = turns.iter().rev().find(|(start, _)| *start <= t);
+        turn.map_or(0, |&(_, speaker)| speaker.min(cameras - 1))
+    };
+    let mut shots = Vec::new();
+    for &(from, to) in keep {
+        let mut start = from;
+        for &(at, _) in turns {
+            if at - from >= close && to - at >= close {
+                shots.push((start, at, speaker_at(start + close)));
+                start = at;
+            }
+        }
+        shots.push((start, to, speaker_at(start + close)));
+    }
+    shots
 }
 
 /// Points every main-track clip's framing and punch-ins at the face.
@@ -539,8 +917,33 @@ fn mute_main(p: &mut Project) -> Result<()> {
     Ok(())
 }
 
+/// The cuts in a narration. One that VeeCut spoke from a script stays whole: it has no mistakes,
+/// and its pauses are meant.
+pub(super) fn narration_cuts(
+    job: &Job,
+    p: &Project,
+    transcript: &Transcript,
+    samples: &[f32],
+) -> Result<analyze::CutPlan> {
+    if job.req.script.is_some() {
+        let voice = p
+            .asset(&transcript.asset)
+            .context("the narration is gone")?;
+        return Ok(analyze::CutPlan {
+            keep: vec![(0.0, voice.duration)],
+            removed: Vec::new(),
+        });
+    }
+    Ok(analyze::plan_cuts(
+        transcript,
+        samples,
+        SAMPLE_RATE,
+        &job.cut_settings(),
+    ))
+}
+
 /// The voice as back-to-back clips on a "Voice" audio track, matching the main track's cuts.
-fn lay_voice(p: &mut Project, voice: &str, keeps: &[(f64, f64)]) -> Result<()> {
+pub(super) fn lay_voice(p: &mut Project, voice: &str, keeps: &[(f64, f64)]) -> Result<()> {
     let track = audio_track(p, "voice", "Voice")?;
     let mut t = 0.0;
     for &(a, b) in keeps.iter().filter(|(a, b)| b - a > 0.1) {
@@ -555,33 +958,51 @@ pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()>
     let source = source_video(job)?;
     let info = recording(&source, true)?;
     note_tracks(job, &source, &info);
-    let base = job.req.name.clone().unwrap_or_else(|| stem(&source));
+    let of_all = job.report.review.clone();
+    let base = job.name();
     let canvas = job.canvas(info.fps);
 
-    // All outputs share one transcript. An edit title is not a recording's identity.
+    // All outputs share one transcript.
     job.gate()?;
     let samples = media::pcm_mono(&source, SAMPLE_RATE, None)?;
+    let recording = Recording {
+        file: &source,
+        duration: info.duration,
+        samples: &samples,
+    };
     let opts = job.transcribe_options()?;
-    let cache =
-        job.ws
-            .projects()
-            .join(".sources")
-            .join(clip_cache_key(&samples, info.duration, &opts)?);
-    job.gate()?;
-    let transcript = job.transcript_for(
-        &source,
-        "source",
-        &cache.join("transcript.json"),
-        &opts,
-        progress,
-    )?;
+    let recordings = std::slice::from_ref(&source);
+    let (heard, mut seen) = while_looking(recordings, &job.cancel, || {
+        hear(job.ws, &recording, "source", &opts, &job.cancel, progress)
+    });
+    let (transcript, seen) = (heard?, seen.remove(0));
     let plan = analyze::plan_cuts(&transcript, &samples, SAMPLE_RATE, &job.cut_settings());
-    let moments =
-        analyze::highlights_with_cuts(&transcript, &plan.keep, 20.0, 60.0, job.req.clips.max(1));
+    let said = match &job.req.about {
+        Some(about) => transcript.about(about)?,
+        None => Vec::new(),
+    };
+    let wanted = job.req.clips.max(1);
+    // With the breath around it a clip still is under a minute.
+    let moments = analyze::highlights(&transcript, &plan.keep, 20.0, 59.0, wanted, &said);
     if moments.is_empty() {
         bail!(
             "found no self-contained moment between 20 and 60 seconds; is the recording long enough?"
         );
+    }
+    if moments.len() < wanted {
+        match &job.req.about {
+            Some(about) => job.report.review.push(format!(
+                "Only {} about {about:?}, so there are no more clips.",
+                match moments.len() {
+                    1 => "one part of the recording is".into(),
+                    n => format!("{n} parts of the recording are"),
+                }
+            )),
+            None => job.report.summary.push(format!(
+                "Made {}: no other part makes sense by itself",
+                super::count(moments.len(), "clip")
+            )),
+        }
     }
     for (n, m) in moments.iter().enumerate() {
         progress(&format!(
@@ -592,70 +1013,79 @@ pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()>
             m.end,
             m.title
         ));
+        let since = job.report.mark();
         let (dir, mut p) = job.start(&format!("{base} clip {}", n + 1), canvas.clone())?;
         let src = job.ws.add_asset(&mut p, &dir, &source, AssetRole::Source)?;
         let mut t = transcript.clone();
         t.asset = src.clone();
         t.words.retain(|w| w.start >= m.start && w.end <= m.end);
         t.save(&dir.join("transcript.json"))?;
-        let keeps: Vec<(f64, f64)> = plan
-            .keep
-            .iter()
-            .map(|&(a, b)| (a.max(m.start), b.min(m.end)))
-            .filter(|(a, b)| b > a)
-            .collect();
-        lay_main(&mut p, &src, &keeps)?;
-        let face = track_face(job, &mut p, &src, &source, (m.start, m.end));
-        set_focus(&mut p, face);
-        punch_ins(&mut p, &t, 1.2, 2.0, 2.8, 1.15);
-        add_hook(job, &mut p, &t, face)?;
+        let mut keep = moment(&plan, &transcript, m);
+        edges::settle(&source, &transcript, &mut keep);
+        if let Ok(seen) = &seen {
+            edges::off_shots(&source, &transcript, &seen.cuts(), &mut keep);
+        }
+        lay_main(&mut p, &src, &keep)?;
+        let name = format!("Clip {}", n + 1);
         job.report.summary.push(format!(
-            "Clip {}: {} ({:.0} s), score {:.2}: {}",
-            n + 1,
+            "{name}: {} ({:.0} s), {}",
             m.title,
             p.duration(),
-            m.score,
             m.reason
         ));
-        place_broll(job, &dir, &mut p, &t)?;
-        add_captions(job, &mut p, &t)?;
+        // A little more than the clip, for when somebody makes it longer.
+        let around = (m.start - 20.0, m.end + 20.0);
+        let noted = match &seen {
+            Ok(seen) => {
+                speaker::note_people(&mut p, &src, &source, seen, &transcript.words, around)
+            }
+            Err(error) => Err(anyhow::anyhow!("{error:#}")),
+        };
+        let face = faces_found(job, &p, &src, noted);
+        set_focus(&mut p, face);
+        show_speaker(job, &mut p)?;
+        punch_ins(&mut p, &t, Camera::for_kind(VideoKind::Clips));
+        add_hook(job, &mut p, &t, face)?;
+        place_broll(job, &dir, &mut p, std::slice::from_ref(&t))?;
+        add_captions(job, &mut p, std::slice::from_ref(&t))?;
         music_bed(job, &dir, &mut p, true)?;
         text_sfx(job, &dir, &mut p)?;
         job.finish(&dir, &mut p, progress)?;
+        job.report.tell(&name, &of_all, since);
     }
     Ok(())
 }
 
-/// Hash the mono audio we already need for cuts, not the much larger video file.
-fn clip_cache_key(
-    samples: &[f32],
-    duration: f64,
-    opts: &crate::transcribe::TranscribeOptions,
-) -> Result<String> {
-    use sha2::{Digest, Sha256};
-    let mut hash = Sha256::new();
-    hash.update(serde_json::to_vec(&(
-        opts,
-        crate::transcribe::resolved_mode(opts),
-    ))?);
-    hash.update(duration.to_le_bytes());
-    let (blocks, tail) = samples.as_chunks::<1024>();
-    for block in blocks {
-        hash.update(block.map(f32::to_le_bytes).as_flattened());
+/// What a clip of the moment `m` plays: from a breath before its first word until the last one has
+/// rung out, without anything of the words around them.
+fn moment(plan: &analyze::CutPlan, t: &Transcript, m: &analyze::Highlight) -> Vec<(f64, f64)> {
+    let before = t.words.iter().filter(|word| word.start < m.start - 1e-6);
+    let before = before.map(|word| word.end).fold(0.0, f64::max);
+    let after = t.words.iter().map(|word| word.start);
+    let after = after.filter(|start| *start > m.end - 1e-6);
+    let after = after.reduce(f64::min).unwrap_or(t.duration);
+    let from = (m.start - 0.12).max((before + m.start) / 2.0).min(m.start);
+    let to = (m.end + 0.35).min((m.end + after) / 2.0).max(m.end);
+    let mut keep = plan.keep_within(from, to);
+    // The pauses at both ends are cut for the talk around the clip.
+    if let Some(first) = keep.first_mut().filter(|first| first.0 <= m.start + 0.01) {
+        first.0 = from;
     }
-    for sample in tail {
-        hash.update(sample.to_le_bytes());
+    if let Some(last) = keep.last_mut().filter(|last| last.1 >= m.end - 0.01) {
+        last.1 = to;
     }
-    Ok(format!("{:x}", hash.finalize()))
+    keep
 }
 
 /// Faceless explainer: narration on a voice track, one visual per sentence (images drift with a
 /// slow push, videos play muted), captions as the main text, a ducked music bed.
-pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> {
+/// The narration of an explainer, and what is seen meanwhile. Bad files are refused before there is
+/// a project that could become the default.
+fn narration(req: &EditRequest) -> Result<(PathBuf, Vec<PathBuf>)> {
     let mut visuals: Vec<PathBuf> = Vec::new();
-    let mut voice = job.req.voice.clone();
+    let mut voice = req.voice.clone();
     let mut first_video = None;
-    for s in &job.req.sources {
+    for s in &req.sources {
         let info = media::probe(s)?;
         if info.kind == AssetKind::Audio && voice.is_none() {
             voice = Some(s.clone());
@@ -668,25 +1098,21 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
     }
     if voice.is_none() {
         voice = first_video;
-        if !job.req.broll.is_empty() {
+        if !req.broll.is_empty() {
             visuals.retain(|path| Some(path) != voice.as_ref());
         }
     }
-    visuals.extend(job.req.broll.iter().cloned());
-    let voice = voice.context(
-        "an explainer needs narration: pass --voice FILE, an audio source, or a video with audio",
-    )?;
-    let voice_info = media::probe(&voice)?;
-    if job.req.picture_style.is_some() {
+    visuals.extend(req.broll.iter().cloned());
+    let voice = voice.context("an explainer needs a narration")?;
+    if req.picture_style.is_some() {
         visuals.retain(|path| path != &voice);
     }
-    if !voice_info.has_audio {
+    if !media::probe(&voice)?.has_audio {
         bail!(
-            "narration source {} has no audio; pass --voice FILE or an audio source",
+            "{} has no sound, so there is no narration.",
             voice.display()
         );
     }
-    // Reject bad B-roll before creating a project that could become the default.
     for visual in &visuals {
         if media::probe(visual)?.kind == AssetKind::Audio {
             bail!(
@@ -695,9 +1121,14 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
             );
         }
     }
+    Ok((voice, visuals))
+}
+
+pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> {
+    let (voice, visuals) = narration(job.req)?;
     let synced_picture =
-        voice_info.kind == AssetKind::Video && visuals.len() == 1 && visuals[0] == voice;
-    let name = job.req.name.clone().unwrap_or_else(|| stem(&voice));
+        visuals.len() == 1 && visuals[0] == voice && media::probe(&voice)?.kind == AssetKind::Video;
+    let name = job.name();
     let canvas = job.canvas(30.0);
     let (dir, mut p) = job.start(&name, canvas)?;
     let voice_id = job.ws.add_asset(&mut p, &dir, &voice, AssetRole::Voice)?;
@@ -705,9 +1136,9 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
     for v in &visuals {
         visual_ids.push(job.ws.add_asset(&mut p, &dir, v, AssetRole::Source)?);
     }
-    let transcript = job.transcript(&dir, &p, &voice_id, progress)?;
     let samples = pcm(&p, &dir, &voice_id)?;
-    let plan = analyze::plan_cuts(&transcript, &samples, SAMPLE_RATE, &job.cut_settings());
+    let transcript = job.transcript(&dir, &p, &voice_id, &samples, progress)?;
+    let plan = narration_cuts(job, &p, &transcript, &samples)?;
     note_reviews(job, &plan.removed);
     lay_voice(&mut p, &voice_id, &plan.keep)?;
     let total = plan
@@ -741,8 +1172,10 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
         .enumerate()
         .map(|(i, &s)| (s, starts.get(i + 1).copied().unwrap_or(total)))
         .collect();
+    let said = finding::timeline(&transcript, &p);
+    let find = job.req.find && !synced_picture;
     if job.req.picture_style.is_none() {
-        explainer_picture_style(&mut p, !visual_ids.is_empty());
+        explainer_picture_style(&mut p, &said, total, !visual_ids.is_empty() && !find)?;
     }
     if job.req.picture_style.is_some() {
         let sentences =
@@ -766,10 +1199,8 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
         let topic = lines.first().map_or("", |line| line.text);
         slots.extend(job.pictures(&dir, &mut p, &lines[supplied..], topic, progress)?);
         // A failed line keeps the large caption on a slate; later pictures keep their own times.
-        explainer_picture_style(
-            &mut p,
-            !slots.is_empty() && slots.iter().all(Option::is_some),
-        );
+        let all = !slots.is_empty() && slots.iter().all(Option::is_some);
+        explainer_picture_style(&mut p, &said, total, all)?;
         for (index, (line, slot)) in lines.iter().zip(&slots).enumerate() {
             if let Some(id) = slot {
                 lay_explainer_visuals(
@@ -777,40 +1208,68 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
                     std::slice::from_ref(id),
                     &[(line.start, line.end)],
                     job.req.motion,
-                    Some(index),
+                    Some((index, "broll")),
                 )?;
             }
         }
         let used: Vec<_> = slots.into_iter().flatten().collect();
-        job.report
-            .review
-            .extend(explainer_visual_reviews(&p, &used, used.len()));
+        check_visuals(job, explainer_visual_reviews(&p, &used, used.len()));
         if lines.is_empty() {
             job.report
                 .review
-                .push("No narration sentences were found, so no pictures were generated.".into());
+                .push("VeeCut found no sentences in the narration, so it made no pictures.".into());
+        }
+    } else if find {
+        // The person's own come first, one for each sentence.
+        let own = visual_ids.len().min(shots.len());
+        for (index, (id, shot)) in visual_ids.iter().zip(&shots).enumerate() {
+            let id = std::slice::from_ref(id);
+            let timed = Some((index, "broll"));
+            let laid = lay_explainer_visuals(&mut p, id, &[*shot], job.req.motion, timed)?;
+            past_openings(&mut p, &dir, &laid)?;
+        }
+        let share = Share {
+            after: if own > 0 { shots[own - 1].1 } else { 0.0 },
+            ..Share::WORDS
+        };
+        progress("Finding footage for the pictures");
+        let motion = job.req.motion;
+        let gate = || job.gate();
+        let made = finding::illustrate(
+            job.ws,
+            &dir,
+            &mut p,
+            &said,
+            share,
+            &[],
+            motion,
+            progress,
+            &gate,
+        )?;
+        finding::report(&mut job.report, &made.found, made.unanswered, made.warnings);
+        if own == 0 && made.items.is_empty() {
+            job.report.check(NO_PICTURES, Fix::Pictures);
+        } else {
+            below_pictures(&mut p.captions);
         }
     } else if visual_ids.is_empty() {
         // The words are the picture.
-        job.report.review.push("No images or footage were given, so the captions carry the picture. Add visuals with --broll for a richer explainer.".into());
+        job.report.check(NO_PICTURES, Fix::Pictures);
     } else if synced_picture {
         lay_explainer_synced_video(&mut p, &visual_ids[0], &plan.keep, job.req.motion)?;
         job.report
             .summary
             .push("Narration video's picture follows the same source cuts as its voice".into());
-        job.report
-            .review
-            .extend(explainer_visual_reviews(&p, &visual_ids, 1));
+        check_visuals(job, explainer_visual_reviews(&p, &visual_ids, 1));
     } else {
-        lay_explainer_visuals(&mut p, &visual_ids, &shots, job.req.motion, None)?;
+        let laid = lay_explainer_visuals(&mut p, &visual_ids, &shots, job.req.motion, None)?;
+        past_openings(&mut p, &dir, &laid)?;
         job.report.summary.push(format!(
-            "{} sentence shots from {} visuals (short footage repeats to fill each shot)",
-            shots.len(),
-            visual_ids.len()
+            "{} for {}",
+            super::count(visual_ids.len(), "picture"),
+            super::count(shots.len(), "sentence")
         ));
-        job.report
-            .review
-            .extend(explainer_visual_reviews(&p, &visual_ids, shots.len()));
+        check_visuals(job, explainer_visual_reviews(&p, &visual_ids, shots.len()));
     }
     if let Some(copy) = &job.req.copy {
         // Heading cards sit at the top; captions move below them when they would collide.
@@ -824,34 +1283,73 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
             .review
             .extend(add_explainer_headings(&mut p, &transcript, copy)?);
     }
-    cut_summary(job, &plan.removed, transcript.duration, total);
-    add_captions(job, &mut p, &transcript)?;
+    if job.req.script.is_none() {
+        cut_summary(job, &plan.removed, transcript.duration, total);
+    }
+    add_captions(job, &mut p, std::slice::from_ref(&transcript))?;
     music_bed(job, &dir, &mut p, true)?;
     text_sfx(job, &dir, &mut p)?;
     job.finish(&dir, &mut p, progress)
 }
 
-fn explainer_picture_style(p: &mut Project, has_visuals: bool) {
+const NO_PICTURES: &str =
+    "There are no pictures yet, so the captions carry the video. Add some for more to look at.";
+
+/// Makes room for pictures in a faceless video that had none: its large words go below the middle,
+/// where the thing is, and are a little smaller.
+pub(crate) fn below_pictures(captions: &mut CaptionStyle) {
+    captions.position = 0.68;
+    captions.size *= 0.75;
+}
+
+/// How the words look, and what is behind them, with a picture for all of it or not.
+fn explainer_picture_style(
+    p: &mut Project,
+    said: &Transcript,
+    total: f64,
+    has_visuals: bool,
+) -> Result<()> {
     if !has_visuals {
-        // Clear blackdetect's 10% threshold even between caption pages.
-        p.canvas.background = crate::project::Color::rgb(40, 48, 64);
-        p.captions.position = 0.5;
-        p.captions.size = p.captions.size.max(0.08);
-        p.captions.max_words = 1;
-        if matches!(p.captions.mode, CaptionMode::Off | CaptionMode::Subtitle) {
-            p.captions.mode = CaptionMode::Highlight;
+        let words: Vec<&str> = said.words.iter().map(|word| word.text.as_str()).collect();
+        let starts: Vec<f64> = said.sentences().iter().map(|s| s.start).collect();
+        scenery::lay(p, &words, &starts, total)?;
+        // One to three big words. Narrow letters are the largest that fit; `captions::settle` finds
+        // the size at which the longest words still do.
+        let wide = p.canvas.width > p.canvas.height;
+        let c = &mut p.captions;
+        c.position = 0.5;
+        c.size = c.size.max(if wide { 0.17 } else { 0.11 });
+        c.max_words = 3;
+        if c.font == CaptionStyle::default().font {
+            c.font = "Anton".into();
+        }
+        if matches!(c.mode, CaptionMode::Off | CaptionMode::Subtitle) {
+            c.mode = CaptionMode::Highlight;
         }
     } else if p.canvas.width > p.canvas.height && p.captions.position < 0.4 {
         p.captions.position = 0.8;
     }
+    Ok(())
 }
 
-fn explainer_visual_reviews(p: &Project, visuals: &[String], shots: usize) -> Vec<String> {
+fn check_visuals(job: &mut Job, reviews: Vec<(String, Fix)>) {
+    for (says, fix) in reviews {
+        job.report.check(says, fix);
+    }
+}
+
+fn explainer_visual_reviews(p: &Project, visuals: &[String], shots: usize) -> Vec<(String, Fix)> {
     let mut reviews = Vec::new();
     let reused = shots.saturating_sub(visuals.len());
     if reused > 0 {
-        reviews.push(format!(
-            "{reused} shots reuse earlier visuals in the supplied order, without matching their subject to the narration. Add {reused} more visuals in story order or replace those shots."
+        let shows = if reused == 1 {
+            "sentence shows"
+        } else {
+            "sentences show"
+        };
+        reviews.push((
+            format!("{reused} {shows} an earlier picture again, whatever is said there. Add {reused} more, in the order of the story."),
+            Fix::Pictures,
         ));
     }
     // One line for all heavy crops: a vertical edit of landscape pictures crops every one of them.
@@ -869,11 +1367,13 @@ fn explainer_visual_reviews(p: &Project, visuals: &[String], shots: usize) -> Ve
         })
         .collect();
     if !cropped.is_empty() {
-        reviews.push(format!(
-            "{} of {} visuals lose over 30% of the picture to the cover crop: {}. Check that subjects and baked-in labels stay in frame; patch a clip with {{\"fit\":\"contain\",\"ken_burns\":null}} to show its whole picture with bars.",
-            cropped.len(),
-            visuals.len(),
-            cropped.join(", ")
+        let which = match cropped.len() {
+            ..=3 => cropped.join(", "),
+            many => format!("{many} of {} pictures", visuals.len()),
+        };
+        reviews.push((
+            format!("A lot is cut off {which}. Check that nothing important is missing."),
+            Fix::ShowWhole,
         ));
     }
     reviews
@@ -933,7 +1433,7 @@ fn add_explainer_headings(
             after = start;
         } else {
             reviews.push(format!(
-                "Heading {line:?} did not match a spoken topic in order, so it was not placed. Add it at its intended beat with add_text."
+                "The heading \"{line}\" was left out: nothing said matches it. Add it as text where it belongs."
             ));
         }
     }
@@ -947,7 +1447,7 @@ fn add_explainer_headings(
                 duration: (end - start).min(4.0),
                 preset: TextPreset::Card,
                 position: Some(Point::new(0.5, 0.18)),
-                style: None,
+                style: Some(TextStyle::unboxed()),
                 anim_in: Some(Anim::SlideUp),
                 anim_out: Some(Anim::Fade),
                 track: None,
@@ -1013,14 +1513,37 @@ fn lay_explainer_synced_video(
     Ok(())
 }
 
-/// Fill main-track sentences, or timed B-roll starting with the supplied shot index.
+/// Gives the videos among the clips `laid` their own footage: past the slate or title card they open
+/// with, one stretch after the other, and without black. One without the room for that stays as it is.
+fn past_openings(p: &mut Project, dir: &Path, laid: &[String]) -> Result<()> {
+    let mut next: HashMap<String, f64> = HashMap::new();
+    for id in laid {
+        let item = p.item(id).context("clip vanished")?;
+        let clip = item.clip().context("a picture is a clip")?;
+        let asset = p.asset(&clip.asset).context("visual vanished")?;
+        let (long, len) = (asset.duration, item.duration);
+        if asset.kind != AssetKind::Video || long < len + 1.0 {
+            continue;
+        }
+        let goes_on = next.get(&asset.id).filter(|&&from| from + len <= long);
+        let from = goes_on.map_or_else(|| super::documentary::past_opening(long), |&from| from);
+        let start = super::shows_from(&p.asset_path(dir, asset), long, from, len);
+        next.insert(asset.id.clone(), start + len);
+        let (item, patch) = (id.clone(), serde_json::json!({ "src_in": start }));
+        ops::apply(p, &Op::Patch { item, patch })?;
+    }
+    Ok(())
+}
+
+/// Fill main-track sentences, or lay timed pictures on an overlay track, starting with the
+/// supplied shot index. Returns the new items.
 pub(super) fn lay_explainer_visuals(
     p: &mut Project,
     visuals: &[String],
     shots: &[(f64, f64)],
     motion: Option<super::ExplainerMotion>,
-    timed_shot: Option<usize>,
-) -> Result<()> {
+    timed_shot: Option<(usize, &str)>,
+) -> Result<Vec<String>> {
     use super::ExplainerMotion;
 
     if visuals.is_empty() {
@@ -1056,7 +1579,7 @@ pub(super) fn lay_explainer_visuals(
                 let canvas = p.canvas.width as f32 / p.canvas.height as f32;
                 let dx = room * (canvas / source).min(1.0);
                 let dy = room * (source / canvas).min(1.0);
-                let direction = if (n + timed_shot.unwrap_or(0)).is_multiple_of(2) {
+                let direction = if (n + timed_shot.map_or(0, |(shot, _)| shot)).is_multiple_of(2) {
                     1.0
                 } else {
                     -1.0
@@ -1101,14 +1624,7 @@ pub(super) fn lay_explainer_visuals(
             }
             edits.push(Op::AddClip {
                 asset: asset.id.clone(),
-                track: Some(
-                    if timed_shot.is_some() {
-                        "broll"
-                    } else {
-                        "main"
-                    }
-                    .into(),
-                ),
+                track: Some(timed_shot.map_or("main", |(_, track)| track).into()),
                 start: timed_shot.map(|_| start + elapsed),
                 index: None,
                 src_in: cursor[k],
@@ -1135,7 +1651,8 @@ pub(super) fn lay_explainer_visuals(
         }
     }
     let added = ops::apply_all(p, &edits)?;
-    for (id, camera) in added.iter().flat_map(|op| &op.items).zip(motions) {
+    let items: Vec<String> = added.into_iter().flat_map(|op| op.items).collect();
+    for (id, camera) in items.iter().zip(motions) {
         ops::apply(
             p,
             &Op::Patch {
@@ -1144,14 +1661,14 @@ pub(super) fn lay_explainer_visuals(
             },
         )?;
     }
-    Ok(())
+    Ok(items)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ops::apply;
-    use crate::project::{Asset, Canvas, ItemBody};
+    use crate::project::{Asset, Canvas, ItemBody, SCENERY};
     use crate::transcript::TranscriptWord;
 
     #[test]
@@ -1160,10 +1677,12 @@ mod tests {
         lay_voice(&mut p, "voice", &[(0.0, 10.0)]).unwrap();
         let slots = [Some("still".to_string()), None, Some("short".to_string())];
         let shots = [(0.0, 2.0), (2.0, 6.0), (6.0, 10.0)];
-        explainer_picture_style(&mut p, slots.iter().all(Option::is_some));
+        let all = slots.iter().all(Option::is_some);
+        explainer_picture_style(&mut p, &spoken(), 10.0, all).unwrap();
         for (index, (slot, &shot)) in slots.iter().zip(&shots).enumerate() {
             if let Some(id) = slot {
-                lay_explainer_visuals(&mut p, std::slice::from_ref(id), &[shot], None, Some(index))
+                let timed = Some((index, "broll"));
+                lay_explainer_visuals(&mut p, std::slice::from_ref(id), &[shot], None, timed)
                     .unwrap();
             }
         }
@@ -1178,8 +1697,46 @@ mod tests {
         assert_eq!(pictures.last().unwrap().end(), 10.0);
         assert!(p.main().items.is_empty());
         assert_eq!(p.captions.position, 0.5);
-        assert_eq!(p.captions.max_words, 1);
+        assert_eq!(p.captions.max_words, 3);
         assert!(p.captions.size >= 0.08);
+    }
+
+    #[test]
+    fn footage_begins_past_its_title_card_and_goes_on_from_there() {
+        let Ok(ffmpeg) = crate::media::ffmpeg() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let film = tmp.path().join("film.mp4");
+        let filter = "color=blue:s=160x90:r=10:d=3[a];testsrc2=s=160x90:r=10:d=17[b];[a][b]concat";
+        let mut make = std::process::Command::new(ffmpeg);
+        make.args([
+            "-v",
+            "error",
+            "-filter_complex",
+            filter,
+            "-pix_fmt",
+            "yuv420p",
+        ]);
+        crate::media::run(make.arg(&film)).unwrap();
+        let mut p = explainer_project(20.0);
+        let short = p
+            .assets
+            .iter_mut()
+            .find(|asset| asset.id == "short")
+            .unwrap();
+        short.path = film;
+        let shots = [(0.0, 3.0), (3.0, 6.0)];
+        let laid = lay_explainer_visuals(&mut p, &["short".into()], &shots, None, None).unwrap();
+        past_openings(&mut p, tmp.path(), &laid).unwrap();
+        let starts = laid
+            .iter()
+            .map(|id| p.item(id).unwrap().clip().unwrap().src_in);
+        let starts: Vec<f64> = starts.collect();
+        assert!(
+            starts[0] >= 3.0 && starts[1] >= starts[0] + 3.0,
+            "{starts:?}"
+        );
     }
 
     #[test]
@@ -1192,7 +1749,7 @@ mod tests {
                 &["still".into()],
                 &[(start, start + 3.0)],
                 Some(super::super::ExplainerMotion::Glide),
-                Some(index),
+                Some((index, "broll")),
             )
             .unwrap();
         }
@@ -1203,6 +1760,24 @@ mod tests {
         assert_eq!(first.from_focus, second.to_focus);
         assert_eq!(first.to_focus, second.from_focus);
         assert!(first.smooth && second.smooth);
+    }
+
+    fn spoken() -> Transcript {
+        let words = ["Keys", "stay", "here.", "Phones", "too."];
+        Transcript {
+            asset: "voice".into(),
+            provider: "test".into(),
+            language: None,
+            duration: 10.0,
+            words: (words.iter().enumerate())
+                .map(|(i, text)| TranscriptWord {
+                    text: (*text).into(),
+                    start: i as f64 * 2.0,
+                    end: i as f64 * 2.0 + 1.9,
+                    confidence: None,
+                })
+                .collect(),
+        }
     }
 
     fn explainer_project(video_duration: f64) -> Project {
@@ -1445,19 +2020,14 @@ mod tests {
     }
 
     #[test]
-    fn explainer_caption_picture_uses_nonblack_background_and_large_centered_words() {
+    fn words_without_pictures_are_large_in_the_middle_of_a_moving_background() {
         let mut p = explainer_project(1.0);
         p.captions.mode = CaptionMode::Off;
-        explainer_picture_style(&mut p, false);
-        let bg = p.canvas.background;
-        let luma = 0.2126 * bg.r as f64 + 0.7152 * bg.g as f64 + 0.0722 * bg.b as f64;
-        assert!(
-            luma > 255.0 * 0.1,
-            "background must clear QA's black threshold"
-        );
+        explainer_picture_style(&mut p, &spoken(), 10.0, false).unwrap();
+        assert!(p.track(SCENERY).unwrap().locked);
         assert_eq!(p.captions.position, 0.5);
         assert!(p.captions.size >= 0.08);
-        assert_eq!(p.captions.max_words, 1);
+        assert_eq!(p.captions.max_words, 3);
         assert_eq!(p.captions.mode, CaptionMode::Highlight);
     }
 
@@ -1466,10 +2036,10 @@ mod tests {
         let mut p = explainer_project(1.0);
         p.canvas = Canvas::landscape();
         p.captions.position = 0.25;
-        explainer_picture_style(&mut p, true);
+        explainer_picture_style(&mut p, &spoken(), 10.0, true).unwrap();
         assert_eq!(p.captions.position, 0.8);
         p.captions.position = 0.65;
-        explainer_picture_style(&mut p, true);
+        explainer_picture_style(&mut p, &spoken(), 10.0, true).unwrap();
         assert_eq!(
             p.captions.position, 0.65,
             "keep already safe style position"
@@ -1480,20 +2050,16 @@ mod tests {
     fn explainer_reviews_count_reused_shots() {
         let p = explainer_project(1.0);
         let reviews = explainer_visual_reviews(&p, &["still".into()], 4);
-        assert!(reviews.iter().any(|note| note.contains("3 shots reuse")));
+        assert!(reviews.iter().any(|(_, fix)| *fix == Fix::Pictures));
         let reviews = explainer_visual_reviews(&p, &["still".into()], 1);
-        assert!(reviews.iter().all(|note| !note.contains("reuse")));
+        assert!(reviews.iter().all(|(_, fix)| *fix != Fix::Pictures));
     }
 
     #[test]
     fn explainer_reviews_warn_about_heavy_crop_and_offer_native_contain() {
         let mut p = explainer_project(1.0);
         let reviews = explainer_visual_reviews(&p, &["still".into()], 1);
-        assert!(
-            reviews
-                .iter()
-                .any(|note| note.contains("\"fit\":\"contain\""))
-        );
+        assert!(reviews.iter().any(|(_, fix)| *fix == Fix::ShowWhole));
         p.assets[1].width = p.canvas.width;
         p.assets[1].height = p.canvas.height;
         assert!(explainer_visual_reviews(&p, &["still".into()], 1).is_empty());
@@ -1566,7 +2132,7 @@ mod tests {
              We walked home. Why do you always quit?",
         );
         let (text, end) = hook_from(&t).unwrap();
-        assert_eq!(text.replace('*', ""), "Why do you always quit");
+        assert_eq!(text.replace('*', ""), "Why do you always quit?");
         assert_eq!(end, t.words.last().unwrap().end);
 
         let first = transcript("We walked home. Why do you always quit?");
@@ -1587,7 +2153,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_hook_omits_long_or_unfinished_sentences_and_requests_review() {
+    fn automatic_hook_omits_long_or_unfinished_sentences_and_nothing_is_wrong_then() {
         let ws = crate::workspace::Workspace { root: ".".into() };
         let req = super::super::EditRequest::new(VideoKind::TalkingHeadShort);
         for text in [
@@ -1607,7 +2173,7 @@ mod tests {
             let mut p = Project::new("t", req.kind, Canvas::vertical());
             add_hook(&mut job, &mut p, &t, None).unwrap();
             assert!(p.tracks.iter().all(|track| track.items.is_empty()));
-            assert_eq!(job.report.review.len(), 1);
+            assert!(job.report.review.is_empty(), "a title is a choice");
         }
     }
 
@@ -1668,22 +2234,6 @@ mod tests {
     }
 
     #[test]
-    fn clips_do_not_reuse_another_recordings_words_or_another_language() {
-        let mut audio = [0.0; 1025];
-        let mut opts = crate::transcribe::TranscribeOptions::default();
-        let first = clip_cache_key(&audio, 24.0, &opts).unwrap();
-        audio[0] = 0.1;
-        let second = clip_cache_key(&audio, 24.0, &opts).unwrap();
-        assert_ne!(first, second);
-        audio[1024] = 0.5;
-        let last = clip_cache_key(&audio, 24.0, &opts).unwrap();
-        assert_ne!(second, last);
-        assert_ne!(last, clip_cache_key(&audio, 25.0, &opts).unwrap());
-        opts.language = Some("tl".into());
-        assert_ne!(last, clip_cache_key(&audio, 24.0, &opts).unwrap());
-    }
-
-    #[test]
     fn clips_keep_twenty_seconds_after_pause_cuts_and_short_keeps() {
         let mut t = transcript(&"Creators can learn. ".repeat(67));
         for word in &mut t.words {
@@ -1691,7 +2241,7 @@ mod tests {
         }
         t.duration = t.words.last().unwrap().end;
         let keep: Vec<_> = t.words.iter().map(|w| (w.start, w.end)).collect();
-        let moments = analyze::highlights_with_cuts(&t, &keep, 20.0, 60.0, 1);
+        let moments = analyze::highlights(&t, &keep, 20.0, 60.0, 1, &[]);
         assert_eq!(moments.len(), 1);
         let m = &moments[0];
         let ranges: Vec<_> = keep
@@ -1727,6 +2277,7 @@ mod tests {
                     text: String::new(),
                     review: false,
                     note: String::new(),
+                    again: None,
                 })
                 .collect(),
         };
@@ -1750,6 +2301,11 @@ mod tests {
             .filter(|i| i.clip().unwrap().speed > 1.0)
             .collect();
         assert_eq!(fast.len(), 1);
+        assert_eq!(
+            p.main().items.len(),
+            3,
+            "the speech joins the clips around it"
+        );
         let c = fast[0].clip().unwrap();
         assert!(c.src_in >= 6.0 && c.src_out(fast[0].duration) <= 10.0 && c.muted);
         let label = p
@@ -1764,7 +2320,25 @@ mod tests {
                 }
             })
             .unwrap();
-        assert_eq!(label.position, Some(Point::new(0.5, 0.92)));
+        assert_eq!(label.position, Some(speed_place(&p.canvas)));
+    }
+
+    #[test]
+    fn cameras_change_with_the_cut_when_a_speaker_starts_next_to_it() {
+        let turns = [(0.0, 0), (5.1, 1), (9.0, 0), (13.8, 1)];
+        // The second speaker starts 0.1 s after a cut, and once more 0.2 s before the last one.
+        let shots = camera_shots(&[(0.0, 4.0), (5.0, 14.0), (20.0, 20.5)], &turns, 2);
+        assert_eq!(
+            shots,
+            [
+                (0.0, 4.0, 0),
+                (5.0, 9.0, 1),
+                (9.0, 14.0, 0),
+                (20.0, 20.5, 1)
+            ]
+        );
+        let played: f64 = shots.iter().map(|(a, b, _)| b - a).sum();
+        assert_eq!(played, 13.5, "the picture is as long as the voice");
     }
 
     #[test]
@@ -1826,6 +2400,43 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_has_room_for_its_last_word_and_nothing_of_the_next_one() {
+        let word = |text: &str, start: f64, end: f64| crate::transcript::TranscriptWord {
+            text: text.into(),
+            start,
+            end,
+            confidence: None,
+        };
+        let mut t = Transcript {
+            asset: "a".into(),
+            provider: "test".into(),
+            language: None,
+            duration: 12.0,
+            words: vec![
+                word("Before.", 0.2, 1.0),
+                word("We", 1.1, 1.4),
+                word("land.", 1.4, 5.0),
+                word("After", 8.0, 8.5),
+                word("that.", 8.5, 9.0),
+            ],
+        };
+        let clip = |t: &Transcript| {
+            let plan = analyze::plan_cuts(t, &[], 0, &analyze::CutSettings::natural());
+            let m = analyze::Highlight {
+                start: 1.1,
+                end: 5.0,
+                score: 1.0,
+                title: String::new(),
+                reason: String::new(),
+            };
+            moment(&plan, t, &m)
+        };
+        assert_eq!(clip(&t), [(1.05, 5.35)]);
+        t.words[3].start = 5.1;
+        assert_eq!(clip(&t), [(1.05, 5.05)]);
+    }
+
+    #[test]
     fn mistake_reviews_require_listening_and_protect_unique_speech() {
         let ws = crate::workspace::Workspace { root: ".".into() };
         let req = super::super::EditRequest::new(VideoKind::TalkingHeadLong);
@@ -1837,22 +2448,31 @@ mod tests {
             approve_pictures: &mut |q| Ok(q.credits),
             cancel: Default::default(),
         };
+        let maybe = |start: f64, text: &str, again: Option<f64>| analyze::Removal {
+            start,
+            end: start + 3.0,
+            reason: CutReason::Retake,
+            text: text.into(),
+            review: true,
+            note: "Opening repeats later with a different continuation".into(),
+            again,
+        };
         note_reviews(
             &mut job,
-            &[analyze::Removal {
-                start: 75.0,
-                end: 78.0,
-                reason: CutReason::Retake,
-                text: "So the surface was unexpected.".into(),
-                review: true,
-                note: "Opening repeats later with a different continuation".into(),
-            }],
+            &[
+                maybe(75.0, "So the surface was unexpected.", None),
+                maybe(142.1, "so,", None),
+                maybe(142.4, "so,", None),
+                maybe(150.0, "We had expected sand.", Some(212.0)),
+            ],
         );
-        let review = &job.report.review[0];
-        assert!(review.contains("Listen"));
-        assert!(review.contains("unique speech"));
-        assert!(review.contains("Opening repeats later with a different continuation"));
-        assert!(!review.contains("If it is a mistake, cut it"));
+        let review = &job.report.review;
+        assert!(review[0].contains("Listen"));
+        assert!(review[0].contains("at 1:15 of the recording"));
+        assert!(review[0].contains("So the surface was unexpected."));
+        // One thing to look at is one line, and both times are there to listen to.
+        assert_eq!(review.len(), 3, "{review:?}");
+        assert!(review[2].contains("at 2:30 of the recording") && review[2].contains("3:32"));
     }
 
     #[test]
@@ -1885,7 +2505,7 @@ mod tests {
                     word.text.push(',');
                 }
             }
-            punch_ins(&mut p, &t, 1.2, 2.0, 2.8, 1.15);
+            punch_ins(&mut p, &t, Camera::for_kind(VideoKind::Clips));
             let zooms = &p.main().items[0].clip().unwrap().zooms;
             assert!(zooms.len() >= 2, "{zooms:?}");
             // Wide and punched shots alternate, so punched intervals never touch.
@@ -1918,13 +2538,13 @@ mod tests {
     }
 
     #[test]
-    fn sync_offset_finds_a_shift_despite_bleed() {
+    fn cameras_line_up_despite_bleed_and_when_one_began_much_later() {
         // Two people talk in turns with irregular spurts; each microphone hears its own person
         // loud and the other at -15 dB.
-        let len = SAMPLE_RATE as usize * 40;
+        let len = SAMPLE_RATE as usize * 100;
         let (mut one, mut two) = (vec![0.0f32; len], vec![0.0f32; len]);
         let (mut t, mut seed, mut who) = (0.5f64, 7u64, 0);
-        while t < 38.0 {
+        while t < 98.0 {
             seed = seed
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1442695040888963407);
@@ -1943,10 +2563,22 @@ mod tests {
         let mut mic_b = vec![0.0f32; (1.5 * SAMPLE_RATE as f64) as usize];
         mic_b.extend(one.iter().zip(&two).map(|(x, y)| 0.18 * x + y));
         assert!(
-            (sync_offset(&mic_a, &mic_b) - 1.5).abs() < 0.02,
+            (sync(&mic_a, &mic_b).0 - 1.5).abs() < 0.02,
             "{}",
-            sync_offset(&mic_a, &mic_b)
+            sync(&mic_a, &mic_b).0
         );
+        // Camera 2 was switched on 37 s into the talk.
+        let late: Vec<f32> = mic_a[37 * SAMPLE_RATE as usize..].to_vec();
+        let (offset, sounds) = sync(&mic_a, &late);
+        assert!(
+            (offset + 37.0).abs() < 0.02 && sounds > ALIKE,
+            "{offset} {sounds}"
+        );
+        assert!((sync(&late, &mic_a).0 - 37.0).abs() < 0.02);
+        // Another talk is not in step with it anywhere.
+        let mut other = mic_a.clone();
+        other.reverse();
+        assert!(!in_sync(&mic_a, &other), "{:?}", sync(&mic_a, &other));
     }
 
     /// Each speech recipe refuses a recording it cannot use (no picture, or no sound to

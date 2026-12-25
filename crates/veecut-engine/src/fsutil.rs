@@ -2,7 +2,7 @@
 //! interleaving.
 
 use std::fs;
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -76,6 +76,52 @@ fn replace(path: &Path, bytes: &[u8], like: Option<&Path>) -> Result<()> {
     }
     sync_dir(dir);
     Ok(())
+}
+
+/// The bytes of a regular file that has at most `most` of them. A device or a pipe says that it is
+/// empty and never ends, so a file that a project from somebody else names is read with this.
+pub(crate) fn read_up_to(path: &Path, most: u64) -> Result<Vec<u8>> {
+    let reading = || format!("reading {}", path.display());
+    let meta = fs::metadata(path).with_context(reading)?;
+    if !meta.is_file() {
+        bail!("{} is not a file", path.display());
+    }
+    let mut bytes = Vec::new();
+    if meta.len() <= most {
+        bytes.reserve_exact(meta.len() as usize);
+        let file = fs::File::open(path).with_context(reading)?;
+        file.take(most + 1)
+            .read_to_end(&mut bytes)
+            .with_context(reading)?;
+    }
+    if meta.len().max(bytes.len() as u64) > most {
+        bail!(
+            "{} is too large; it can have {} MB",
+            path.display(),
+            most >> 20
+        );
+    }
+    Ok(bytes)
+}
+
+/// A file in `folder` to make a new file in before it gets its name. It goes when it is dropped,
+/// and has the permissions of any new file, not tempfile's 0600.
+pub(crate) fn part_file(
+    folder: &Path,
+    prefix: &str,
+    suffix: &str,
+) -> Result<tempfile::NamedTempFile> {
+    fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix).suffix(suffix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    builder
+        .tempfile_in(folder)
+        .with_context(|| format!("creating a file in {}", folder.display()))
 }
 
 /// Refuses a regular file marked read-only or one this user has no write access to. Replacing it

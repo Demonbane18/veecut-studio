@@ -17,7 +17,7 @@ if [[ $(lipo -archs "$binary") != arm64 ]]; then
 fi
 version=$("$binary" --version)
 version=${version#veecut }
-version=${version%%[-+]*}
+version=${version%%[-+ ]*}
 
 staging=$(mktemp -d "${TMPDIR:-/tmp}/veecut-package.XXXXXXXX")
 trap 'rm -rf -- "$staging"' EXIT
@@ -52,6 +52,8 @@ cat > "$contents/Info.plist" <<EOF
   <string>$version</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>VeeCut records your voice-overs and saves them on this Mac.</string>
 </dict>
 </plist>
 EOF

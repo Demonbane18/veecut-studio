@@ -21,7 +21,9 @@ use windows_sys::Win32::{
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
             SetInformationJobObject, TerminateJobObject,
         },
-        Threading::{CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
+        Threading::{
+            CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+        },
     },
 };
 
@@ -99,7 +101,7 @@ impl Stop {
             }
         }
         if let Some(group) = tree.group.take() {
-            group.kill();
+            group.kill_all();
         }
     }
 
@@ -111,7 +113,7 @@ impl Stop {
         tree.input = None;
         tree.cancel = None;
         if let Some(group) = tree.group.take() {
-            group.kill();
+            group.kill_all();
         }
     }
 
@@ -183,6 +185,11 @@ pub(super) fn agent_command(program: &Path, args: &[String]) -> Command {
         None => Command::new(program),
     };
     command.args(args).env("PATH", search_path());
+    if cfg!(windows) {
+        // Windows looks for a program in the current folder first, so a `veecut.exe` in a
+        // workspace from somebody else would run in place of VeeCut.
+        command.env("NoDefaultCurrentDirectoryInExePath", "1");
+    }
     command
 }
 
@@ -212,20 +219,6 @@ pub(super) fn launch(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // The agent starts in a group that Stop can kill as a whole: a process group of its own on
-    // Unix, a job object on Windows (the agent starts suspended and joins it before it runs).
-    // ponytail: on Unix a helper that makes its own group or session escapes Stop; the upgrade
-    // is walking the process tree before the kill.
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_SUSPENDED);
-    }
     // ponytail: eight queued replies bound a stalled agent's memory use; a full queue fails
     // the attempt. Add flow control if an agent needs more concurrent client requests.
     let (input, receiver) = opening
@@ -239,17 +232,9 @@ pub(super) fn launch(
         if tree.stopped {
             return Ok(Outcome::Stopped);
         }
-        let mut child = command
-            .spawn()
+        let (child, group) = spawn_group(&mut command, false)
             .with_context(|| format!("starting {}", program.display()))?;
-        match Group::adopt(&child) {
-            Ok(group) => tree.group = Some(group),
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error).context("grouping the agent's processes");
-            }
-        }
+        tree.group = Some(group);
         tree.input = input;
         tree.cancel = None;
         child
@@ -360,18 +345,49 @@ fn forward(stream: impl Read + Send + 'static, source: Stream, tx: mpsc::SyncSen
     });
 }
 
-/// Everything one agent starts, so that Stop and a normal exit can end it all.
+/// Starts `command` in a group that [`Group::kill`] ends as a whole: a process group of its own on
+/// Unix, a job object on Windows (the program starts suspended and joins it before it runs).
+/// `hidden` keeps Windows from opening a console window for it.
+// On Unix a helper that makes its own group or session is not in it: see `Group::kill_all`, and
+// `Leash` for `veecut` commands whose parent has gone already.
+pub(crate) fn spawn_group(command: &mut Command, hidden: bool) -> io::Result<(Child, Group)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let _ = hidden;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let window = if hidden { CREATE_NO_WINDOW } else { 0 };
+        command.creation_flags(CREATE_SUSPENDED | window);
+    }
+    let mut child = command.spawn()?;
+    match Group::adopt(&child) {
+        Ok(group) => Ok((child, group)),
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(error)
+        }
+    }
+}
+
+/// Everything one program starts, so that Stop and a normal exit can end it all.
 #[cfg(unix)]
-struct Group(libc::pid_t);
+pub(crate) struct Group(libc::pid_t);
 
 #[cfg(unix)]
 impl Group {
-    /// The agent leads a process group of its own (see `launch`), which its pid names.
+    /// The program leads a process group of its own (see `spawn_group`), which its pid names.
     fn adopt(child: &Child) -> io::Result<Self> {
         Ok(Group(child.id() as libc::pid_t))
     }
 
-    fn kill(&self) {
+    /// Ends the whole group. Once nothing in it is left and the program was waited for, its number
+    /// can belong to another process.
+    pub(crate) fn kill(&self) {
         // SAFETY: kill(2) takes plain integers. The negative pid names the process group; it
         // outlives a leader that exited first, and `wait_for_exit` keeps the leader unreaped
         // until this ran, so the number cannot belong to another process by now.
@@ -379,7 +395,113 @@ impl Group {
             libc::kill(-self.0, libc::SIGKILL);
         }
     }
+
+    /// [`Group::kill`] and what the program started in groups of their own, such as the shells
+    /// Claude Code leaves waiting for a command. Asked for before the kill, because a program
+    /// whose parent has ended belongs to nobody.
+    pub(crate) fn kill_all(&self) {
+        let started = descendants(self.0);
+        self.kill();
+        for pid in started {
+            // SAFETY: kill(2) takes plain integers.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+    }
 }
+
+/// Every program that `root` started, and those they started. None without `ps`.
+#[cfg(unix)]
+fn descendants(root: libc::pid_t) -> Vec<libc::pid_t> {
+    let list = Command::new("ps").args(["-A", "-o", "pid=,ppid="]).output();
+    let list = list.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+    let list = list.unwrap_or_default();
+    let pair = |line: &str| {
+        let mut numbers = line.split_whitespace().map(str::parse::<libc::pid_t>);
+        Some((numbers.next()?.ok()?, numbers.next()?.ok()?))
+    };
+    let pairs: Vec<_> = list.lines().filter_map(pair).collect();
+    let mut found = vec![root];
+    let mut at = 0;
+    while let Some(&parent) = found.get(at) {
+        let children = pairs.iter().filter(|(_, of)| *of == parent);
+        found.extend(children.map(|(pid, _)| *pid));
+        at += 1;
+    }
+    found.split_off(1)
+}
+
+/// Ends the `veecut` commands of a run that the person stopped. An agent can start a command in a
+/// process group of its own, which [`Group::kill`] does not reach; a first cut would go on for
+/// minutes and still change the workspace.
+///
+/// The run holds a lock on a small file for as long as it goes on, and the commands find the path
+/// of it in [`AGENT_RUN_ENV`](super::AGENT_RUN_ENV); see [`end_with_the_run`]. The lock goes with
+/// VeeCut, however that ends. Windows needs none: a job object has everything the agent starts.
+pub(super) struct Leash(tempfile::NamedTempFile);
+
+/// What the file says once the agent ended by itself: what it left running may finish.
+const FINISHED: &str = "finished";
+
+impl Leash {
+    /// None when there is no place for the file, which costs no run.
+    pub(super) fn new() -> Option<Self> {
+        let made = tempfile::Builder::new().prefix("veecut-run-").tempfile();
+        let file = made.ok().filter(|_| cfg!(unix))?;
+        file.as_file().lock().ok()?;
+        Some(Self(file))
+    }
+
+    /// What the agent's commands find in [`AGENT_RUN_ENV`](super::AGENT_RUN_ENV).
+    pub(super) fn mark(&self) -> String {
+        self.0.path().to_string_lossy().into_owned()
+    }
+
+    pub(super) fn finish(mut self) {
+        let _ = self.0.write_all(FINISHED.as_bytes());
+    }
+}
+
+/// Makes this program end when the person stops the agent run it belongs to, with everything in its
+/// process group. Without such a run it does nothing. `server` is the MCP server, which the agent
+/// starts without the path of the run's file: it is of no use to anybody once the agent is gone.
+#[cfg(unix)]
+pub fn end_with_the_run(server: bool) {
+    // SAFETY: kill(2) and getppid(2) take and give plain integers. The group belongs to the run:
+    // the agent leads it, or made it for this command.
+    let end = || unsafe {
+        libc::kill(0, libc::SIGKILL);
+    };
+    if !super::started_by_veecut() {
+        return;
+    }
+    if server {
+        let agent = unsafe { libc::getppid() };
+        thread::spawn(move || {
+            while unsafe { libc::getppid() } == agent {
+                thread::sleep(Duration::from_millis(500));
+            }
+            end();
+        });
+        return;
+    }
+    let run = std::env::var_os(super::AGENT_RUN_ENV).map(PathBuf::from);
+    let Some(Ok(mut file)) = run.filter(|run| run.is_absolute()).map(std::fs::File::open) else {
+        return;
+    };
+    thread::spawn(move || {
+        // It gets the lock when the run is over.
+        let mut left = String::new();
+        if file.lock_shared().is_ok() && file.read_to_string(&mut left).is_ok() && left != FINISHED
+        {
+            end();
+        }
+    });
+}
+
+#[cfg(windows)]
+pub fn end_with_the_run(_server: bool) {}
 
 /// Waits for the agent to exit without reaping it, so that its pid stays reserved while the
 /// group is killed.
@@ -401,7 +523,7 @@ fn wait_for_exit(child: &mut Child) {
 
 /// A job object that kills every process in it when it is terminated or its last handle closes.
 #[cfg(windows)]
-struct Group(HANDLE);
+pub(crate) struct Group(HANDLE);
 
 // SAFETY: a job handle can be used from any thread.
 #[cfg(windows)]
@@ -409,7 +531,7 @@ unsafe impl Send for Group {}
 
 #[cfg(windows)]
 impl Group {
-    /// Puts `child`, which `launch` started suspended, in a new job and lets it run, so it
+    /// Puts `child`, which `spawn_group` started suspended, in a new job and lets it run, so it
     /// cannot start a helper before it belongs to the job.
     fn adopt(child: &Child) -> io::Result<Self> {
         use std::os::windows::io::AsRawHandle;
@@ -438,11 +560,16 @@ impl Group {
         }
     }
 
-    fn kill(&self) {
+    pub(crate) fn kill(&self) {
         // SAFETY: the handle is a job object owned by `self`.
         unsafe {
             TerminateJobObject(self.0, 1);
         }
+    }
+
+    /// The job has everything the program started.
+    pub(crate) fn kill_all(&self) {
+        self.kill();
     }
 }
 
@@ -583,7 +710,7 @@ fn parse_npm_shim(dir: &Path, text: &str) -> Option<(PathBuf, Vec<String>)> {
     let prog = text
         .lines()
         .filter_map(|l| l.trim().strip_prefix("SET \"_prog="))
-        .last()?
+        .next_back()?
         .trim_end_matches('"');
     let bundled = dir.join(format!("{prog}.exe"));
     let program = if bundled.is_file() {
@@ -893,6 +1020,74 @@ mod tests {
                 let _ = Command::new("kill").arg(pid.to_string()).status();
             }
         }
+    }
+
+    /// The `veecut` of the next test. It says that it has begun and works for a minute.
+    #[test]
+    fn a_command_of_the_run() {
+        if std::env::var_os("VEECUT_TEST_COMMAND").is_some() {
+            end_with_the_run(false);
+            println!("begun");
+            thread::sleep(Duration::from_secs(60));
+        }
+    }
+
+    #[test]
+    fn stop_reaches_a_command_in_a_group_of_its_own_and_a_finished_run_leaves_it() {
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        let start = |run: &Leash| {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--exact", "agent::process::tests::a_command_of_the_run"])
+                .arg("--nocapture")
+                .env("VEECUT_TEST_COMMAND", "1")
+                .env(crate::agent::AGENT_RUN_ENV, run.mark())
+                .process_group(0)
+                .stdout(Stdio::piped());
+            let mut child = command.spawn().unwrap();
+            let mut said = BufReader::new(child.stdout.take().unwrap()).lines();
+            assert!(said.any(|line| line.unwrap().contains("begun")));
+            child
+        };
+        let (stopped, finished) = (Leash::new().unwrap(), Leash::new().unwrap());
+        let (mut ends, mut stays) = (start(&stopped), start(&finished));
+        drop(stopped);
+        finished.finish();
+        let until = Instant::now() + Duration::from_secs(20);
+        let ended = loop {
+            match ends.try_wait().unwrap() {
+                None if Instant::now() < until => thread::sleep(Duration::from_millis(20)),
+                ended => break ended,
+            }
+        };
+        let left = stays.try_wait().unwrap();
+        let _ = (ends.kill(), stays.kill(), stays.wait());
+        assert_eq!(
+            ended.and_then(|status| status.signal()),
+            Some(libc::SIGKILL)
+        );
+        assert_eq!(left, None, "the agent ended by itself");
+    }
+
+    #[test]
+    fn stop_ends_what_the_agent_started_outside_its_group() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pid = Arc::new(AtomicU32::new(0));
+        let _cleanup = KillOnDrop(pid.clone());
+        let (seen, stop) = (pid.clone(), Stop::default());
+        let from_line = stop.clone();
+        // The shell in the middle has a group of its own, and so has what it waits for.
+        let outcome = run_sh(
+            tmp.path(),
+            "set -m; sh -c 'set -m; sleep 300 & echo helper $!; wait' & wait",
+            &stop,
+            move |line| {
+                note_helper(&seen, line);
+                from_line.stop();
+            },
+        );
+        assert!(matches!(outcome, Outcome::Stopped));
+        assert_gone(pid.load(Ordering::SeqCst));
     }
 
     #[test]

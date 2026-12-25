@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use veecut_engine::{
     project::{PROJECT_FILE, Project, VideoKind},
+    recipes,
     transcript::Transcript,
 };
 
@@ -135,6 +136,9 @@ pub struct Row {
     /// Input plus cache tokens of the run's first model request, when the CLI reports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_request_input_tokens: Option<u64>,
+    /// The model that answered, when the agent says so. `model` is the one that was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_by: Option<String>,
     pub claimed_success: bool,
     pub claim_evidence: String,
     pub failure_class: Option<String>,
@@ -406,7 +410,9 @@ pub fn projects(root: &Path) -> Result<(Vec<PathBuf>, Vec<Project>, Vec<Transcri
                 .is_some_and(|n| n.to_string_lossy().starts_with("transcript"))
                 && path.extension().is_some_and(|e| e == "json")
             {
-                transcripts.push(Transcript::load(&path)?);
+                // A clip has only the words of its own stretch, and a task is about all of them.
+                let own = Transcript::load(&path)?;
+                transcripts.push(recipes::whole(&dir, &own).unwrap_or(own));
             }
         }
         paths.push(path);
@@ -660,6 +666,7 @@ pub fn synthetic_row() -> Row {
         cost_usd: Some(0.0),
         turns: Some(1),
         first_request_input_tokens: None,
+        answered_by: None,
         claimed_success: true,
         claim_evidence: "Done".into(),
         failure_class: None,

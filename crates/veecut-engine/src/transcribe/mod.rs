@@ -4,6 +4,8 @@ mod groq;
 #[cfg(feature = "whisper")]
 mod isolated;
 mod local;
+#[cfg(feature = "whisper")]
+mod marks;
 
 use std::path::{Path, PathBuf};
 
@@ -11,6 +13,7 @@ use anyhow::{Result, bail};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::analyze;
 use crate::generate::Stop;
 use crate::media;
 use crate::transcript::Transcript;
@@ -102,12 +105,61 @@ pub fn transcribe(
             cancel,
         )?,
     };
+    for word in &mut transcript.words {
+        word.end = word.end.min(word.start + analyze::longest_word(&word.text));
+    }
     transcript.asset = asset_id.to_string();
     transcript.duration = transcript.duration.max(info.duration);
     if transcript.words.is_empty() {
         return Err(NoSpeech(media.to_owned()).into());
     }
     Ok(transcript)
+}
+
+/// Bytes [`transcribe`] with `opts` downloads before it can listen: the speech model, the first
+/// time. `None` when it is here, or when Groq listens.
+pub fn download_size(opts: &TranscribeOptions) -> Option<u64> {
+    let (provider, _) = resolved_mode(opts);
+    (provider == Provider::Local)
+        .then(|| local::missing(opts.model.as_deref()))
+        .flatten()
+}
+
+/// The bytes [`fetch_model`] would download before [`transcribe_if_ready`] can listen. `None` when
+/// a model is here.
+pub fn model_size() -> Option<u64> {
+    let wanted = crate::config::Config::load().ok()?.transcribe.local_model;
+    match local::present(&wanted) {
+        Some(_) => None,
+        None => local::missing(Some(&wanted)),
+    }
+}
+
+/// Downloads the speech model that listens on this computer, unless it is here.
+pub fn fetch_model(progress: &mut dyn FnMut(&str), cancel: &Stop) -> Result<()> {
+    let wanted = crate::config::Config::load()?.transcribe.local_model;
+    local::fetch(Some(&wanted), progress, cancel)
+}
+
+/// [`transcribe`] on this computer with a speech model that is already here: it downloads nothing
+/// and sends nothing. `None` when there is no such model.
+pub fn transcribe_if_ready(
+    media: &Path,
+    language: &str,
+    progress: &mut dyn FnMut(&str),
+    cancel: &Stop,
+) -> Result<Option<Transcript>> {
+    let wanted = crate::config::Config::load()?.transcribe.local_model;
+    let Some(model) = local::present(&wanted) else {
+        return Ok(None);
+    };
+    let opts = TranscribeOptions {
+        provider: Some(Provider::Local),
+        language: Some(language.into()),
+        model: Some(model.into()),
+        ..Default::default()
+    };
+    transcribe(media, "", &opts, progress, cancel).map(Some)
 }
 
 pub(crate) fn resolved_mode(opts: &TranscribeOptions) -> (Provider, bool) {

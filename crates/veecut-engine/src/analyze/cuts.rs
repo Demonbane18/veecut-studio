@@ -11,7 +11,11 @@ use std::ops::Range;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{clean_token, ends_sentence, levels, quiet_runs, threshold_from, window_len};
+use super::apart::hangs;
+use super::lines::{Talk, Told};
+use super::{
+    clean_token, ends_sentence, levels, quiet_runs, speaking_time, threshold_from, window_len,
+};
 use crate::transcript::{Transcript, TranscriptWord};
 
 /// Silence kept before the first word (Herk Edit Kit: 0.22 s).
@@ -22,6 +26,10 @@ const TAIL_PAD: f64 = 0.34;
 const MIN_KEEP: f64 = 0.04;
 /// Cuts shorter than this are not worth a splice.
 const MIN_CUT: f64 = 0.02;
+/// A piece shorter than this is a flicker nobody can follow.
+pub const MIN_PIECE: f64 = 0.4;
+/// Nobody says a word faster than this, so shorter times are wrong.
+const MIN_WORD: f64 = 0.05;
 /// Quiet shorter than this is a consonant, not a pause.
 const MIN_QUIET: f64 = 0.04;
 /// At this level an encoded source is effectively silent, well below ordinary room tone.
@@ -33,6 +41,11 @@ const FILLER_QUIET: f64 = 0.1;
 const TOLERANCE: f64 = 0.05;
 /// How far a pause found in the audio may reach past the transcript's word edges.
 const SLACK: f64 = 0.15;
+/// Sound this long between two words is something to hear, though nobody talks: a street, a song, a
+/// line the transcript missed.
+const MIN_SOUND: f64 = 1.0;
+/// Such a sound goes on through moments of quiet shorter than this.
+const DIP: f64 = 0.15;
 /// A high-confidence retake is cut on its own only when the later take starts within this many
 /// seconds; further apart it may be a callback, so it goes to review.
 const RETAKE_GAP: f64 = 12.0;
@@ -55,6 +68,14 @@ const FILLERS: &[&str] = &[
 const DOUBLING: &[&str] = &[
     "very", "really", "no", "never", "bye", "ha", "haha", "more", "again", "yeah",
 ];
+/// Nobody stresses these, so said twice in a row they are a stutter, also with a comma between: "the,
+/// the, the milestones". "Is" is not here: "what it is, is a boat".
+const SMALL: &[&str] = &[
+    "a", "an", "the", "and", "or", "of", "to", "in", "on", "at", "for", "with", "from", "by",
+    "was", "were", "are", "i", "i'm", "we", "we're", "he", "she", "it", "it's", "they", "they're",
+    "you", "my", "our", "your", "their", "that", "that's", "there's", "if", "as", "ang", "ng",
+    "sa", "na", "mga", "ay", "yung",
+];
 /// Herk Edit Kit's stop words for retake signatures.
 const STOP: &[&str] = &[
     "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from", "i", "if", "in", "is",
@@ -76,6 +97,12 @@ pub struct CutSettings {
     /// Remove stutters, retakes and false starts. Only high-confidence ones are cut; the others
     /// come back as removals flagged for review.
     pub remove_retakes: bool,
+    /// A whole answer given again right after, in other words, is cut too and the second one stays.
+    /// Without this it only comes back flagged for review: it can be a minute of the video.
+    pub remove_told_twice: bool,
+    /// Between words, sound that lasts a second or more stays, and only the quiet beside it goes. In
+    /// a raw take that is a truck or a chair; in an edit it is there to be heard.
+    pub keep_sounds: bool,
 }
 
 impl Default for CutSettings {
@@ -92,6 +119,8 @@ impl CutSettings {
             pad: 0.08,
             remove_fillers: true,
             remove_retakes: true,
+            remove_told_twice: false,
+            keep_sounds: false,
         }
     }
 
@@ -136,6 +165,9 @@ pub struct Removal {
     /// Why, in plain words.
     #[serde(default)]
     pub note: String,
+    /// When the same is said again, for a line or a whole answer said twice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub again: Option<f64>,
 }
 
 /// What to keep of a source, in source seconds, and what was taken out.
@@ -144,6 +176,82 @@ pub struct CutPlan {
     pub keep: Vec<(f64, f64)>,
     /// Applied removals and review suggestions, in time order.
     pub removed: Vec<Removal>,
+}
+
+impl CutPlan {
+    /// What `keep` plays of `from..to`, for a clip made from part of the source.
+    pub fn keep_within(&self, from: f64, to: f64) -> Vec<(f64, f64)> {
+        let mut cuts: Vec<Removal> = self
+            .removed
+            .iter()
+            .filter(|r| !r.review && r.start < to && r.end > from)
+            .cloned()
+            .collect();
+        for cut in &mut cuts {
+            (cut.start, cut.end) = (cut.start.max(from), cut.end.min(to));
+        }
+        lengthen(&mut cuts, from, to);
+        pieces(&cuts, from, to)
+    }
+}
+
+/// What is left of `from..to` between `cuts`.
+fn pieces(cuts: &[Removal], from: f64, to: f64) -> Vec<(f64, f64)> {
+    let mut keep = Vec::new();
+    let mut cursor = from;
+    for cut in cuts {
+        keep.push((cursor, cut.start));
+        cursor = cursor.max(cut.end);
+    }
+    keep.push((cursor, to));
+    keep.retain(|(a, b)| b - a >= MIN_KEEP);
+    keep
+}
+
+/// Gives a piece under [`MIN_PIECE`] some of the pause after it, then of the one before it. A
+/// pause that would have next to nothing left to cut stays whole, and joins the pieces around
+/// it. Mistakes stay cut; between two of them a piece can stay short.
+fn lengthen(cuts: &mut Vec<Removal>, from: f64, to: f64) {
+    const WORTH_CUTTING: f64 = 0.1;
+    let mut i = 0;
+    while i <= cuts.len() {
+        let start = if i == 0 { from } else { cuts[i - 1].end };
+        let end = cuts.get(i).map_or(to, |cut| cut.start);
+        let mut missing = MIN_PIECE - (end - start);
+        if missing <= 1e-9 || end - start < MIN_KEEP {
+            i += 1;
+            continue;
+        }
+        let mut joined = false;
+        for (side, after) in [(Some(i), true), (i.checked_sub(1), false)] {
+            let Some(k) = side.filter(|&k| missing > 1e-9 && k < cuts.len()) else {
+                continue;
+            };
+            let cut = &mut cuts[k];
+            if cut.reason != CutReason::Silence && cut.reason != CutReason::Filler {
+                continue;
+            }
+            let length = cut.end - cut.start;
+            // A filler comes back whole or not at all.
+            if length - missing < WORTH_CUTTING || cut.reason == CutReason::Filler {
+                cuts.remove(k);
+                joined = true;
+                if !after {
+                    i -= 1;
+                }
+                break;
+            }
+            if after {
+                cut.start += missing;
+            } else {
+                cut.end -= missing;
+            }
+            missing = 0.0;
+        }
+        if !joined {
+            i += 1;
+        }
+    }
 }
 
 /// Plans the cuts for one source. `pcm` is the source's mono audio from time 0 (16 kHz is
@@ -155,6 +263,9 @@ pub struct CutPlan {
 /// pauses, never inside a phrase.
 /// Digital silence between words can be removed even when the pause is too short for the pace
 /// setting. The post-word pad still protects consonant tails.
+///
+/// Word times nobody could say are not trusted: the sound around those words stays. No piece is
+/// shorter than [`MIN_PIECE`], unless a mistake was cut on both sides of it.
 pub fn plan_cuts(
     transcript: &Transcript,
     pcm: &[f32],
@@ -187,12 +298,26 @@ pub fn plan_cuts(
             quiet_runs(&db, hop, DIGITAL_SILENCE_DB, MIN_DIGITAL_SILENCE),
         )
     };
+    let told = if settings.remove_retakes {
+        Talk::new(transcript).told_twice()
+    } else {
+        Vec::new()
+    };
+    let spans = spans(&words);
+    let mut until = f64::NEG_INFINITY;
+    let ends = spans.iter().map(|&(_, end)| {
+        until = until.max(end);
+        until
+    });
     Planner {
+        ends: ends.collect(),
+        spans,
         words,
         duration,
         settings,
         quiet,
         digital_silence,
+        told,
     }
     .plan()
 }
@@ -214,20 +339,62 @@ fn audio_quiet(words: &[&TranscriptWord], db: &[f32], hop: f64) -> Option<Vec<(f
         .then_some(runs)
 }
 
+/// The time each word keeps. A word of a few hundredths of a second has a wrong time, and often a
+/// whole sentence of them follows each other. Their sound is near but nobody knows on which side,
+/// so such a run keeps the time it takes to say on both, up to the words around it.
+fn spans(words: &[&TranscriptWord]) -> Vec<(f64, f64)> {
+    let wrong = |w: &TranscriptWord| {
+        w.end - w.start < MIN_WORD - 1e-9 || w.end - w.start < speaking_time(&w.text) / 2.0
+    };
+    let mut spans: Vec<_> = words.iter().map(|w| (w.start, w.end)).collect();
+    let mut first = 0;
+    while first < words.len() {
+        let mut end = first;
+        while end < words.len()
+            && wrong(words[end])
+            && (end == first || words[end].start - words[end - 1].end < MIN_WORD)
+        {
+            end += 1;
+        }
+        if end == first {
+            first += 1;
+            continue;
+        }
+        let (from, to) = (words[first].start, words[end - 1].end);
+        let need: f64 = words[first..end]
+            .iter()
+            .map(|w| speaking_time(&w.text))
+            .sum();
+        let missing = (need - (to - from)).max(0.0);
+        let before = first.checked_sub(1).map_or(0.0, |i| spans[i].1);
+        let after = words.get(end).map_or(f64::INFINITY, |w| w.start);
+        spans[first].0 = (from - missing).max(before).min(from);
+        spans[end - 1].1 = (to + missing).min(after).max(to);
+        first = end;
+    }
+    spans
+}
+
 struct Mistake {
     words: Range<usize>,
     reason: CutReason,
     score: f64,
     sure: bool,
     note: String,
+    again: Option<f64>,
 }
 
 struct Planner<'a> {
     words: Vec<&'a TranscriptWord>,
+    /// The time each word keeps, see [`spans`].
+    spans: Vec<(f64, f64)>,
+    /// When each word and all before it have ended. Two people can talk at once.
+    ends: Vec<f64>,
     duration: f64,
     settings: &'a CutSettings,
     quiet: Option<Vec<(f64, f64)>>,
     digital_silence: Vec<(f64, f64)>,
+    told: Vec<Told>,
 }
 
 impl Planner<'_> {
@@ -250,6 +417,7 @@ impl Planner<'_> {
         let mut suggested = Vec::new();
         if self.settings.remove_retakes {
             let mut found = mistakes(w, &tokens);
+            found.extend(self.told_twice());
             found.sort_by(|a, b| b.score.total_cmp(&a.score));
             for m in found {
                 if m.sure {
@@ -282,14 +450,21 @@ impl Planner<'_> {
         for (p, n) in prevs.zip(nexts) {
             let range = p.map_or(0, |i| i + 1)..n.unwrap_or(w.len());
             // An earlier word can extend beyond the previous one when timestamps overlap.
-            for word in &w[p.unwrap_or(0)..range.end] {
-                speech_end = speech_end.max(word.end);
+            for &(_, end) in &self.spans[p.unwrap_or(0)..range.end] {
+                speech_end = speech_end.max(end);
+            }
+            if range.is_empty() && self.settings.keep_sounds {
+                let sounds = self.sounds(p.map_or(0.0, |i| self.ends[i]), n);
+                if !sounds.is_empty() {
+                    removed.extend(self.beside(p, &sounds, n));
+                    continue;
+                }
             }
             let digital = if range.is_empty()
                 && p.is_some()
                 && let Some(i) = n
             {
-                self.digital_cut(speech_end, w[i].start)
+                self.digital_cut(speech_end, self.spans[i].0)
             } else {
                 None
             };
@@ -306,14 +481,13 @@ impl Planner<'_> {
                 .filter_map(|i| reason[i])
                 .max()
                 .unwrap_or(CutReason::Silence);
+            let wrong = || applied.iter().filter(|m| range.contains(&m.words.start));
             let note = match why {
                 CutReason::Silence if p.is_none() => "dead air before the first word".to_string(),
                 CutReason::Silence if n.is_none() => "dead air after the last word".to_string(),
                 CutReason::Silence => format!("pause of {pause:.2} s trimmed to a breath"),
                 CutReason::Filler => "filler with silence on both sides".to_string(),
-                _ => applied
-                    .iter()
-                    .filter(|m| range.contains(&m.words.start))
+                _ => wrong()
                     .map(|m| m.note.as_str())
                     .collect::<Vec<_>>()
                     .join("; "),
@@ -322,11 +496,15 @@ impl Planner<'_> {
                 start,
                 end,
                 reason: why,
+                again: wrong().find_map(|m| m.again),
                 text: self.text(range),
                 review: false,
                 note,
             });
         }
+
+        lengthen(&mut removed, 0.0, self.duration);
+        let keep = pieces(&removed, 0.0, self.duration);
 
         // Suggestions, strongest first, skipping any already cut or overlapping a stronger one.
         let mut taken: Vec<Range<usize>> = Vec::new();
@@ -347,25 +525,78 @@ impl Planner<'_> {
                     text: self.text(r.clone()),
                     review: true,
                     note: m.note,
+                    again: m.again,
                 });
                 taken.push(r);
             }
         }
         removed.sort_by(|a, b| a.start.total_cmp(&b.start));
-
-        let mut keep = Vec::new();
-        let mut cursor = 0.0f64;
-        for r in removed.iter().filter(|r| !r.review) {
-            if r.start > cursor {
-                keep.push((cursor, r.start));
-            }
-            cursor = cursor.max(r.end);
-        }
-        if cursor < self.duration {
-            keep.push((cursor, self.duration));
-        }
-        keep.retain(|(a, b)| b - a >= MIN_KEEP);
         CutPlan { keep, removed }
+    }
+
+    /// Whole answers given twice, the first one of each.
+    fn told_twice(&self) -> impl Iterator<Item = Mistake> + '_ {
+        let before = |t: f64| self.words.partition_point(|word| word.start < t - 1e-6);
+        self.told.iter().map(move |told| Mistake {
+            words: before(told.first.0)..before(told.first.1).max(before(told.first.0) + 1),
+            reason: CutReason::Retake,
+            // Ahead of the single lines inside it.
+            score: 1.0 + told.score,
+            sure: told.sure && self.settings.remove_told_twice,
+            note: "told again in other words".into(),
+            again: Some(told.again.0),
+        })
+    }
+
+    /// What is heard for [`MIN_SOUND`] or longer from `lo` to word `n`, when the audio tells.
+    fn sounds(&self, lo: f64, n: Option<usize>) -> Vec<(f64, f64)> {
+        let hi = n.map_or(self.duration, |i| self.spans[i].0);
+        let Some(quiet) = self.quiet.as_ref().filter(|_| hi - lo >= MIN_SOUND) else {
+            return Vec::new();
+        };
+        let mut sounds: Vec<(f64, f64)> = Vec::new();
+        let mut from = lo;
+        let first = quiet.partition_point(|(_, end)| *end <= lo);
+        let inside = quiet[first..].iter().take_while(|(start, _)| *start < hi);
+        for &(start, end) in inside.chain([&(hi, hi)]) {
+            match sounds.last_mut() {
+                Some(last) if from - last.1 < DIP => last.1 = start,
+                _ if start > from => sounds.push((from, start)),
+                _ => {}
+            }
+            from = end;
+        }
+        sounds.retain(|(start, end)| end - start >= MIN_SOUND);
+        sounds
+    }
+
+    /// The cuts between word `p`, the `sounds` after it and word `n`: each quiet stretch comes down
+    /// to a breath, like any pause.
+    fn beside(&self, p: Option<usize>, sounds: &[(f64, f64)], n: Option<usize>) -> Vec<Removal> {
+        let starts =
+            std::iter::once(p.map(|i| self.ends[i])).chain(sounds.iter().map(|s| Some(s.1)));
+        let ends = (sounds.iter().map(|s| Some(s.0))).chain([n.map(|i| self.spans[i].0)]);
+        (starts.zip(ends))
+            .filter_map(|(after, before)| {
+                let (lo, hi) = (after.unwrap_or(0.0), before.unwrap_or(self.duration));
+                let pause = hi - lo;
+                if after.is_some() && before.is_some() && pause < self.settings.min_silence {
+                    return None;
+                }
+                let breath: f64 = if pause >= 2.0 { 0.24 } else { 0.20 };
+                let start = after.map_or(0.0, |t| t + (0.55 * breath).max(self.settings.pad));
+                let end = before.map_or(self.duration, |t| t - 0.45 * breath);
+                (end - start >= MIN_CUT).then(|| Removal {
+                    start,
+                    end,
+                    reason: CutReason::Silence,
+                    text: String::new(),
+                    review: false,
+                    note: format!("{pause:.2} s of quiet beside a sound trimmed to a breath"),
+                    again: None,
+                })
+            })
+            .collect()
     }
 
     fn text(&self, range: Range<usize>) -> String {
@@ -408,15 +639,10 @@ impl Planner<'_> {
 
     /// A filler counts as standalone with quiet before and after it (or a file edge).
     fn quiet_around(&self, i: usize) -> bool {
-        let w = &self.words;
-        let before = i == 0
-            || !self
-                .quiet_near(w[i - 1].end, w[i].start, FILLER_QUIET)
-                .is_empty();
-        let after = i + 1 == w.len()
-            || !self
-                .quiet_near(w[i].end, w[i + 1].start, FILLER_QUIET)
-                .is_empty();
+        let w = &self.spans;
+        let before = i == 0 || !self.quiet_near(w[i - 1].1, w[i].0, FILLER_QUIET).is_empty();
+        let after =
+            i + 1 == w.len() || !self.quiet_near(w[i].1, w[i + 1].0, FILLER_QUIET).is_empty();
         before && after
     }
 
@@ -428,13 +654,13 @@ impl Planner<'_> {
         removed: Range<usize>,
         n: Option<usize>,
     ) -> Option<(f64, f64, f64)> {
-        let w = &self.words;
-        let lo = p.map_or(0.0, |i| w[i].end);
-        let hi = n.map_or(self.duration, |i| w[i].start);
+        let w = &self.spans;
+        let lo = p.map_or(0.0, |i| self.ends[i]);
+        let hi = n.map_or(self.duration, |i| w[i].0);
         let (left_hi, right_lo) = if removed.is_empty() {
             (hi, lo)
         } else {
-            (w[removed.start].start, w[removed.end - 1].end)
+            (w[removed.start].0, w[removed.end - 1].1)
         };
         let left = p.and_then(|_| self.quiet_near(lo, left_hi, MIN_QUIET).first().copied());
         let right = n.and_then(|_| self.quiet_near(right_lo, hi, MIN_QUIET).last().copied());
@@ -451,7 +677,7 @@ impl Planner<'_> {
         }
         let breath = if pause >= 2.0 {
             0.24
-        } else if p.is_some_and(|i| ends_sentence(&w[i].text)) {
+        } else if p.is_some_and(|i| ends_sentence(&self.words[i].text)) {
             0.20
         } else {
             0.14
@@ -465,7 +691,9 @@ impl Planner<'_> {
                     Some((a, b)) => (a, if removed.is_empty() { f64::INFINITY } else { b }),
                     None => (lo, left_hi),
                 };
-                (from + keep).max(w[i].end + self.settings.pad).min(limit)
+                (from + keep)
+                    .max(self.ends[i] + self.settings.pad)
+                    .min(limit)
             }
         };
         let end = match n {
@@ -498,7 +726,8 @@ fn mistakes(w: &[&TranscriptWord], tokens: &[String]) -> Vec<Mistake> {
     for i in 1..w.len() {
         let (a, b) = (w[i - 1], w[i]);
         if !tokens[i].is_empty() && tokens[i - 1] == tokens[i] && b.start - a.end < 0.5 {
-            let emphatic = a.text.trim_end().ends_with([',', ';', '!', '.', '?', '…'])
+            let emphatic = (a.text.trim_end().ends_with([',', ';', '!', '.', '?', '…'])
+                && !(a.text.trim_end().ends_with(',') && SMALL.contains(&tokens[i].as_str())))
                 || DOUBLING.contains(&tokens[i].as_str());
             let note = if emphatic {
                 format!(
@@ -515,13 +744,38 @@ fn mistakes(w: &[&TranscriptWord], tokens: &[String]) -> Vec<Mistake> {
                 score: 1.0,
                 sure: !emphatic,
                 note,
+                again: None,
             });
+        }
+        // "with the with the launch team"
+        for size in 2..=3 {
+            let Some(first) = (i + 1).checked_sub(2 * size) else {
+                break;
+            };
+            let second = first + size;
+            let small = tokens[first..second]
+                .iter()
+                .all(|word| SMALL.contains(&word.as_str()));
+            let doubled = tokens[first..second] == tokens[second..=i]
+                && tokens[first..second]
+                    .iter()
+                    .any(|word| *word != tokens[first]);
+            if small && doubled && w[second].start - w[second - 1].end < 0.5 {
+                out.push(Mistake {
+                    words: first..second,
+                    reason: CutReason::Stutter,
+                    score: 1.0,
+                    sure: !ends_sentence(&w[second - 1].text),
+                    note: format!("stutter: repeated \"{}\"", tokens[first..second].join(" ")),
+                    again: None,
+                });
+            }
         }
     }
     for take in sentence_ranges(w, &(0..w.len())) {
         if let Some(again) = said_again(w, tokens, &take) {
             let gap = w[again].start - w[take.end - 1].end;
-            push_retake(&mut out, w, take, gap, 1.0, true, false);
+            push_retake(&mut out, w, take, (again, gap), 1.0, true, false);
         }
     }
     let segments = segments(w);
@@ -540,8 +794,23 @@ fn mistakes(w: &[&TranscriptWord], tokens: &[String]) -> Vec<Mistake> {
             let prefix_restart = prefix >= 2 && sigs[i].len() <= sigs[j].len();
             let repeated = repeated_sentences(w, si, sj);
             if !repeated.is_empty() {
-                for range in repeated {
-                    push_retake(&mut out, w, range, gap, score, prefix_restart, false);
+                for (range, again) in repeated {
+                    // A line that comes back a third time, with other things in between, is meant.
+                    let retake = prefix_restart && score >= 0.45 && gap <= RETAKE_GAP;
+                    let line = &tokens[range.clone()];
+                    let times = tokens.windows(line.len()).filter(|said| *said == line);
+                    if !retake && times.count() > 2 {
+                        continue;
+                    }
+                    push_retake(
+                        &mut out,
+                        w,
+                        range,
+                        (again, gap),
+                        score,
+                        prefix_restart,
+                        false,
+                    );
                 }
                 continue;
             }
@@ -556,18 +825,36 @@ fn mistakes(w: &[&TranscriptWord], tokens: &[String]) -> Vec<Mistake> {
             }
             let span = w[si.end - 1].end - w[si.start].start;
             if span <= RETAKE_SPAN {
-                push_retake(&mut out, w, si.clone(), gap, score, true, true);
+                push_retake(&mut out, w, si.clone(), (sj.start, gap), score, true, true);
             }
         }
     }
+    out.extend(stops_open(w, tokens));
     out
+}
+
+/// "Let's" at the end of a recording that stops in the middle of a sentence, with the applause
+/// after it.
+fn stops_open(w: &[&TranscriptWord], tokens: &[String]) -> Option<Mistake> {
+    const FEW: usize = 2;
+    let first = w.iter().rposition(|word| ends_sentence(&word.text))? + 1;
+    let open = first < w.len() && w.len() - first <= FEW && hangs(tokens.last()?);
+    open.then(|| Mistake {
+        words: first..w.len(),
+        reason: CutReason::FalseStart,
+        score: 1.0,
+        sure: true,
+        note: "the recording stops in the middle of a sentence".into(),
+        again: None,
+    })
 }
 
 fn push_retake(
     out: &mut Vec<Mistake>,
     w: &[&TranscriptWord],
     range: Range<usize>,
-    gap: f64,
+    // The word it starts again with, and the seconds in between.
+    (again, gap): (usize, f64),
     score: f64,
     same_opening: bool,
     allow_false_start: bool,
@@ -607,6 +894,7 @@ fn push_retake(
             if same_opening { ", same opening" } else { "" },
             phrase.join(" "),
         ),
+        again: Some(w[again].start),
     });
 }
 
@@ -636,18 +924,24 @@ fn said_again(w: &[&TranscriptWord], tokens: &[String], take: &Range<usize>) -> 
     .then(|| again[0])
 }
 
-/// Sentences inside `earlier` whose words occur, in order, inside `later`.
+/// Sentences inside `earlier` whose words occur, in order, inside `later`, and the word they start
+/// again with.
 fn repeated_sentences(
     w: &[&TranscriptWord],
     earlier: &Range<usize>,
     later: &Range<usize>,
-) -> Vec<Range<usize>> {
+) -> Vec<(Range<usize>, usize)> {
     let hay = word_tokens(w, later.clone());
     sentence_ranges(w, earlier)
         .into_iter()
-        .filter(|sentence| {
+        .filter_map(|sentence| {
             let needle = word_tokens(w, sentence.clone());
-            needle.len() >= 4 && contains_sequence(&hay, &needle)
+            if needle.len() < 4 {
+                return None;
+            }
+            let mut places = hay.windows(needle.len());
+            let at = places.position(|words| words.iter().zip(&needle).all(|(a, b)| a.1 == b.1))?;
+            Some((sentence, hay[at].0))
         })
         .collect()
 }
@@ -665,16 +959,9 @@ fn sentence_ranges(w: &[&TranscriptWord], seg: &Range<usize>) -> Vec<Range<usize
     out
 }
 
-fn word_tokens(w: &[&TranscriptWord], range: Range<usize>) -> Vec<String> {
-    w[range]
-        .iter()
-        .map(|x| clean_token(&x.text))
-        .filter(|t| !t.is_empty())
-        .collect()
-}
-
-fn contains_sequence(hay: &[String], needle: &[String]) -> bool {
-    !needle.is_empty() && hay.windows(needle.len()).any(|win| win == needle)
+fn word_tokens(w: &[&TranscriptWord], range: Range<usize>) -> Vec<(usize, String)> {
+    let words = range.map(|i| (i, clean_token(&w[i].text)));
+    words.filter(|(_, word)| !word.is_empty()).collect()
 }
 
 /// Herk Edit Kit's segments: break on a pause over 0.85 s, at a sentence end once the segment is
@@ -814,6 +1101,34 @@ mod tests {
     }
 
     #[test]
+    fn sound_without_talk_stays_in_a_finished_edit() {
+        let words = [
+            ("Look", 0.3, 0.7),
+            ("here.", 0.75, 1.2),
+            ("Nice.", 9.5, 9.9),
+        ];
+        let (t, mut pcm) = take(&words, 10.2);
+        // A street from 3 to 8 seconds, much quieter than the voice.
+        let street = &mut pcm[3 * SR as usize..8 * SR as usize];
+        for (i, sample) in street.iter_mut().enumerate() {
+            *sample = 0.05 * (i as f32 * 0.3).sin();
+        }
+        let raw = plan_cuts(&t, &pcm, SR, &CutSettings::natural());
+        assert!(cut(&raw, 3.0, 8.0), "of a raw take only the talk is used");
+        let settings = CutSettings {
+            keep_sounds: true,
+            ..CutSettings::natural()
+        };
+        let plan = plan_cuts(&t, &pcm, SR, &settings);
+        assert!(kept(&plan, 3.05, 7.95), "{:?}", plan.removed);
+        assert!(
+            cut(&plan, 1.6, 2.6) && cut(&plan, 8.4, 9.2),
+            "{:?}",
+            plan.removed
+        );
+    }
+
+    #[test]
     fn natural_pacing_removes_digital_holes_but_keeps_room_tone() {
         let (t, mut pcm) = take(
             &[
@@ -880,6 +1195,30 @@ mod tests {
             kept(&plan, 3.0, 4.6),
             "uh runs straight into the next word, so it stays"
         );
+    }
+
+    #[test]
+    fn a_recording_that_stops_in_the_middle_of_a_sentence_ends_before_it() {
+        let end = |last: &str| {
+            let words = [
+                ("We", 0.3, 0.5),
+                ("landed", 0.5, 1.0),
+                ("there.", 1.0, 1.5),
+                (last, 2.1, 2.6),
+            ];
+            let (t, mut pcm) = take(&words, 8.0);
+            // Applause to the end.
+            for (i, sample) in pcm[41_600..].iter_mut().enumerate() {
+                *sample = if i % 3 == 0 { 0.2 } else { -0.1 };
+            }
+            plan_cuts(&t, &pcm, SR, &CutSettings::natural())
+                .keep
+                .last()
+                .unwrap()
+                .1
+        };
+        assert!((1.5..2.1).contains(&end("Let's")));
+        assert!(end("Subscribe") > 2.6);
     }
 
     #[test]
@@ -1095,6 +1434,79 @@ mod tests {
     }
 
     #[test]
+    fn a_quiet_recording_is_cut_like_a_loud_one() {
+        let (t, pcm) = take(
+            &[
+                ("Hello", 0.50, 0.90),
+                ("there.", 0.95, 1.50),
+                ("Open", 4.00, 4.40),
+                ("the", 4.45, 4.60),
+                ("settings.", 4.65, 5.30),
+            ],
+            7.0,
+        );
+        let loud = plan_cuts(&t, &pcm, SR, &CutSettings::natural());
+        // Speech at -47 dBFS in the same room.
+        let room = |i: usize| if i.is_multiple_of(2) { 1e-4 } else { -1e-4 };
+        let quiet: Vec<f32> = (pcm.iter().enumerate())
+            .map(|(i, s)| s * 0.02 + room(i))
+            .collect();
+        let quiet = plan_cuts(&t, &quiet, SR, &CutSettings::natural());
+        assert_eq!(quiet.keep, loud.keep);
+        assert_eq!(quiet.keep.len(), 2);
+    }
+
+    /// Word times can be wrong: a speech model that lost its place puts a whole sentence into a
+    /// few hundredths of a second.
+    #[test]
+    fn words_too_short_to_say_keep_the_sound_around_them() {
+        let mut words = vec![("Welcome", 0.5, 0.9), ("back.", 0.95, 1.4)];
+        let squeezed = ["create", "an", "account", "on", "Wikimedia", "Commons."];
+        for (i, word) in squeezed.into_iter().enumerate() {
+            let at = 5.0 + i as f64 * 0.01;
+            words.push((word, at, at + 0.01));
+        }
+        words.push(("Then", 10.0, 10.3));
+        let (t, _) = take(&words, 12.0);
+        // They take about a second and a half to say, and nobody knows on which side of 5.0.
+        let plan = plan_cuts(&t, &[], SR, &CutSettings::natural());
+        assert!(kept(&plan, 4.0, 6.0), "{:?}", plan.keep);
+        assert!(
+            cut(&plan, 2.0, 3.0) && cut(&plan, 7.5, 9.5),
+            "{:?}",
+            plan.keep
+        );
+    }
+
+    #[test]
+    fn no_piece_is_too_short_to_follow() {
+        let words = [
+            ("Now", 1.00, 1.15),
+            ("open", 2.20, 2.35),
+            ("your", 2.95, 3.10),
+            ("browser.", 6.00, 6.60),
+            ("Go.", 12.00, 12.12),
+        ];
+        let (t, pcm) = take(&words, 20.0);
+        for audio in [&pcm[..], &[]] {
+            for settings in [CutSettings::natural(), CutSettings::tight()] {
+                let plan = plan_cuts(&t, audio, SR, &settings);
+                for (a, b) in &plan.keep {
+                    assert!(b - a >= 0.4 - 1e-9, "{a:.3}..{b:.3} in {:?}", plan.keep);
+                }
+                for (word, a, b) in words {
+                    assert!(kept(&plan, a, b), "{word}: {:?}", plan.keep);
+                }
+                // The pauses still go, and what goes is what the plan says goes.
+                let gone: f64 = plan.removed.iter().map(|r| r.end - r.start).sum();
+                let stays: f64 = plan.keep.iter().map(|(a, b)| b - a).sum();
+                assert!((gone + stays - 20.0).abs() < 1e-6, "{:?}", plan.removed);
+                assert!(cut(&plan, 4.0, 5.0) && cut(&plan, 8.0, 11.0) && stays < 4.5);
+            }
+        }
+    }
+
+    #[test]
     fn silence_cuts_stop_at_the_next_word() {
         let words = [
             ("Here", 1.00, 1.20),
@@ -1155,5 +1567,113 @@ mod tests {
             "auto-cut overlaps the sentence: {:?}",
             plan.removed
         );
+    }
+
+    /// The words of `text` at a talking pace, with a breath after every sentence.
+    fn talk(text: &str) -> Transcript {
+        let mut t = 0.5;
+        let words = text.split_whitespace().map(|word| {
+            let start = t;
+            t += 0.36;
+            if word.ends_with(['.', '?']) {
+                t += 0.4;
+            }
+            TranscriptWord {
+                text: word.into(),
+                start,
+                end: start + 0.3,
+                confidence: None,
+            }
+        });
+        let words = words.collect();
+        Transcript {
+            asset: "a".into(),
+            provider: "test".into(),
+            language: Some("en".into()),
+            duration: t + 1.0,
+            words,
+        }
+    }
+
+    const BEFORE: &str = "Firing a thruster makes a big difference to our orbit.";
+    const TAKE_1: &str = "So the service of Bennu was really unexpected. We had expected to find \
+        large large areas of sand, essentially a beach. As we got to Bennu we realized that we \
+        were dealing with a rocky surface that was boulders everywhere. We have selected \
+        Nightingale as our primary site for a number of reasons. There are some large boulders \
+        around it, but we have an onboard hazard map capability. If the spacecraft looks to be \
+        coming down onto a hazard, it will wave off at five meters and back safely away. So \
+        although there are risks we're confident.";
+    const TAKE_2: &str = "The surface of Bennu was really unexpected. We had expected to find \
+        large areas of sand. In fact, we had designed to go to a beach. So the project did select \
+        the Nightingale site. However, we have an onboard hazard map capability on the spacecraft. \
+        So as we are descending, if the spacecraft discovers that it is coming down on a hazard, \
+        it will do a wave off at the five meter point and safely back away.";
+    const AFTER: &str = "OSIRIS-REx really needs to be autonomous out in deep space.";
+
+    fn told_twice(text: &str, cut: bool) -> Vec<Removal> {
+        let settings = CutSettings {
+            remove_told_twice: cut,
+            ..CutSettings::natural()
+        };
+        let plan = plan_cuts(&talk(text), &[], 0, &settings);
+        let removed = plan.removed.into_iter();
+        removed.filter(|r| r.reason == CutReason::Retake).collect()
+    }
+
+    #[test]
+    fn an_answer_given_twice_in_other_words_is_found_and_the_second_one_stays() {
+        let text = [BEFORE, TAKE_1, TAKE_2, AFTER].join(" ");
+        let asked = told_twice(&text, true);
+        let [cut] = &asked[..] else {
+            panic!("{asked:?}");
+        };
+        assert!(!cut.review);
+        assert!(cut.text.starts_with("So the service") && cut.text.ends_with("we're confident."));
+        // The first cut only says so, with the time of both.
+        let first = told_twice(&text, false);
+        assert!(first[0].review && first[0].text == cut.text, "{first:?}");
+        let t = talk(&text);
+        let second = t.words.iter().rfind(|w| w.text == "The").unwrap().start;
+        assert_eq!(first[0].again, Some(second));
+    }
+
+    #[test]
+    fn what_is_said_again_on_purpose_stays() {
+        let refrain = "This is a year of action. We land a rover on the far side. This is a year \
+            of action. We test the biggest engine ever built. This is a year of action. We send \
+            people around the moon. This is a year of action. Thank you.";
+        assert_eq!(told_twice(refrain, true), []);
+        // Steps of a tutorial that are alike, and people who come back to a word they like.
+        let steps = "Now scroll down and click the save button. Type the name of your school in \
+            the box. Then click show preview at the bottom. Add brackets around the name of the \
+            town. Now scroll down and look at the page. Type the job of the person in the box. \
+            Then click show preview and see the difference. Put the link behind the word doctor.";
+        assert!(told_twice(steps, true).iter().all(|r| r.review));
+        // Said again at the end of a talk, long after: maybe a retake, maybe the summary.
+        let filler: String = (0..30)
+            .map(|n| format!("Number{n} looks at topic{n} with instrument{n} near crater{n}. "))
+            .collect();
+        let far = [TAKE_1, &filler, TAKE_2].join(" ");
+        let far = told_twice(&far, true);
+        assert!(far.iter().all(|r| r.review), "{far:?}");
+    }
+
+    #[test]
+    fn a_stutter_goes_also_with_commas_in_it() {
+        let cut = |text: &str| -> Vec<(String, bool)> {
+            let plan = plan_cuts(&talk(text), &[], 0, &CutSettings::natural());
+            let removed = plan.removed.into_iter();
+            let stutters = removed.filter(|r| r.reason == CutReason::Stutter);
+            stutters.map(|r| (r.text, r.review)).collect()
+        };
+        assert_eq!(
+            cut("I watched the, the, the ascent."),
+            [("the, the,".into(), false)]
+        );
+        assert_eq!(
+            cut("They interact with the with the launch team."),
+            [("with the".into(), false)]
+        );
+        assert_eq!(cut("What it is, is a boat."), [("is,".into(), true)]);
     }
 }

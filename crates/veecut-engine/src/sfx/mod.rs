@@ -5,7 +5,12 @@
 //! under the voice) and the bed rules (a fixed trim under the voice, cut rather than ducked) come
 //! from NextPhase Editor V1's published measurements. None of its sounds or code are used.
 
+mod beds;
 mod synth;
+
+pub(crate) use beds::beats as bed_beats;
+pub use beds::{BED_LUFS, Bed, SHORTEST, bed, lay_bed, made as made_bed};
+pub(crate) use synth::{Biquad, Pass};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -33,7 +38,7 @@ pub const DEFAULT_VOICE_LUFS: f32 = -20.0;
 /// Fade on each side of a bed move, in seconds.
 const BED_FADE: f64 = 0.02;
 /// The audio track sound effects go on.
-const TRACK: &str = "sfx";
+pub const TRACK: &str = "sfx";
 const EPS: f64 = 1e-6;
 
 /// One kind of sound in the kit.
@@ -82,6 +87,8 @@ pub enum Sound {
     BreathOut,
     /// 0.3 s dry twig crack.
     TwigSnap,
+    /// 22.9 s seamless warm chords with soft plucks: a quiet music bed for talking.
+    Calm,
 }
 
 impl Sound {
@@ -109,6 +116,7 @@ impl Sound {
             Sound::BreathIn => "a creature drawing breath close by",
             Sound::BreathOut => "a creature breathing out close by",
             Sound::TwigSnap => "a twig breaking out of sight",
+            Sound::Calm => "a loopable calm music bed under a voice",
         }
     }
 
@@ -132,7 +140,13 @@ impl Sound {
             Sound::HeartThud => -15.0,
             Sound::BreathIn | Sound::BreathOut => -16.0,
             Sound::TwigSnap => -11.0,
+            Sound::Calm => -20.0,
         }
+    }
+
+    /// A loop that plays under a whole video, not a cue.
+    pub fn is_bed(self) -> bool {
+        matches!(self, Sound::Chiptune | Sound::ForestNight | Sound::Calm)
     }
 
     fn is_click(self) -> bool {
@@ -516,7 +530,7 @@ mod tests {
             first == read(&regenerate(&ws).unwrap()),
             "regenerating changed the kit"
         );
-        assert_eq!(entries.len(), 24);
+        assert_eq!(entries.len(), 25);
         for (m, (entry, bytes)) in synth::all(PEAK_DB)
             .into_iter()
             .zip(entries.iter().zip(first))
@@ -532,6 +546,7 @@ mod tests {
             "breath_in",
             "breath_out",
             "twig_snap",
+            "calm",
         ] {
             let sound = serde_json::from_value::<Sound>(json!(slug)).unwrap();
             assert!(entries.iter().any(|k| k.name == slug && k.sound == sound));
@@ -550,7 +565,7 @@ mod tests {
                 });
             let measured = at as f64 / synth::RATE as f64;
             // Beds are cued from their start rather than the loudest sample.
-            if matches!(m.sound, Sound::Chiptune | Sound::ForestNight) {
+            if m.sound.is_bed() {
                 assert_eq!(m.transient, 0.0);
             } else {
                 assert!(
@@ -561,7 +576,7 @@ mod tests {
                 );
             }
             assert!((20.0 * peak.log10() - PEAK_DB).abs() < 0.01, "{}", m.name);
-            if m.sound != Sound::ForestNight {
+            if !matches!(m.sound, Sound::ForestNight | Sound::Calm) {
                 assert!(m.samples[0].abs() < 1e-3 && m.samples.last().unwrap().abs() < 1e-3);
             }
         }
@@ -616,8 +631,13 @@ mod tests {
     }
 
     #[test]
-    fn forest_night_wraps_without_a_click_or_gap() {
-        let x = samples(Sound::ForestNight);
+    fn sustained_beds_wrap_without_a_click_or_gap() {
+        for sound in [Sound::ForestNight, Sound::Calm] {
+            wraps(samples(sound));
+        }
+    }
+
+    fn wraps(x: &[f32]) {
         let rate = synth::RATE as usize;
         assert!((20 * rate..=30 * rate).contains(&x.len()));
         let window = rate / 20;
@@ -722,8 +742,13 @@ mod tests {
             cue(6.0 + frame, Sound::PaneClick), // exactly a frame later: kept
             cue(1.0, Sound::Riser),
         ];
+        let mut other = p.clone();
         let placed = place(&ws, &mut p, &dir, &cues, Some(-18.0)).unwrap();
         assert_eq!(placed, 8);
+        // As changes to the same edit they find the track they made.
+        let changes = ops::added(&other, &p);
+        ops::apply_all(&mut other, &changes).unwrap();
+        assert_eq!((&other.tracks, &other.assets), (&p.tracks, &p.assets));
         let kit = kit(&ws).unwrap();
         let by_asset = |c: &Clip| {
             let path = p.asset_path(&dir, p.asset(&c.asset).unwrap());

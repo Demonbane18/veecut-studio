@@ -129,7 +129,7 @@ fn name_key(name: &str) -> String {
 
 /// `path` with `.` and `..` steps folded away, for messages: the file does not exist, so it
 /// cannot be canonicalized.
-fn lexical(path: &Path) -> PathBuf {
+pub(super) fn lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {

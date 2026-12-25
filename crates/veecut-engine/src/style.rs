@@ -1,11 +1,11 @@
 //! The user's style (my-style.toml) and lasting rules learned from notes (my-rules.md).
 
-use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::graphics::Graphics;
 use crate::project::{Canvas, CaptionMode, Color, LookPreset, Project};
 
 /// The choices from style setup, saved as `my-style.toml`. Missing keys take their defaults.
@@ -190,6 +190,69 @@ impl Style {
         crate::fsutil::write_atomic(path, text.as_bytes())
     }
 
+    /// Changes one setting by its name in `my-style.toml`, such as `captions.size`, to a value as
+    /// typed. A wrong name or value changes nothing, and the error says what fits.
+    pub fn set(path: &Path, key: &str, value: &str) -> Result<()> {
+        let mut table = toml::Table::try_from(Self::load(path)?)?;
+        let (section, name) = key.split_once('.').unwrap_or(("", key));
+        let place = match section {
+            "" => Some(&mut table),
+            section => table.get_mut(section).and_then(toml::Value::as_table_mut),
+        };
+        let Some(slot) = place
+            .and_then(|t| t.get_mut(name))
+            .filter(|v| !v.is_table())
+        else {
+            let mut names = Vec::new();
+            for (name, value) in &table {
+                match value.as_table() {
+                    Some(inner) => names.extend(inner.keys().map(|key| format!("{name}.{key}"))),
+                    None => names.push(name.clone()),
+                }
+            }
+            bail!("{key} is not a setting; use one of: {}", names.join(", "));
+        };
+        // A number or true and false as such; anything else is text.
+        *slot = toml::from_str::<toml::Table>(&format!("v = {value}"))
+            .ok()
+            .and_then(|mut table| table.remove("v"))
+            .unwrap_or_else(|| toml::Value::String(value.into()));
+        let style = table
+            .try_into::<Style>()
+            .map_err(|e| e.message().to_owned());
+        // A size or place outside the picture would quietly become the nearest one inside.
+        let fits = |c: &CaptionPrefs| match key {
+            "captions.size" => !matches!(c.size, Size::Exact(f) if f != c.size.fraction()),
+            "captions.position" => {
+                !matches!(c.position, Placement::Exact(f) if f != c.position.fraction())
+            }
+            "captions.font" => Graphics::new().has_font(&c.font),
+            _ => true,
+        };
+        let why = match style {
+            Ok(style) if fits(&style.captions) => return style.save(path),
+            Ok(_) => String::new(),
+            Err(why) => why,
+        };
+        let choices = match key {
+            "captions.size" => "small, medium, large or a part of the height, from 0.01 to 0.2",
+            "captions.position" => {
+                "upper, middle, lower or a part of the height, from 0.05 (top) to 0.95"
+            }
+            "captions.color" | "captions.highlight" => "a color such as #FFD400",
+            "captions.font" => "a font that `veecut fonts` lists",
+            _ if why.ends_with("a boolean") => "true or false",
+            // The error lists the names this setting takes.
+            _ => &why
+                .rsplit_once("expected ")
+                .map_or(why.as_str(), |(_, names)| {
+                    names.trim_start_matches("one of ")
+                })
+                .replace('`', ""),
+        };
+        bail!("{key} cannot be {value}; use {choices}")
+    }
+
     /// Output canvases for the format: one, or vertical then horizontal for `both`.
     pub fn canvases(&self) -> Vec<Canvas> {
         match self.format {
@@ -249,21 +312,15 @@ pub fn add_rule(path: &Path, rule: &str, user_words: &str) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .with_context(|| format!("opening {}", path.display()))?;
-    let mut text = String::new();
-    if existing.is_empty() {
+    let mut text = existing;
+    if text.is_empty() {
         text.push_str(RULES_HEADER);
-    } else if !existing.ends_with('\n') {
+    } else if !text.ends_with('\n') {
         text.push('\n');
     }
     let date = chrono::Local::now().format("%Y-%m-%d");
     text.push_str(&format!("- {rule} (\"{words}\", {date})\n"));
-    file.write_all(text.as_bytes())
-        .with_context(|| format!("writing {}", path.display()))
+    crate::fsutil::write_atomic(path, text.as_bytes())
 }
 
 /// The bullet lines of `my-rules.md` without their `- ` marker. Empty when the file is missing.
@@ -307,5 +364,47 @@ mod tests {
         assert_eq!(project.captions.color, Color::rgb(255, 0, 0));
         let round: Style = toml::from_str(&toml::to_string_pretty(&style).unwrap()).unwrap();
         assert_eq!(round, style);
+    }
+
+    #[test]
+    fn a_setting_that_does_not_fit_changes_nothing_and_says_what_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("my-style.toml");
+        for (key, value) in [
+            ("pace", "tight"),
+            ("hook", "false"),
+            ("captions.size", "0.06"),
+            ("captions.position", "lower"),
+            ("captions.color", "#FFD400"),
+            ("captions.font", "anton"),
+        ] {
+            Style::set(&path, key, value).unwrap();
+        }
+        let style = Style::load(&path).unwrap();
+        assert_eq!((style.pace, style.hook), (Pace::Tight, false));
+        assert_eq!(style.captions.size, Size::Exact(0.06));
+        assert_eq!(style.captions.font, "anton");
+
+        let saved = std::fs::read(&path).unwrap();
+        for (key, value, fits) in [
+            ("format", "sideways", "use vertical, horizontal, both"),
+            ("pace", "quick", "use tight or natural"),
+            ("captions.mode", "loud", "word_pop, highlight"),
+            ("captions.uppercase", "maybe", "use true or false"),
+            ("captions.size", "big", "small, medium, large"),
+            // Past the edge of the picture: it would have been drawn at another size.
+            ("captions.size", "9", "from 0.01 to 0.2"),
+            ("captions.position", "2", "upper, middle, lower"),
+            ("captions.color", "blurple", "#FFD400"),
+            ("captions.font", "No Such Font", "veecut fonts"),
+            ("captions.sise", "0.06", "captions.size"),
+            ("captions", "Anton", "captions.font"),
+            ("sounds", "sfx", "sound"),
+        ] {
+            let error = Style::set(&path, key, value).unwrap_err().to_string();
+            assert!(error.contains(fits), "{error}");
+            assert!(!error.contains("TOML") && !error.contains('\n'), "{error}");
+            assert_eq!(std::fs::read(&path).unwrap(), saved, "{key} {value}");
+        }
     }
 }

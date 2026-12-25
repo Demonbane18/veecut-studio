@@ -1,8 +1,8 @@
 //! Shared Rust text renderer for preview and export. Layouts and finished layers are cached.
 //!
 //! Caption lead, phone-safe region and edged caption boxes follow Herk Edit Kit (MIT).
-//! Unboxed copy samples the underlying footage and gets a neutral scrim below 3:1 contrast, unless
-//! an outline it stands out from already keeps it readable on any picture, as captions have.
+//! Unboxed copy samples the underlying footage and gets an outline where its letters would be below
+//! 3:1 contrast, unless it has one that keeps it readable on any picture, as captions have.
 //! Caption choices follow free247editor (MIT). Font files are OFL; licenses sit beside them.
 //! Montserrat comes from JulietaUla/Montserrat/fonts/ttf; other families from google/fonts/ofl.
 //! Inter is a static instance of that upstream font at wght=600, opsz=14 (fontTools 4.68).
@@ -14,7 +14,8 @@
 //! Documentary type sizes and six-frame keyword blur are from NextPhase Editor V1's published
 //! measurements. Reveal shapes the complete page, then hides future words without moving slots.
 //! `ink_on_light` changes white or near-white (every channel at least 224) unboxed copy to dark
-//! ink on sampled light pictures. Custom caption colours keep the usual contrast guard.
+//! ink on light pictures without anything dark in them. `contrast.rs` has the rule, `wrap.rs` where
+//! the lines of a caption page end and how large its letters can be.
 //! Placement and caption reports use the same complete-page bounds.
 //! Run ignored `documentary_proof` for documentary PNGs and a warm draw benchmark.
 //! Run the ignored `visual_proof` test for PNG samples and a warm-frame draw benchmark.
@@ -27,12 +28,15 @@
 //! DM Sans Bold and Light are fontTools 4.68 static instances (opsz=14, wght=700 and 300) of
 //! google/fonts/ofl/dmsans at 06bfe0d62a98375cb09c942fa18e68bd32cff057, with the upstream OFL text.
 
+mod clear;
 mod contrast;
+mod over;
 mod placement;
 mod raster;
 #[cfg(test)]
 mod tests;
 mod timing;
+mod wrap;
 
 use std::{
     collections::{BTreeSet, HashMap, hash_map::DefaultHasher},
@@ -50,14 +54,28 @@ use tiny_skia::{
 use crate::captions::{caption_text, word_lead};
 use crate::project::{
     Align, Anim, Canvas, CaptionMode, CaptionStyle, Color, Item, ItemBody, Point, Project, Rect,
-    Text, TextPreset, TrackKind, Word,
+    Text, TextPreset, TextStyle, TrackKind, Word,
 };
 use crate::render::layer::affine;
 use crate::render::math::{Pose, pose_at};
+pub use clear::{CoveredFace, clear_frame, clear_text, covered_faces, text_frame};
+pub(crate) use clear::{
+    Covers, Taken, below_forehead, clear_of, eyes_to_mouth, faces, one_size, pieces, place_picture,
+    placed_captions,
+};
+use contrast::Dress;
+pub(crate) use contrast::shade_behind;
+pub use over::{CoveredText, covered_texts};
 use placement::CaptionPlan;
-pub use placement::{CaptionPlacement, CaptionReport, FaceFit, Slot, caption_report};
-use raster::{ACCENT, DARK, Geometry, Layer, Span, Spec};
-use timing::{Motion, accents, active_caption, active_word, motion, spoken_word};
+pub use placement::{CaptionPlacement, CaptionReport, FaceFit, Slot, caption_news, caption_report};
+pub(crate) use placement::{asked_size, faces_between, in_one_place};
+use raster::{ACCENT, CLEAR_OUTLINE, DARK, Geometry, Layer, OUTLINE, Span, Spec};
+use timing::{Motion, accents, active_caption, active_word, motion, repeat, spoken_word};
+
+/// The largest font file a project may bring. Fonts with every Chinese character have 30 MB.
+const MAX_FONT_BYTES: u64 = 256 << 20;
+pub use timing::{Motion as Animated, animation};
+pub(crate) use wrap::{MAX_ROWS, Piece, Room, Rows, largest, room};
 
 const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Montserrat/Montserrat-ExtraBold.ttf"),
@@ -78,6 +96,9 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/KaushanScript/KaushanScript-Regular.ttf"),
 ];
 
+/// The band behind marker text.
+const MARKER: Color = Color::rgb(217, 119, 87);
+
 /// Shaping and raster caches shared across frames. Keep one instance per playback/export.
 pub struct Graphics {
     fonts: FontSystem,
@@ -86,6 +107,8 @@ pub struct Graphics {
     /// Canonical paths already read, so a project font is parsed once.
     loaded_fonts: BTreeSet<PathBuf>,
     layers: HashMap<u64, Layer>,
+    /// How wide words of captions are, in sizes of their letters.
+    widths: HashMap<u64, f32>,
     caption_plan: CaptionPlan,
     caption_generation: u64,
     bytes: usize,
@@ -96,7 +119,18 @@ pub struct Graphics {
 impl Graphics {
     /// Loads bundled OFL faces and system fonts for non-Latin and emoji fallback.
     pub fn new() -> Self {
-        let mut fonts = FontSystem::new();
+        Self::with(FontSystem::new())
+    }
+
+    /// Only the bundled faces, which the presets use. Ready in a moment, to measure text with.
+    fn bundled() -> Self {
+        Self::with(FontSystem::new_with_locale_and_db(
+            "en-US".into(),
+            cosmic_text::fontdb::Database::new(),
+        ))
+    }
+
+    fn with(mut fonts: FontSystem) -> Self {
         // Prefer our exact bundled faces over different versions installed on the host.
         let bundled = [
             "Montserrat",
@@ -137,6 +171,7 @@ impl Graphics {
             families,
             loaded_fonts: BTreeSet::new(),
             layers: HashMap::new(),
+            widths: HashMap::new(),
             caption_plan: CaptionPlan::default(),
             caption_generation: 0,
             bytes: 0,
@@ -180,7 +215,7 @@ impl Graphics {
             if !self.loaded_fonts.insert(key.clone()) {
                 continue;
             }
-            let Ok(bytes) = std::fs::read(&key) else {
+            let Ok(bytes) = crate::fsutil::read_up_to(&key, MAX_FONT_BYTES) else {
                 self.loaded_fonts.remove(&key);
                 continue;
             };
@@ -195,6 +230,7 @@ impl Graphics {
         if added {
             self.families = family_list(&self.fonts);
             self.caption_plan = CaptionPlan::default();
+            self.widths.clear();
         }
     }
 
@@ -223,7 +259,6 @@ impl Graphics {
         if !t.is_finite() {
             return;
         }
-        let safe = safe_area(&project.canvas);
         for track in &project.tracks {
             if track.hidden {
                 continue;
@@ -234,16 +269,7 @@ impl Graphics {
                         active_caption(&track.items, t, project.canvas.fps, project.captions.mode)
                     {
                         self.ensure_caption_plan(project);
-                        self.caption(
-                            item,
-                            words,
-                            &project.captions,
-                            t,
-                            project.canvas.fps,
-                            safe,
-                            project.canvas.height,
-                            pixmap,
-                        );
+                        self.caption(item, words, &project.captions, t, &project.canvas, pixmap);
                     }
                 }
                 TrackKind::Text => {
@@ -277,9 +303,22 @@ impl Graphics {
         }
     }
 
-    /// Usable bundled and system font family names, sorted without duplicates.
+    /// Bundled and system fonts to choose from, sorted: each by one name, without the ones the
+    /// system keeps for itself.
     pub fn font_families(&self) -> Vec<String> {
-        self.families.clone()
+        let names = self.fonts.db().faces().filter_map(|face| {
+            // The English name comes first.
+            let (name, _) = face.families.first()?;
+            (!name.starts_with('.')).then(|| name.clone())
+        });
+        names.collect::<BTreeSet<_>>().into_iter().collect()
+    }
+
+    /// Whether text can be drawn in this font, by any of its names.
+    pub fn has_font(&self, name: &str) -> bool {
+        self.families
+            .iter()
+            .any(|own| own.eq_ignore_ascii_case(name))
     }
 
     fn family<'a>(&'a self, requested: &'a str) -> &'a str {
@@ -302,16 +341,13 @@ impl Graphics {
         self.layers.insert(key, layer);
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn caption(
         &mut self,
         item: &Item,
         words: &[Word],
         style: &CaptionStyle,
         t: f64,
-        fps: f64,
-        safe: Rect,
-        canvas_height: u32,
+        canvas: &Canvas,
         target: &mut PixmapMut<'_>,
     ) {
         let Some(page) = self.caption_plan.pages.get(&item.id) else {
@@ -327,7 +363,7 @@ impl Graphics {
             0
         };
         let geometry = page.units[unit].layout.geometry;
-        let position = caption_position(style.mode, page.anchor, geometry, safe, canvas_height);
+        let position = caption_position(style.mode, page.anchor, geometry, canvas);
         let spoken = if style.mode == CaptionMode::Highlight {
             spoken_word(words, relative)
         } else {
@@ -336,15 +372,11 @@ impl Graphics {
         let visible = if style.mode == CaptionMode::Reveal {
             words
                 .iter()
-                .take_while(|word| relative >= word.start - word_lead(fps))
+                .take_while(|word| relative >= word.start - word_lead(canvas.fps))
                 .count()
                 .max(1)
         } else {
             usize::MAX
-        };
-        let Some(mut key) = self.caption_layer(&item.id, unit, style, spoken, visible, false)
-        else {
-            return;
         };
         let mut m = Motion::default();
         if style.mode == CaptionMode::WordPop {
@@ -356,37 +388,31 @@ impl Graphics {
             // The word is already readable during the lead; only its size pops.
             m.alpha = 1.0;
         }
-        m.scale *= target.height() as f32 / canvas_height as f32;
-        if style.ink_on_light
-            && !style.boxed
-            && style.mode != CaptionMode::Subtitle
-            // The ink layer has a light halo and no scrim. Keep the normal layer for
-            // custom fills, including mixed highlights, for the entire caption page.
-            && raster::near_white(style.color)
-            && (style.mode != CaptionMode::Highlight || raster::near_white(style.highlight))
-            && light_behind(
-                target,
-                Built {
-                    key,
-                    width: geometry.width,
-                    height: geometry.height,
-                },
-                position,
-                safe,
-                m.scale,
-            )
-            && let Some(ink) = self.caption_layer(&item.id, unit, style, spoken, visible, true)
-        {
-            key = ink;
-        }
+        m.scale *= target.height() as f32 / canvas.height as f32;
+        let (frame, scale) = layer_frame(
+            (geometry.width, geometry.height),
+            (target.width(), target.height()),
+            position,
+            None,
+            m.scale,
+        );
+        let dress = if style.boxed || style.mode == CaptionMode::Subtitle {
+            Dress::Own
+        } else {
+            let fills = caption_fills(style);
+            let stroke = if style.mode == CaptionMode::Reveal {
+                0.0
+            } else {
+                style.stroke
+            };
+            // Letters in a color of their own keep it, for the entire caption page.
+            let ink = style.ink_on_light && fills.iter().all(|&fill| raster::near_white(fill));
+            contrast::dress(target, frame, &fills, stroke, ink)
+        };
+        let Some(key) = self.caption_layer(&item.id, unit, style, spoken, visible, dress) else {
+            return;
+        };
         if let Some(layer) = self.layers.get(&key) {
-            let (frame, scale) = layer_frame(
-                (layer.image.width(), layer.image.height()),
-                (target.width(), target.height()),
-                position,
-                Some(safe),
-                m.scale,
-            );
             let transform = placed_transform(frame, scale);
             let painted = self
                 .targets
@@ -416,7 +442,7 @@ impl Graphics {
         style: &CaptionStyle,
         spoken: Option<usize>,
         visible: usize,
-        ink: bool,
+        dress: Dress,
     ) -> Option<u64> {
         let mut hash = DefaultHasher::new();
         (
@@ -426,19 +452,26 @@ impl Graphics {
             unit,
             visible,
             spoken,
-            ink,
+            dress,
         )
             .hash(&mut hash);
         let key = hash.finish();
         if !self.layers.contains_key(&key) {
             let unit = self.caption_plan.pages.get_mut(item)?.units.get_mut(unit)?;
             let spec = &mut unit.spec;
-            spec.ink = ink;
-            spec.shadow = style.shadow || style.mode == CaptionMode::Reveal || ink;
-            spec.stroke = if style.mode == CaptionMode::Reveal || ink {
-                0.0
-            } else {
-                style.stroke
+            let reveal = style.mode == CaptionMode::Reveal;
+            spec.ink = dress == Dress::Ink;
+            spec.glow = dress == Dress::Glowing;
+            spec.shadow = style.shadow || reveal || spec.ink;
+            spec.stroke = match dress {
+                Dress::Own if reveal => 0.0,
+                Dress::Own | Dress::Glowing => style.stroke,
+                Dress::Ink => 0.0,
+                Dress::Outlined => style.stroke.max(CLEAR_OUTLINE),
+            };
+            spec.outline = match dress {
+                Dress::Outlined => contrast::outline(caption_fills(style).into_iter()),
+                _ => OUTLINE,
             };
             // Each word occupies an even span; spaces and hard line breaks are odd spans.
             for (i, span) in spec.spans.iter_mut().step_by(2).enumerate() {
@@ -463,52 +496,48 @@ impl Graphics {
         Some(key)
     }
 
+    /// `starts` are the words that begin another line. No line is wider than `width` pixels.
     fn caption_spec(
         &self,
         words: &[Word],
+        starts: &[usize],
         style: &CaptionStyle,
-        size: f32,
-        safe: Rect,
-        canvas: (u32, u32),
+        (size, width): (f32, f32),
+        canvas: &Canvas,
     ) -> Spec {
-        let mut spans = Vec::with_capacity(words.len() * 2 - 1);
-        let mut chars = 0;
-        for w in words {
-            let mut word = Span::new(caption_text(&w.text, style.uppercase), style.color);
-            let length = word.text.chars().count();
-            if !spans.is_empty() {
-                let wrap = chars + 1 + length > usize::from(style.max_chars).max(1);
-                spans.push(Span::new(if wrap { "\n" } else { " " }.into(), style.color));
-                chars = if wrap { 0 } else { chars + 1 };
-            }
-            chars += length;
-            word.pill = style.mode == CaptionMode::Pills && w.emphasis;
-            word.italic = style.mode == CaptionMode::Reveal && w.emphasis;
-            spans.push(word);
-        }
         let reveal = style.mode == CaptionMode::Reveal;
         let subtitle = style.mode == CaptionMode::Subtitle;
-        let font = if reveal && style.font == "Montserrat" {
-            "Inter"
-        } else {
-            &style.font
-        };
+        let mut spans = Vec::with_capacity(words.len() * 2 - 1);
+        for (i, w) in words.iter().enumerate() {
+            let mut word = Span::new(caption_text(&w.text, style.uppercase), style.color);
+            if i > 0 {
+                let between = if starts.contains(&i) { "\n" } else { " " };
+                spans.push(Span::new(between.into(), style.color));
+            }
+            word.pill = style.mode == CaptionMode::Pills && w.emphasis;
+            word.italic = reveal && accented(w);
+            spans.push(word);
+        }
         let pop = if style.mode == CaptionMode::WordPop {
             timing::pop_peak()
         } else {
             1.0
         };
+        let (font, weight) = self.caption_font(style);
+        let stroke = if reveal { 0.0 } else { style.stroke };
+        let margin = wrap::MARGIN + stroke.clamp(0.0, 0.5);
         Spec {
             spans,
-            font: self.family(font).to_owned(),
+            font,
             size,
-            width: safe.w * canvas.0 as f32 / 1.08 / pop,
-            height: safe.h * canvas.1 as f32 / 1.08 / pop,
-            // Only an unbreakable word or a page taller than the safe area can force a
-            // smaller size. Placement then applies that size to the entire caption track.
+            // The lines are chosen; a hair more than they need keeps them.
+            width: width * 1.01 + 2.0 * size * margin,
+            height: safe_area(canvas).h * canvas.height as f32 / 1.08 / pop,
+            // Only a page taller than the safe area gets smaller for its height.
             max_lines: usize::MAX,
             align: Align::Center,
-            stroke: if reveal { 0.0 } else { style.stroke },
+            stroke,
+            margin,
             shadow: style.shadow || reveal,
             background: (style.boxed || subtitle).then_some(if style.boxed {
                 DARK
@@ -518,10 +547,12 @@ impl Graphics {
             edge: style.boxed,
             accent: style.highlight,
             preset: None,
-            weight: if reveal { 600 } else { 800 },
+            weight,
             tracking: None,
             reveal,
             ink: false,
+            glow: false,
+            outline: OUTLINE,
         }
     }
 
@@ -536,7 +567,7 @@ impl Graphics {
         safe: Rect,
         w: u32,
         h: u32,
-        ink: bool,
+        dress: Dress,
     ) -> Option<Built> {
         let layout_bounds = if text.preset == TextPreset::Plain && text.position.is_some() {
             Rect::FULL
@@ -544,7 +575,7 @@ impl Graphics {
             safe
         };
         let mut hash = DefaultHasher::new();
-        ink.hash(&mut hash);
+        dress.hash(&mut hash);
         item.id.hash(&mut hash);
         text.text.hash(&mut hash);
         (text.preset as u8).hash(&mut hash);
@@ -558,6 +589,7 @@ impl Graphics {
         text.style.align.map(|a| a as u8).hash(&mut hash);
         text.style.tracking.map(f32::to_bits).hash(&mut hash);
         text.style.weight.hash(&mut hash);
+        text.style.shadow.hash(&mut hash);
         w.hash(&mut hash);
         h.hash(&mut hash);
         layout_bounds.w.to_bits().hash(&mut hash);
@@ -569,7 +601,7 @@ impl Graphics {
                 .style
                 .accent
                 .unwrap_or(if text.preset == TextPreset::Marker {
-                    Color::rgb(217, 119, 87)
+                    MARKER
                 } else {
                     ACCENT
                 });
@@ -600,7 +632,7 @@ impl Graphics {
                         && text.style.color.is_none()
                         && !accented;
                     if text.preset == TextPreset::LowerThird && line > 0 {
-                        span.scale = 0.57;
+                        span.scale = 0.64;
                     }
                     spans.push(span);
                     if s.ends_with('\n') {
@@ -612,43 +644,86 @@ impl Graphics {
                 .family(text.style.font.as_deref().unwrap_or(defaults.font))
                 .to_owned();
             let size = fraction(text.style.size.unwrap_or(defaults.size), defaults.size) * h as f32;
-            let spec = Spec {
-                spans,
-                font,
-                size,
-                width: layout_bounds.w * w as f32 / 1.08,
-                height: layout_bounds.h * h as f32 / 1.08,
-                max_lines: defaults.lines.max(content.lines().count()),
-                align: text.style.align.unwrap_or(defaults.align),
-                stroke: if ink || text.preset == TextPreset::Plain {
-                    0.0
-                } else {
-                    text.style.stroke.unwrap_or(defaults.stroke)
-                },
-                shadow: !matches!(
+            // Glyphs alone, whatever else the style says, unless it speaks of a shadow.
+            let bare = text.preset == TextPreset::Plain && text.style.shadow.is_none();
+            let stroke = text.style.stroke.unwrap_or(defaults.stroke);
+            // These have had their wide outline for a short time only. Their words keep their lines.
+            let slim = text.style.stroke.is_none()
+                && matches!(
                     text.preset,
-                    TextPreset::Marker | TextPreset::Meter | TextPreset::Plain
-                ),
-                background: if matches!(
-                    text.preset,
-                    TextPreset::Marker | TextPreset::Meter | TextPreset::Plain
-                ) {
+                    TextPreset::Title
+                        | TextPreset::Quote
+                        | TextPreset::Counter
+                        | TextPreset::Kinetic
+                );
+            let own = if slim { 0.025 } else { stroke };
+            let margin = match text.preset {
+                // Hardly more than its shadow, as it goes from side to side.
+                TextPreset::Mega => 0.12,
+                _ => wrap::MARGIN + if bare { 0.0 } else { own.clamp(0.0, 0.5) },
+            };
+            let weight = text.style.weight.unwrap_or(defaults.weight);
+            let mut width = layout_bounds.w * w as f32 / 1.08;
+            let mut size = size;
+            let spaced = text.style.tracking.unwrap_or_default();
+            if text.preset == TextPreset::Mega && !text.text.contains('\n') {
+                // A head hides part of them, so they are as wide as the picture.
+                let words: String = spans.iter().map(|span| span.text.as_str()).collect();
+                let whole = (words.trim().to_owned(), false);
+                let wide = raster::widths(&mut self.fonts, &font, weight, &[&whole])[0];
+                size = size.min(clear::BEHIND * w as f32 / wide.max(0.1));
+                width = (wide * 1.02 + 2.0 * margin) * size;
+            }
+            self.keep_whole(
+                &mut spans,
+                (&font, weight, spaced),
+                width / size - 2.0 * margin,
+            );
+            let background =
+                if bare || matches!(text.preset, TextPreset::Marker | TextPreset::Meter) {
                     None
                 } else if text.preset == TextPreset::BlackCard {
                     Some(Color::rgba(0, 0, 0, 0))
                 } else {
                     text.style.background.or(defaults.background)
+                };
+            let spec = Spec {
+                spans,
+                font,
+                size,
+                width,
+                height: layout_bounds.h * h as f32 / 1.08,
+                max_lines: defaults.lines.max(content.lines().count()),
+                align: text.style.align.unwrap_or(defaults.align),
+                glow: dress == Dress::Glowing,
+                stroke: match dress {
+                    Dress::Ink => 0.0,
+                    _ if bare => 0.0,
+                    Dress::Outlined => stroke.max(CLEAR_OUTLINE),
+                    Dress::Own | Dress::Glowing => stroke,
                 },
-                edge: matches!(
+                margin,
+                shadow: text.style.shadow.unwrap_or(!matches!(
                     text.preset,
-                    TextPreset::Card | TextPreset::Callout | TextPreset::Cta
-                ),
+                    TextPreset::Marker | TextPreset::Meter | TextPreset::Plain
+                )),
+                background,
+                // The edge of a box that was taken away would be a pale box of its own.
+                edge: background.is_some_and(|color| color.a > 0)
+                    && matches!(
+                        text.preset,
+                        TextPreset::Card | TextPreset::Callout | TextPreset::Cta
+                    ),
                 accent,
                 preset: Some(text.preset),
-                weight: text.style.weight.unwrap_or(defaults.weight),
+                weight,
                 tracking: text.style.tracking,
                 reveal: false,
-                ink,
+                ink: dress == Dress::Ink,
+                outline: match dress {
+                    Dress::Outlined => contrast::outline(text_fills(text, defaults).into_iter()),
+                    _ => OUTLINE,
+                },
             };
             let layer = raster::render(&mut self.fonts, &mut self.swash, spec)?;
             self.cache(key, layer);
@@ -673,19 +748,70 @@ impl Graphics {
         let ItemBody::Text(text) = &item.body else {
             return None;
         };
-        let safe = safe_area(canvas);
-        let place = match text.preset {
-            TextPreset::Callout => return Some(callout_point(text, safe)),
-            TextPreset::Meter => meter_box(text, safe),
-            _ if text.text.trim().is_empty() => return None,
-            _ => {
-                let defaults = Preset::for_kind(text.preset, safe);
-                let layer = self.text_layer(item, text, &defaults, safe, w, h, false)?;
-                let (position, bounds) = text_place(text, &defaults, safe);
-                layer_box(layer.width, layer.height, w, h, position, bounds, 1.0)
-            }
-        };
+        if text.preset == TextPreset::Callout {
+            return Some(callout_point(text, safe_area(canvas)));
+        }
+        let place = self.text_box(canvas, item, (w, h))?;
         Some(Point::new(place.x + place.w / 2.0, place.y + place.h / 2.0))
+    }
+
+    /// The box a text item fills once its entrance is over, in fractions of the canvas. None when
+    /// it has no words to draw.
+    pub fn text_box(&mut self, canvas: &Canvas, item: &Item, (w, h): (u32, u32)) -> Option<Rect> {
+        let ItemBody::Text(text) = &item.body else {
+            return None;
+        };
+        let safe = safe_area(canvas);
+        if text.preset == TextPreset::Meter {
+            return Some(meter_box(text, safe));
+        }
+        if text.text.trim().is_empty() {
+            return None;
+        }
+        let defaults = Preset::for_kind(text.preset, safe);
+        let layer = self.text_layer(item, text, &defaults, safe, w, h, Dress::Own)?;
+        let (position, bounds) = text_place(text, &defaults, safe);
+        Some(layer_box(
+            layer.width,
+            layer.height,
+            w,
+            h,
+            position,
+            bounds,
+            1.0,
+        ))
+    }
+
+    /// How a preset dresses its words, as the overrides that would say the same.
+    pub fn preset_style(preset: TextPreset) -> TextStyle {
+        let p = Preset::for_kind(preset, Rect::FULL);
+        let bare = matches!(
+            preset,
+            TextPreset::Marker | TextPreset::Meter | TextPreset::Plain
+        );
+        TextStyle {
+            font: Some(p.font.into()),
+            size: Some(p.size),
+            color: Some(p.color),
+            accent: Some(if preset == TextPreset::Marker {
+                MARKER
+            } else {
+                ACCENT
+            }),
+            background: p.background,
+            stroke: Some(p.stroke),
+            uppercase: Some(p.uppercase),
+            align: Some(p.align),
+            tracking: None,
+            weight: Some(p.weight),
+            shadow: Some(!bare),
+        }
+    }
+
+    /// The type size a text item is set in, as a fraction of the canvas height.
+    pub fn text_size(text: &Text, canvas: &Canvas) -> f32 {
+        let usual = Preset::for_kind(text.preset, safe_area(canvas)).size;
+        text.style.size.unwrap_or(usual)
     }
 
     pub(crate) fn draw_text_item_in(
@@ -715,7 +841,7 @@ impl Graphics {
         }
         let defaults = Preset::for_kind(text.preset, safe);
         let size = (target.width(), target.height());
-        let Some(built) = self.text_layer(item, text, &defaults, safe, size.0, size.1, false)
+        let Some(built) = self.text_layer(item, text, &defaults, safe, size.0, size.1, Dress::Own)
         else {
             return;
         };
@@ -732,7 +858,7 @@ impl Graphics {
         };
         let built_size = (built.width, built.height);
         let (frame, scale) = placed(built_size);
-        let keyed = item_transform(frame, size, item, m);
+        let keyed = animated(item_transform(frame, size, item, m), frame, size, m);
         if text.preset == TextPreset::BlackCard {
             let background = text.style.background.unwrap_or(Color::BLACK);
             let rect = tiny_skia::Rect::from_xywh(0.0, 0.0, size.0 as f32, size.1 as f32).unwrap();
@@ -742,23 +868,24 @@ impl Graphics {
                 keyed,
                 None,
             );
-        } else if project.captions.ink_on_light
-            && text.preset != TextPreset::Plain
-            && text.style.background.or(defaults.background).is_none()
-            && raster::near_white(text.style.color.unwrap_or(defaults.color))
-            && transformed_region(frame, keyed)
-                .is_some_and(|region| contrast::light_picture(target, region))
-            && let Some(ink) = self.text_layer(
-                item,
-                text,
-                &defaults,
-                safe,
-                target.width(),
-                target.height(),
-                true,
-            )
+        } else if let Some(region) = transformed_region(frame, keyed)
+            && unboxed(text, &defaults)
         {
-            key = ink.key;
+            let ink = project.captions.ink_on_light
+                && raster::near_white(text.style.color.unwrap_or(defaults.color));
+            let fills = text_fills(text, &defaults);
+            let stroke = match (text.preset, text.style.stroke) {
+                // It looks the same in front of every shot, like the others.
+                (TextPreset::Quote, None) => CLEAR_OUTLINE,
+                (_, own) => own.unwrap_or(defaults.stroke),
+            };
+            let dress = contrast::dress(target, region, &fills, stroke, ink);
+            if dress != Dress::Own
+                && let Some(dressed) =
+                    self.text_layer(item, text, &defaults, safe, size.0, size.1, dress)
+            {
+                key = dressed.key;
+            }
         }
         // Cache the six blur steps, never blur full video frames.
         if text.preset == TextPreset::Keyword && anim != Anim::None && !exit {
@@ -780,7 +907,6 @@ impl Graphics {
                         image,
                         glyphs: layer.glyphs.clone(),
                         line_bottoms: layer.line_bottoms.clone(),
-                        contrast: None,
                         size: layer.size,
                     };
                     self.cache(blurred_key, blurred);
@@ -827,7 +953,32 @@ impl Graphics {
                 }
             }
         }
-        let visible_lines = if text.preset == TextPreset::List && pose.is_none() {
+        // A few blur steps, cached like the keyword's.
+        let steps = (m.blur / 0.005).round() as u8;
+        if steps > 0 {
+            let mut hash = DefaultHasher::new();
+            ("anim-blur", key, steps).hash(&mut hash);
+            let blurred_key = hash.finish();
+            if !self.layers.contains_key(&blurred_key)
+                && let Some(layer) = self.layers.get(&key)
+                && let Some(image) =
+                    raster::blurred(&layer.image, f32::from(steps) * 0.005 * size.1 as f32)
+            {
+                let blurred = Layer {
+                    image,
+                    glyphs: layer.glyphs.clone(),
+                    line_bottoms: layer.line_bottoms.clone(),
+                    size: layer.size,
+                };
+                self.cache(blurred_key, blurred);
+            }
+            if self.layers.contains_key(&blurred_key) {
+                key = blurred_key;
+            }
+        }
+        // Keys alone hold a list and a marker as they end up.
+        let held = pose.is_some() && text.anim_secs.is_none();
+        let visible_lines = if text.preset == TextPreset::List && !held {
             (((t - item.start) / item.duration.max(0.001) * text.text.lines().count() as f64)
                 .floor() as usize
                 + 1)
@@ -841,7 +992,8 @@ impl Graphics {
                 (frame, scale, keyed)
             } else {
                 let (frame, scale) = placed(layer_size);
-                (frame, scale, item_transform(frame, size, item, m))
+                let keyed = animated(item_transform(frame, size, item, m), frame, size, m);
+                (frame, scale, keyed)
             };
             let transform = placed_transform(frame, scale).post_concat(keyed);
             let painted = self
@@ -865,7 +1017,7 @@ impl Graphics {
                 anim,
                 visible_lines,
                 (text.preset == TextPreset::Marker).then(|| {
-                    let p = if pose.is_some() {
+                    let p = if held {
                         1.0
                     } else {
                         ((t - item.start) / 0.35).clamp(0.0, 1.0) as f32
@@ -875,7 +1027,7 @@ impl Graphics {
                     } else {
                         1.0 - 2.0 * (1.0 - p).powi(2)
                     };
-                    (text.style.accent.unwrap_or(Color::rgb(217, 119, 87)), eased)
+                    (text.style.accent.unwrap_or(MARKER), eased)
                 }),
             );
             if let Some(frame) = painted {
@@ -930,7 +1082,7 @@ impl Graphics {
                 safe,
                 target.width(),
                 target.height(),
-                false,
+                Dress::Own,
             ) && let Some(label) = self.layers.get(&built.key)
             {
                 let label_w = bar.w * 0.22;
@@ -1028,31 +1180,40 @@ impl Default for Graphics {
     }
 }
 
-fn light_behind(
-    target: &PixmapMut<'_>,
-    built: Built,
-    position: Point,
-    safe: Rect,
-    scale: f32,
-) -> bool {
-    let rect = layer_box(
-        built.width,
-        built.height,
-        target.width(),
-        target.height(),
-        position,
-        Some(safe),
-        scale,
-    );
-    contrast::light_picture(
-        target,
-        Rect {
-            x: rect.x * target.width() as f32,
-            y: rect.y * target.height() as f32,
-            w: rect.w * target.width() as f32,
-            h: rect.h * target.height() as f32,
-        },
-    )
+/// Whether a word gets the accent face where its captions use one. That has hair-thin strokes, in
+/// which a 4 looks like a 1, so numbers keep their letters.
+fn accented(word: &Word) -> bool {
+    word.emphasis && !word.text.contains(|c: char| c.is_ascii_digit())
+}
+
+/// The colors the words of captions are drawn in, but for those on a pill.
+fn caption_fills(style: &CaptionStyle) -> Vec<Color> {
+    let spoken = (style.mode == CaptionMode::Highlight).then_some(style.highlight);
+    std::iter::once(style.color).chain(spoken).collect()
+}
+
+/// The colors the words of a text are drawn in.
+fn text_fills(text: &Text, defaults: &Preset) -> Vec<Color> {
+    let accented = (accents(&text.text).iter())
+        .any(|part| part.1)
+        .then(|| text.style.accent.unwrap_or(ACCENT));
+    let color = text.style.color.unwrap_or(defaults.color);
+    std::iter::once(color).chain(accented).collect()
+}
+
+/// Whether the words of a text lie on the picture itself and may need an outline there. The red one
+/// behind a cut-out head has none.
+fn unboxed(text: &Text, defaults: &Preset) -> bool {
+    let background = text.style.background.or(defaults.background);
+    background.is_none_or(|color| color.a == 0)
+        && !matches!(
+            text.preset,
+            TextPreset::Mega
+                | TextPreset::BlackCard
+                | TextPreset::Marker
+                | TextPreset::Meter
+                | TextPreset::Plain
+        )
 }
 
 fn fraction(value: f32, fallback: f32) -> f32 {
@@ -1063,20 +1224,26 @@ fn fraction(value: f32, fallback: f32) -> f32 {
     }
 }
 
-/// For reveal, the anchor is the first baseline rather than the centre of the page.
-fn caption_position(
-    mode: CaptionMode,
-    anchor: f32,
-    geometry: Geometry,
-    safe: Rect,
-    h: u32,
-) -> Point {
+/// For reveal, the anchor is the first baseline rather than the centre of the page. A page wider
+/// than the safe area moves as far to the middle of the picture as it has to.
+fn caption_position(mode: CaptionMode, anchor: f32, geometry: Geometry, canvas: &Canvas) -> Point {
     let y = if mode == CaptionMode::Reveal {
-        anchor + (geometry.height as f32 / 2.0 - geometry.baseline) / h as f32
+        let middle = geometry.height as f32 / 2.0;
+        anchor + (middle - geometry.baseline) / canvas.height as f32
     } else {
         anchor
     };
-    Point::new(safe.x + safe.w / 2.0, y)
+    let safe = safe_area(canvas);
+    let x = safe.x + safe.w / 2.0;
+    let letters = geometry.width as f32 - 2.0 * wrap::MARGIN * geometry.size;
+    let half = letters / 2.0 / canvas.width as f32;
+    let x = if half > safe.w / 2.0 {
+        let left = (wrap::EDGE + half).min(0.5);
+        x.clamp(left, 1.0 - left)
+    } else {
+        x
+    };
+    Point::new(x, y)
 }
 
 /// Normalized safe region. Herk Edit Kit reserves x=90..930, y=200..1600 at 1080×1920.
@@ -1098,6 +1265,10 @@ pub fn safe_area(canvas: &Canvas) -> Rect {
         }
     }
 }
+
+/// An outline that keeps unboxed words readable on any picture, like the captions, so that they
+/// look the same in front of every shot.
+const STANDS_ALONE: f32 = 0.09;
 
 struct Preset {
     font: &'static str,
@@ -1131,14 +1302,14 @@ impl Preset {
                 p.font = "Anton";
                 p.size = 0.085;
                 p.uppercase = true;
-                // Enough to stand on any picture without a box, like the captions.
-                p.stroke = 0.09;
+                p.stroke = STANDS_ALONE;
                 p.position.y = safe.y + safe.h * 0.25;
             }
             TextPreset::Title => {
                 p.font = "Montserrat";
                 p.size = 0.065;
                 p.weight = 700;
+                p.stroke = STANDS_ALONE;
             }
             TextPreset::Card => {
                 p.font = "Poppins";
@@ -1167,6 +1338,7 @@ impl Preset {
                 p.uppercase = true;
                 p.color = ACCENT;
                 p.lines = 2;
+                p.stroke = STANDS_ALONE;
             }
             TextPreset::Label => {
                 p.font = "Inter";
@@ -1183,6 +1355,8 @@ impl Preset {
                 p.size = 0.052;
                 p.align = Align::Left;
                 p.lines = 5;
+                // Its thin strokes close up in a wide one.
+                p.stroke = 0.05;
             }
             TextPreset::List => {
                 p.font = "Poppins";
@@ -1198,6 +1372,7 @@ impl Preset {
                 p.color = ACCENT;
                 p.uppercase = true;
                 p.lines = 2;
+                p.stroke = STANDS_ALONE;
             }
             TextPreset::Cta => {
                 p.size = 0.060;
@@ -1219,9 +1394,10 @@ impl Preset {
                 p.lines = 2;
             }
             TextPreset::Shock => {
-                p.font = "Bodoni Moda";
+                // Mostly a number, for less than a second: every stroke is wide.
+                p.font = "Anton";
                 p.size = 0.163;
-                p.weight = 700;
+                p.weight = 400;
                 p.color = Color::rgb(242, 3, 10);
                 p.uppercase = true;
                 p.stroke = 0.0;
@@ -1269,22 +1445,50 @@ impl Preset {
     }
 }
 
+/// The seconds a text's repeating move takes a round.
+const TEXT_LOOP: f64 = 1.2;
+
 fn text_motion(item: &Item, text: &Text, t: f64, pose: Option<Pose>) -> (Motion, Anim, bool) {
-    if let Some(pose) = pose {
-        return (pose.into(), Anim::None, false);
+    // Text with keys comes and goes by them alone, unless it says how long an animation takes.
+    if let Some(pose) = pose
+        && text.anim_secs.is_none()
+    {
+        let mut m: Motion = pose.into();
+        let window = item.duration;
+        repeat(&mut m, text.anim_loop, t - item.start, window, TEXT_LOOP);
+        return (m, Anim::None, false);
     }
-    if matches!(text.preset, TextPreset::Plain | TextPreset::Meter) {
-        return (Motion::default(), Anim::None, false);
-    }
-    let duration = item.duration.min(0.6) as f32 / 2.0;
+    // Plain text and meters ignore the old animations, as projects made before them expect.
+    let quiet = matches!(text.preset, TextPreset::Plain | TextPreset::Meter);
+    let plays = |anim: Anim| {
+        anim != Anim::None
+            && (!quiet
+                || text.anim_secs.is_some()
+                || matches!(
+                    anim,
+                    Anim::ZoomIn
+                        | Anim::ZoomOut
+                        | Anim::Spin
+                        | Anim::Blur
+                        | Anim::Bounce
+                        | Anim::Flip
+                ))
+    };
+    let side = match text.anim_secs {
+        Some(seconds) => seconds.min(item.duration * 0.5),
+        None => item.duration.min(0.6) / 2.0,
+    };
+    let duration = side as f32;
     let entering = ((t - item.start) as f32 / duration.max(0.001)).clamp(0.0, 1.0);
     let leaving =
         ((t - item.end() + f64::from(duration)) as f32 / duration.max(0.001)).clamp(0.0, 1.0);
-    let exit = leaving > 0.0;
+    let exit = leaving > 0.0 && plays(text.anim_out);
     let (anim, progress) = if exit {
         (text.anim_out, leaving)
-    } else {
+    } else if plays(text.anim_in) {
         (text.anim_in, entering)
+    } else {
+        (Anim::None, 1.0)
     };
     let mut m = motion(anim, progress, exit);
     if anim == Anim::Fade && !exit {
@@ -1295,7 +1499,30 @@ fn text_motion(item: &Item, text: &Text, t: f64, pose: Option<Pose>) -> (Motion,
             m.scale = 1.0 + 0.28 * (1.0 - entering).powi(3);
         }
     }
+    let from = if plays(text.anim_in) { side } else { 0.0 };
+    let to = item.duration - if plays(text.anim_out) { side } else { 0.0 };
+    let into = t - item.start - from;
+    repeat(&mut m, text.anim_loop, into, to - from, TEXT_LOOP);
+    if let Some(pose) = pose {
+        m.alpha *= pose.opacity;
+        m.reveal = m.reveal.min(pose.reveal);
+        m.pose = Some(pose);
+    }
     (m, anim, exit)
+}
+
+/// The turn, card flip and offset an animation adds around the text box `frame`.
+fn animated(keyed: Transform, frame: Rect, (w, h): (u32, u32), m: Motion) -> Transform {
+    let mut keyed = keyed;
+    if m.rotate != 0.0 || m.scale_x != 1.0 {
+        let (cx, cy) = (frame.x + frame.w * 0.5, frame.y + frame.h * 0.5);
+        let turn = Transform::from_translate(-cx, -cy)
+            .post_scale(m.scale_x, 1.0)
+            .post_rotate(m.rotate % 360.0)
+            .post_translate(cx, cy);
+        keyed = keyed.pre_concat(turn);
+    }
+    keyed.post_translate(m.dx * w as f32, m.dy * h as f32)
 }
 
 fn center(
@@ -1559,7 +1786,7 @@ fn draw_layer(
         {
             target.fill_path(
                 &path,
-                &raster::paint(color.with_alpha((color.a as f32 * 0.62 * m.alpha) as u8)),
+                &raster::paint(color.with_alpha((color.a as f32 * 0.92 * m.alpha) as u8)),
                 FillRule::Winding,
                 transform,
                 None,
@@ -1604,19 +1831,6 @@ fn draw_layer(
                 mask.fill_path(&path, FillRule::Winding, true, transform);
             }
         }
-    }
-    if let Some(guard) = &layer.contrast
-        && let Some(region) = transformed_region(
-            Rect {
-                x: 0.0,
-                y: 0.0,
-                w: width,
-                h: height,
-            },
-            transform,
-        )
-    {
-        guard.draw(target, region, transform, m.alpha);
     }
     target.draw_pixmap(
         0,

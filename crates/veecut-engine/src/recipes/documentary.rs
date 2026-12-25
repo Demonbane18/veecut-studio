@@ -9,17 +9,21 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 
-use super::speech::{cut_summary, note_reviews, set_focus, source_video, stem};
-use super::{Job, SAMPLE_RATE, add_captions, audio_files, pcm, track_face};
+use super::finding::{self, Finder, MOST, Share};
+use super::speech::{
+    cut_summary, lay_voice, narration_cuts, note_reviews, set_focus, source_video,
+};
+use super::subjects::{Story, Subject};
+use super::{Job, add_captions, pcm, scenery, track_face};
 use crate::analyze;
-use crate::footage::{self, MediaKind, Provider, SearchOptions};
+use crate::fix::{Fix, Stuck};
 use crate::generate::PictureLine;
 use crate::matte;
 use crate::media;
 use crate::ops::{self, Op};
 use crate::project::{
     AssetKind, AssetRole, CaptionMode, Color, KenBurns, Point, Project, TextPreset, Transition,
-    TransitionKind, TreatLook, Treatment,
+    TransitionKind, TreatLook, Treatment, Tune,
 };
 use crate::sfx::{self, Cue, Sound};
 use crate::style::Sound as StyleSound;
@@ -43,8 +47,6 @@ const COLD_OPEN: f64 = 10.0;
 const PUSH_PER_SECOND: f64 = 0.055;
 /// The music bed sits this many LU under the voice, cut on structure rather than ducked.
 const BED_UNDER_LU: f32 = 5.5;
-/// At most this many files are downloaded by `--find` for one edit.
-const FIND_LIMIT: usize = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BeatKind {
@@ -133,6 +135,42 @@ fn plan_beats(onsets: &[f64], total: f64, has_material: bool) -> Vec<Beat> {
         run += 1;
         face_next = true;
     }
+    beats
+}
+
+/// The beats of a script nobody is seen saying: pictures from the first word to the last.
+fn without_face(beats: &mut [Beat]) {
+    let mut run = None;
+    for beat in beats {
+        beat.kind = BeatKind::Material;
+        beat.first_in_run = run != Some(beat.run);
+        run = Some(beat.run);
+    }
+}
+
+/// The beats of a script whose pictures are all looked for: one for each thing it names, which is a
+/// run of its own, and the moving background between them.
+fn named_beats(story: &Story, said: &Transcript, total: f64) -> Vec<Beat> {
+    let mut beats = Vec::new();
+    let mut at = 0.0;
+    let mut add = |kind, end, run| {
+        if end > at {
+            beats.push(Beat {
+                kind,
+                start: at,
+                end,
+                run,
+                first_in_run: kind == BeatKind::Material,
+            });
+            at = end;
+        }
+    };
+    let places = finding::places(story, said, total, Share::WORDS);
+    for (run, place) in places.iter().enumerate() {
+        add(BeatKind::Face, place.from, run);
+        add(BeatKind::Material, place.to, run);
+    }
+    add(BeatKind::Face, total, places.len());
     beats
 }
 
@@ -390,10 +428,30 @@ fn grade_for(words: &[&str], shot: usize, is_image: bool) -> Treatment {
     }
 }
 
-/// How a picture comes in: tiles for the very first frame and every third run, a double
+/// A picture that is no lighter than this in all but a twentieth of it was taken at night.
+const NIGHT: f32 = 0.12;
+
+/// The grade for a picture that is no lighter than `light` in all but a twentieth of it. A look over
+/// a photo of the night leaves nothing to see, so that keeps its own colors, and its shadows open
+/// up. A spacecraft before black space is light enough.
+fn lit_grade(grade: Treatment, light: f32) -> (Treatment, Option<Tune>) {
+    if light >= 0.3 {
+        return (grade, None);
+    }
+    let own = Treatment::default();
+    let open = Tune {
+        shadows: 1.0,
+        brightness: 0.35,
+        ..Tune::default()
+    };
+    (own, (light < NIGHT).then_some(open))
+}
+
+/// How a picture comes in: tiles for the first one and every third run, a double
 /// negative into a new chapter, a rack focus at other run starts, a datamosh on "broke" or
 /// "leaked", a one-frame white box on every third cut inside a run, and now and then a whip
-/// out of a long shot. Lengths are Editor V1's frame counts.
+/// out of a long shot. Lengths are Editor V1's frame counts. At 0:00 it is just there, because the
+/// first frame is the cover wherever the video is shown.
 fn transition_for(
     beat: &Beat,
     index_in_run: usize,
@@ -410,6 +468,9 @@ fn transition_for(
             duration: frames(n),
         })
     };
+    if beat.start < 1.0 / fps {
+        return None;
+    }
     if first_picture {
         return t(TransitionKind::Tiles, 9.0);
     }
@@ -635,118 +696,12 @@ fn concrete(text: &str) -> Option<String> {
     let adjective = ["able", "ible", "ous", "ful"]
         .iter()
         .any(|s| n.ends_with(s) && n.len() > 6);
-    (n.len() >= 4
-        && !adverb
-        && !adjective
-        && !STOP_WORDS.contains(&n.as_str())
-        && !VAGUE_WORDS.contains(&n.as_str()))
-    .then_some(n)
+    (n.len() >= 4 && !adverb && !adjective && !filler(&n)).then_some(n)
 }
 
-/// The video's subject: acronyms (even once), then repeated concrete words, best first.
-fn topic_terms(words: &[PlacedWord]) -> Vec<String> {
-    // ponytail: lexical subject ranking; semantic search can replace it when keyword recall falls short.
-    // word -> (acronym, times said, first index)
-    let mut seen: BTreeMap<String, (bool, usize, usize)> = BTreeMap::new();
-    for (k, w) in words.iter().enumerate() {
-        let Some(n) = concrete(&w.text) else { continue };
-        let acronym = w
-            .text
-            .chars()
-            .filter(|c| c.is_alphabetic())
-            .all(char::is_uppercase);
-        let e = seen.entry(n).or_insert((false, 0, k));
-        e.0 |= acronym;
-        e.1 += 1;
-    }
-    let mut ranked: Vec<_> = seen
-        .into_iter()
-        .filter(|(_, (acronym, said, _))| *acronym || *said >= 2)
-        .collect();
-    ranked.sort_by(|a, b| {
-        b.1.0
-            .cmp(&a.1.0)
-            .then(b.1.1.cmp(&a.1.1))
-            .then(a.1.2.cmp(&b.1.2))
-    });
-    ranked.into_iter().take(4).map(|(n, _)| n).collect()
-}
-
-/// A short search query for a run: its own name or stressed concrete word, anchored with the
-/// video's main subject, so a line about "the test" finds rockets, not gyms. Vague runs
-/// rotate secondary terms while keeping the same subject anchor.
-fn query_for(
-    words: &[&PlacedWord],
-    emphasis: &[bool],
-    topic: &[String],
-    run: usize,
-) -> Option<String> {
-    let mut scored: Vec<(i32, String)> = Vec::new();
-    for (k, w) in words.iter().enumerate() {
-        let Some(n) = concrete(&w.text) else { continue };
-        let capital = k > 0 && w.text.chars().next().is_some_and(char::is_uppercase);
-        let in_topic = topic.contains(&n);
-        let score = 10 * capital as i32
-            + 6 * in_topic as i32
-            + 5 * emphasis.get(k).copied().unwrap_or(false) as i32
-            + n.len().min(9) as i32;
-        if !scored.iter().any(|(_, s)| *s == n) {
-            scored.push((score, n));
-        }
-    }
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
-    match scored.into_iter().next().map(|(_, s)| s) {
-        Some(own) => Some(match topic.first() {
-            Some(main) if *main != own => format!("{main} {own}"),
-            _ => own,
-        }),
-        None => topic.first().map(|main| {
-            let other = &topic[run % topic.len()];
-            if main == other {
-                main.clone()
-            } else {
-                format!("{main} {other}")
-            }
-        }),
-    }
-}
-
-/// Title words that keep a result out of an automatic edit whatever the query was (matched at
-/// the start of a title word). The user can still find and add anything by hand.
-const UNSAFE_WORDS: &[&str] = &[
-    "molest", "abuse", "rape", "porn", "nude", "naked", "sexual", "murder", "suicide", "corpse",
-    "behead", "tortur", "massacre", "genocide", "lynch",
-];
-
-// ponytail: common English plural suffixes only; keep whole-word matching for unrelated stems.
-fn singular(word: &str) -> &str {
-    if word.len() > 3 {
-        word.strip_suffix("es")
-            .or_else(|| word.strip_suffix('s'))
-            .unwrap_or(word)
-    } else {
-        word
-    }
-}
-
-/// Requires the query's subject (its first word) as a whole title word and rejects unsafe titles.
-/// Full-text search on Commons and the Archive also matches descriptions and unrelated names.
-fn relevant(title: &str, query: &str) -> bool {
-    let title = title.to_lowercase();
-    let words: Vec<&str> = title
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.len() >= 3)
-        .collect();
-    if words
-        .iter()
-        .any(|w| UNSAFE_WORDS.iter().any(|u| w.starts_with(u)))
-    {
-        return false;
-    }
-    query
-        .split_whitespace()
-        .next()
-        .is_some_and(|subject| words.iter().any(|word| singular(word) == singular(subject)))
+/// Words that say nothing a camera could show.
+pub(super) fn filler(word: &str) -> bool {
+    STOP_WORDS.contains(&word) || VAGUE_WORDS.contains(&word)
 }
 
 /// A word worth a shock: money, a number with a unit, or a big quantity.
@@ -891,6 +846,8 @@ struct Material {
     duration: f64,
     next_in: f64,
     uses: usize,
+    /// How light a still is, see [`light_at`].
+    light: Option<f32>,
 }
 
 /// Keep user files on the first runs (three per run), and found files on their own run.
@@ -900,6 +857,10 @@ fn material_bindings(
     by_run: &BTreeMap<usize, Vec<usize>>,
 ) -> Vec<Option<usize>> {
     let mut index = 0;
+    let shots = |run: usize| {
+        let own = |beat: &&Beat| beat.kind == BeatKind::Material && beat.run == run;
+        beats.iter().filter(own).count()
+    };
     beats
         .iter()
         .map(|beat| {
@@ -914,7 +875,8 @@ fn material_bindings(
             let pick = by_run
                 .get(&beat.run)
                 .filter(|ids| !ids.is_empty())
-                .map(|ids| ids[index % ids.len()])
+                // One after the other; none comes back.
+                .map(|ids| ids[index * ids.len().min(shots(beat.run)) / shots(beat.run)])
                 .or_else(|| (users > 0).then(|| first_user + index % users));
             index += 1;
             pick
@@ -1011,26 +973,43 @@ fn bind_picture_lines(
 }
 
 pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> {
-    let source = source_video(job)?;
+    // The voice of a script, or a person on camera.
+    let narration = job.req.voice.clone().filter(|_| job.req.script.is_some());
+    let narrated = narration.is_some();
+    let source = match narration {
+        Some(voice) => voice,
+        None => source_video(job)?,
+    };
     let info = media::probe(&source)?;
-    if info.kind != AssetKind::Video {
+    if info.kind != AssetKind::Video && !narrated {
         bail!("{} is not a video", source.display());
     }
-    let name = job.req.name.clone().unwrap_or_else(|| stem(&source));
+    let name = job.name();
     let canvas = job.canvas(info.fps);
     let fps = canvas.fps;
     let (dir, mut p) = job.start(&name, canvas)?;
-    let src = job.ws.add_asset(&mut p, &dir, &source, AssetRole::Source)?;
-    let transcript = job.transcript(&dir, &p, &src, progress)?;
-    progress("Planning cuts");
+    let role = if narrated {
+        AssetRole::Voice
+    } else {
+        AssetRole::Source
+    };
+    let src = job.ws.add_asset(&mut p, &dir, &source, role)?;
     let samples = pcm(&p, &dir, &src)?;
-    let plan = analyze::plan_cuts(&transcript, &samples, SAMPLE_RATE, &job.cut_settings());
-    note_reviews(job, &plan.removed);
-    super::lay_main(&mut p, &src, &plan.keep)?;
-    cut_summary(job, &plan.removed, info.duration, p.duration());
-    progress("Finding the face");
-    let face = track_face(job, &mut p, &src, &source, (0.0, info.duration));
-    set_focus(&mut p, face);
+    let transcript = job.transcript(&dir, &p, &src, &samples, progress)?;
+    progress("Planning cuts");
+    let mut plan = narration_cuts(job, &p, &transcript, &samples)?;
+    if narrated {
+        note_reviews(job, &plan.removed);
+        lay_voice(&mut p, &src, &plan.keep)?;
+    } else {
+        super::edges::settle(&source, &transcript, &mut plan.keep);
+        note_reviews(job, &plan.removed);
+        super::lay_main(&mut p, &src, &plan.keep)?;
+        cut_summary(job, &plan.removed, info.duration, p.duration());
+        progress("Finding the face");
+        let face = track_face(job, &mut p, &src, &source, (0.0, info.duration));
+        set_focus(&mut p, face);
+    }
     let total = p.duration();
 
     let words = transcript.placed_words(&p);
@@ -1050,7 +1029,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
     let mut materials: Vec<Material> = Vec::new();
     for file in &job.req.broll {
         let id = job.ws.add_asset(&mut p, &dir, file, AssetRole::Broll)?;
-        materials.push(material(&p, &id));
+        materials.push(material(&p, &dir, &id));
     }
     let user_files = materials.len();
     let make_pictures = job.req.picture_style.is_some();
@@ -1059,59 +1038,104 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         total,
         !materials.is_empty() || job.req.find || make_pictures,
     );
+    let all_found = narrated && job.req.find && user_files == 0 && !make_pictures;
+    let said = finding::timeline(&transcript, &p);
+    let mut story = finding::story(&said);
+    let mut finder = Finder::new(&p, true);
+    if job.req.find && materials.len() < beats.len() {
+        progress("Finding footage for the pictures");
+        finder.read(&mut story, progress);
+    }
+    if all_found {
+        beats = named_beats(&story, &said, total);
+    } else if narrated {
+        without_face(&mut beats);
+    }
     let mut by_run: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    // Which file each beat shows, when they were looked for or made for it.
+    let mut bindings = Vec::new();
     let picture_beats = beats
         .iter()
         .filter(|b| b.kind == BeatKind::Material)
         .count();
-    if (job.req.find || make_pictures) && materials.len() < picture_beats {
-        progress("Finding footage for the pictures");
-        find_material(
-            job,
-            &dir,
-            &mut p,
-            &beats,
-            &words,
-            &emphasis,
-            &mut materials,
-            &mut by_run,
-            progress,
-        );
-        if materials.is_empty() && !make_pictures {
-            beats = plan_beats(&onsets, total, false);
+    if all_found || (job.req.find || make_pictures) && materials.len() < picture_beats {
+        if job.req.find {
+            by_run = find_material(
+                job,
+                &dir,
+                &mut p,
+                &beats,
+                (&story, &said),
+                &mut materials,
+                &mut finder,
+                progress,
+            )?;
+            let unanswered = finder.unanswered();
+            if materials.is_empty() && narrated && !make_pictures {
+                let why = if unanswered {
+                    "The free picture sites did not answer. Try again in a few minutes, or add your own."
+                } else {
+                    "VeeCut found no free pictures for this script. Add your own."
+                };
+                bail!(Stuck::new(why, Fix::Pictures));
+            }
+        }
+        if !make_pictures {
+            let own = material_bindings(&beats, user_files, &by_run);
+            (beats, bindings) = without_repeats(beats, own, &materials);
         }
     }
 
     // Picture beats: overlays on the B-roll track, graded, pushed, with their cut effects.
     let sentences = timeline_sentences(&transcript, &words, make_pictures);
-    let mut bindings = Vec::new();
+    if narrated && bindings.iter().any(Option::is_none) {
+        // Large words on a moving background where there is no picture.
+        let texts: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
+        let starts: Vec<f64> = sentences.iter().map(|sentence| sentence.0).collect();
+        scenery::lay(&mut p, &texts, &starts, total)?;
+    }
     if make_pictures {
         let existing = material_bindings(&beats, user_files, &by_run);
         let lines = missing_picture_lines(&beats, &existing, &sentences);
         let topic = sentences.first().map_or("", |sentence| sentence.2.as_str());
         let pictures = job.pictures(&dir, &mut p, &lines, topic, progress)?;
-        let pictures: Vec<_> = lines.iter().zip(pictures)
-            .map(|(line, picture)| picture.map(|id| {
-                job.report.review.push(format!(
-                    "AI-generated picture for \"{}\" at {:.1}-{:.1}s; check that it fits the narration.",
-                    line.text, line.start, line.end,
-                ));
-                let index = materials.len();
-                materials.push(material(&p, &id));
-                index
-            }))
+        let pictures: Vec<_> = lines
+            .iter()
+            .zip(pictures)
+            .map(|(line, picture)| {
+                picture.map(|id| {
+                    job.report.review.push(format!(
+                        "Check that the AI picture at {} fits \"{}\".",
+                        super::clock(line.start),
+                        line.text,
+                    ));
+                    let index = materials.len();
+                    materials.push(material(&p, &dir, &id));
+                    index
+                })
+            })
             .collect();
         (beats, bindings) = bind_picture_lines(&beats, &existing, &lines, &pictures)
             .into_iter()
             .unzip();
+        if narrated {
+            // Without a speaker to go back to, a line without a picture keeps the one before.
+            without_face(&mut beats);
+            let mut last = bindings.iter().flatten().next().copied();
+            if last.is_none() {
+                bail!(Stuck::new(
+                    "No pictures were made for this script. Add your own.",
+                    Fix::Pictures
+                ));
+            }
+            for binding in &mut bindings {
+                last = binding.or(last);
+                *binding = last;
+            }
+        }
     }
     let chapter_starts: Vec<f64> = chapter_starts(&transcript, &words);
-    let mut general = (0..if make_pictures { 0 } else { materials.len() })
-        .filter(|i| !by_run.values().any(|v| v.contains(i)))
-        .collect::<Vec<_>>()
-        .into_iter();
-    let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
-    let mut looks: BTreeMap<String, usize> = BTreeMap::new();
+    let mut general = 0..materials.len();
     let mut cues: Vec<Cue> = Vec::new();
     let (mut shot, mut index_in_run, mut last_whip, mut first_picture, mut reused) =
         (0usize, 0usize, -100.0, true, 0usize);
@@ -1133,20 +1157,17 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
             index_in_run = 0;
             prev_len = 0.0;
         }
-        let pick = if make_pictures {
+        let pick = if bindings.is_empty() {
+            // The person's own files, all of them before one comes again.
+            general.next().unwrap_or_else(|| {
+                reused += 1;
+                least_used(&materials)
+            })
+        } else {
             let Some(pick) = bindings[beat_index] else {
                 continue;
             };
             pick
-        } else {
-            by_run
-                .get_mut(&beat.run)
-                .and_then(|v| (!v.is_empty()).then(|| v.remove(0)))
-                .or_else(|| general.next())
-                .unwrap_or_else(|| {
-                    reused += 1;
-                    least_used(&materials)
-                })
         };
         let m = &mut materials[pick];
         let beat_words: Vec<String> = words
@@ -1192,10 +1213,11 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         {
             last_whip = beat.start;
         }
-        let grade = grade_for(&word_refs, shot, m.is_image);
-        *looks
-            .entry(format!("{:?}", grade.look).to_lowercase())
-            .or_default() += 1;
+        let path = p.asset_path(&dir, p.asset(&m.asset).expect("material asset"));
+        let light = (m.light)
+            .or_else(|| light_at(&path, src_in + len / 2.0, 0.95))
+            .unwrap_or(1.0);
+        let (grade, tune) = lit_grade(grade_for(&word_refs, shot, m.is_image), light);
         let push = (1.0 + PUSH_PER_SECOND * len).min(1.2) as f32;
         let (from_focus, to_focus) = if shot % 2 == 0 {
             (Point::new(0.47, 0.5), Point::new(0.53, 0.5))
@@ -1219,11 +1241,11 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         let mut patch = serde_json::json!({
             "muted": true,
             "grade": grade,
+            "tune": tune,
             "ken_burns": KenBurns { from_scale: 1.0, to_scale: push, from_focus: Some(from_focus), to_focus: Some(to_focus), smooth: false, phase: [0.0, 1.0] },
         });
         if let Some(t) = &transition {
             patch["transition"] = serde_json::to_value(t)?;
-            *counts.entry(transition_name(t.kind)).or_default() += 1;
         }
         ops::apply(
             &mut p,
@@ -1268,7 +1290,12 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
     documentary_captions(&mut p);
 
     // Display words on the pictures.
-    let displays = display_words(&words, &emphasis, &beats, total);
+    let mut shown = beats.clone();
+    if narrated {
+        // Nobody is in the way of them.
+        without_face(&mut shown);
+    }
+    let displays = display_words(&words, &emphasis, &shown, total);
     let landscape = p.canvas.width >= p.canvas.height;
     for d in &displays {
         let position = match d.preset {
@@ -1320,7 +1347,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
             },
         )?;
     }
-    add_captions(job, &mut p, &transcript)?;
+    add_captions(job, &mut p, std::slice::from_ref(&transcript))?;
 
     // The bed: Editor V1 keeps it about 5.5 LU under the voice from frame 0, cuts it out under the
     // punchline and slams it back on the next line, and pulls it down under black cards.
@@ -1354,54 +1381,46 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         .iter()
         .filter(|b| b.kind == BeatKind::Face)
         .map(Beat::len)
-        .sum::<f64>()
-        + if pictures == 0 { 0.0 } else { 0.0 };
+        .sum::<f64>();
     let face_share = if total > 0.0 {
         100.0 * face_time / total
     } else {
         100.0
     };
     if pictures > 0 {
-        job.report.summary.push(format!(
-            "Documentary edit: {pictures} pictures in {} runs, average {:.2} s each; the face is on screen {face_share:.0}% of the time",
-            beats.iter().filter(|b| b.kind == BeatKind::Material && b.first_in_run).count(),
-            (total - face_time) / pictures as f64,
-        ));
-        job.report.summary.push(format!(
-            "Grades: {}; cut effects: {}",
-            looks
-                .iter()
-                .map(|(k, v)| format!("{k} {v}"))
-                .collect::<Vec<_>>()
-                .join(", "),
-            counts
-                .iter()
-                .map(|(k, v)| format!("{k} {v}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
+        // Next to nothing would read as "0%", or as "-0%" when nothing was added up.
+        let face = if narrated || face_share < 0.5 {
+            String::new()
+        } else {
+            format!(", and you for {face_share:.0}% of the time")
+        };
+        job.report
+            .summary
+            .push(format!("Shows {}{face}", super::count(pictures, "picture")));
+    } else if job.req.find {
+        let none = "VeeCut found no pictures that fit, so you stay on screen the whole time.";
+        job.report.review.push(none.into());
     } else {
-        job.report.review.push(
-            "No found material, so the speaker stays on screen. The documentary edit needs pictures: pass them with --broll, or add --find to search free, licence-tracked footage.".into(),
+        job.report.check(
+            "There are no pictures, so you stay on screen the whole time. Add some for this kind of video.",
+            Fix::Pictures,
         );
     }
     if reused > 0 {
-        job.report.review.push(format!(
-            "{reused} picture beats reuse material because there were only {} files for {pictures} pictures. Add more with --broll or --find.",
-            materials.len()
-        ));
+        job.report.check(
+            format!(
+                "Some pictures show more than once: {} for {pictures} places. Add more.",
+                super::count(materials.len(), "picture")
+            ),
+            Fix::Pictures,
+        );
     }
     if !displays.is_empty() {
         job.report.summary.push(format!(
-            "Display words: {}",
+            "Large words: {}",
             displays
                 .iter()
-                .map(|d| format!(
-                    "{} \"{}\" at {:.1} s",
-                    preset_name(d.preset),
-                    d.text,
-                    d.start
-                ))
+                .map(|d| format!("\"{}\" at {}", d.text, super::clock(d.start)))
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
@@ -1409,25 +1428,33 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
     job.report.summary.extend(megas);
     if placed > 0 {
         job.report.summary.push(format!(
-            "{placed} clicks and effects from the built-in sound kit"
+            "Added {} on cuts and words",
+            super::count(placed, "small sound")
         ));
     }
     match (&bed, &punch) {
         (Some(file), Some((_, _, line))) => job.report.summary.push(format!(
-            "Music bed {file} about {BED_UNDER_LU} LU under the voice, cut out under the punchline \"{line}\""
+            "Put {file} quietly under your voice, and left \"{line}\" without music"
         )),
-        (Some(file), None) => job.report.summary.push(format!("Music bed {file} about {BED_UNDER_LU} LU under the voice")),
-        (None, _) => job.report.review.push(
-            "No music bed. The documentary style runs a bed under the voice and cuts it under the punchline: pass --music FILE (a track you have the rights to) or put one in my-sounds/music.".into(),
+        (Some(file), None) => job
+            .report
+            .summary
+            .push(format!("Put {file} quietly under your voice")),
+        (None, _) => job.report.check(
+            "There is no music yet. This kind of video has some under the voice.",
+            Fix::Music,
         ),
     }
-    if let Some((_, _, line)) = &punch {
-        job.report.review.push(format!("Punchline picked for the bed cut-out: \"{line}\". Change it if another line lands harder."));
+    if let (Some(_), Some((from, _, line))) = (&bed, &punch) {
+        job.report.review.push(format!(
+            "The music stops at {} for \"{line}\". Check that this is your strongest line.",
+            super::clock(*from)
+        ));
     }
     job.finish(&dir, &mut p, progress)
 }
 
-fn material(p: &Project, id: &str) -> Material {
+fn material(p: &Project, dir: &Path, id: &str) -> Material {
     let a = p.asset(id).expect("asset just added");
     Material {
         asset: id.to_string(),
@@ -1439,6 +1466,8 @@ fn material(p: &Project, id: &str) -> Material {
             past_opening(a.duration)
         },
         uses: 0,
+        light: (a.kind == AssetKind::Image)
+            .then(|| light_at(&p.asset_path(dir, a), 0.0, 0.95).unwrap_or(1.0)),
     }
 }
 
@@ -1450,15 +1479,22 @@ pub(super) fn past_opening(duration: f64) -> f64 {
 
 fn least_used(materials: &[Material]) -> usize {
     (0..materials.len())
-        .min_by_key(|&i| (materials[i].uses, materials[i].is_image))
+        // The dark ones come again last.
+        .min_by_key(|&i| {
+            let one = &materials[i];
+            (
+                one.uses + 2 * usize::from(one.light.is_some_and(|light| light < NIGHT)),
+                one.is_image,
+            )
+        })
         .unwrap_or(0)
 }
 
 /// Where to start a `len`-second shot in a video at or after `start`: the first of four tries,
-/// a step apart, whose middle frame does not read as black. Found videos open on slates and
+/// a step apart, whose middle frame is neither black nor an empty page. Found videos open on slates and
 /// fades, and space footage is often nearly black; a black picture beat looks like a fault and
 /// fails the render check. Falls back to `start`.
-fn lit_start(path: &Path, start: f64, len: f64, duration: f64) -> f64 {
+pub(super) fn lit_start(path: &Path, start: f64, len: f64, duration: f64) -> f64 {
     let span = (duration - len).max(0.0);
     let step = (duration * 0.13).max(len + 0.5);
     (0..4)
@@ -1469,45 +1505,40 @@ fn lit_start(path: &Path, start: f64, len: f64, duration: f64) -> f64 {
                 0.0
             }
         })
-        .find(|&t| !black_at(path, t + len / 2.0))
+        .find(|&t| shows_at(path, t + len / 2.0))
         .unwrap_or(start)
 }
 
-/// Whether the frame at `t` reads as black: 95 % of its pixels under 10 % luma, a little
-/// stricter than the render check's blackdetect (98 %). An unreadable frame counts as lit.
-pub(super) fn black_at(path: &Path, t: f64) -> bool {
-    let Ok(img) = media::frame_rgba(path, t, 96) else {
-        return false;
+/// Whether there is something to see at `t`: no empty page, and no black, which is 95 % of the
+/// pixels under 10 % luma, a little stricter than the render check's blackdetect (98 %). A frame
+/// that nobody can read counts.
+fn shows_at(path: &Path, t: f64) -> bool {
+    let Some(lumas) = lumas(path, t) else {
+        return true;
     };
+    let at = |of: f32| light(&lumas, of);
+    at(0.95) >= 0.1 && at(0.98) - at(0.02) > 0.05
+}
+
+/// How bright, from 0 to 1, the frame at `t` is where the share `of` of its pixels is darker.
+fn light_at(path: &Path, t: f64, of: f32) -> Option<f32> {
+    Some(light(&lumas(path, t)?, of))
+}
+
+fn light(lumas: &[f32], of: f32) -> f32 {
+    let at = (lumas.len() as f32 * of) as usize;
+    lumas.get(at).map_or(0.0, |luma| luma / 255.0)
+}
+
+/// The brightness of the pixels at `t`, the darkest first.
+fn lumas(path: &Path, t: f64) -> Option<Vec<f32>> {
+    let img = media::frame_rgba(path, t, 96).ok()?;
     let luma = |p: &image::Rgba<u8>| {
         0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2])
     };
-    let dark = img.pixels().filter(|p| luma(p) < 25.5).count();
-    dark * 100 >= (img.width() * img.height()).max(1) as usize * 95
-}
-
-fn transition_name(kind: TransitionKind) -> &'static str {
-    match kind {
-        TransitionKind::Crossfade => "crossfade",
-        TransitionKind::Dip => "dip",
-        TransitionKind::Flash => "white box",
-        TransitionKind::Negative => "negative",
-        TransitionKind::Glitch => "datamosh",
-        TransitionKind::Tiles => "tile reveal",
-        TransitionKind::Focus => "rack focus",
-        TransitionKind::Whip => "whip",
-        TransitionKind::Pixelate => "pixelate",
-    }
-}
-
-fn preset_name(preset: TextPreset) -> &'static str {
-    match preset {
-        TextPreset::Keyword => "keyword",
-        TextPreset::Shock => "shock",
-        TextPreset::BlackCard => "black card",
-        TextPreset::Mega => "mega",
-        _ => "text",
-    }
+    let mut lumas: Vec<f32> = img.pixels().map(luma).collect();
+    lumas.sort_by(f32::total_cmp);
+    Some(lumas)
 }
 
 /// Sentences with their timeline start and end, for the ones that play.
@@ -1570,169 +1601,110 @@ fn documentary_captions(p: &mut Project) {
     c.max_chars = if landscape { 32 } else { 20 };
 }
 
-/// Try a run's own subject only when the global subject finds no usable title matches.
-fn search_with_fallback(
-    query: &str,
-    fallback: Option<&str>,
-    seen: &HashSet<String>,
-    mut search: impl FnMut(&str) -> Result<footage::SearchResult>,
-) -> Result<(String, footage::SearchResult)> {
-    let mut result = search(query)?;
-    let keep = |result: &mut footage::SearchResult, query: &str| {
-        result
-            .candidates
-            .retain(|c| !c.flag && !seen.contains(&c.id) && relevant(&c.title, query));
-    };
-    keep(&mut result, query);
-    if result.candidates.is_empty()
-        && let Some(fallback) = fallback.filter(|fallback| *fallback != query)
-    {
-        match search(fallback) {
-            Ok(mut next) => {
-                keep(&mut next, fallback);
-                next.warnings.splice(0..0, result.warnings);
-                return Ok((fallback.to_string(), next));
-            }
-            Err(error) => result.warnings.push(format!("\"{fallback}\": {error:#}")),
-        }
-    }
-    Ok((query.to_string(), result))
-}
-
-/// Finds footage for runs that have none, one query per run, licence-clear results only.
+/// Finds pictures for the runs that have none, each for what is said in it, or else of what all of
+/// it is about, and says which run each file of `materials` is for.
 #[allow(clippy::too_many_arguments)]
 fn find_material(
     job: &mut Job,
     dir: &Path,
     p: &mut Project,
     beats: &[Beat],
-    words: &[PlacedWord],
-    emphasis: &[bool],
+    (story, words): (&Story, &Transcript),
     materials: &mut Vec<Material>,
-    by_run: &mut BTreeMap<usize, Vec<usize>>,
+    finder: &mut Finder,
     progress: &mut dyn FnMut(&str),
-) {
-    let user_files = materials.len();
-    let runs: Vec<(usize, f64, f64, usize)> = {
-        let mut out: Vec<(usize, f64, f64, usize)> = Vec::new();
-        for b in beats.iter().filter(|b| b.kind == BeatKind::Material) {
-            match out.last_mut() {
-                Some(last) if last.0 == b.run => {
-                    last.2 = b.end;
-                    last.3 += 1;
-                }
-                _ => out.push((b.run, b.start, b.end, 1)),
+) -> Result<BTreeMap<usize, Vec<usize>>> {
+    let mut by_run: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut runs: Vec<(usize, f64, f64, usize)> = Vec::new();
+    for b in beats.iter().filter(|b| b.kind == BeatKind::Material) {
+        match runs.last_mut() {
+            Some(last) if last.0 == b.run => {
+                last.2 = b.end;
+                last.3 += 1;
             }
+            _ => runs.push((b.run, b.start, b.end, 1)),
         }
-        out
-    };
-    let mut fetched = 0usize;
-    let mut queries = Vec::new();
-    let mut seen_ids = HashSet::new();
-    let mut warnings = Vec::new();
-    // A provider that fails twice (a timeout, an outage) is left out of the later searches.
-    let mut failures = [0usize; Provider::ALL.len()];
-    let topic = topic_terms(words);
-    // Spread the user's own files over the runs first; find footage for the rest.
-    let need_runs = runs.len().saturating_sub(user_files.div_ceil(3));
-    for (i, &(run, a, b, shots)) in runs.iter().skip(runs.len() - need_runs).enumerate() {
-        if fetched >= FIND_LIMIT {
-            break;
-        }
-        let run_words: Vec<&PlacedWord> = words
-            .iter()
-            .filter(|w| w.timeline_start >= a && w.timeline_start < b)
-            .collect();
-        let run_emph: Vec<bool> = words
-            .iter()
-            .zip(emphasis)
-            .filter(|(w, _)| w.timeline_start >= a && w.timeline_start < b)
-            .map(|(_, e)| *e)
-            .collect();
-        let Some(query) = query_for(&run_words, &run_emph, &topic, i) else {
-            continue;
-        };
-        let providers: Vec<Provider> = Provider::available()
-            .into_iter()
-            .filter(|p| {
-                Provider::ALL
-                    .iter()
-                    .position(|q| q == p)
-                    .is_none_or(|k| failures[k] < 2)
-            })
-            .collect();
-        if providers.is_empty() {
-            break;
-        }
-        let fallback = query_for(&run_words, &run_emph, &[], i);
-        let opts = SearchOptions {
-            providers,
-            ..SearchOptions::default()
-        };
-        let (query, result) =
-            match search_with_fallback(&query, fallback.as_deref(), &seen_ids, |query| {
-                progress(&format!("Searching footage for \"{query}\""));
-                footage::search(query, &opts)
-            }) {
-                Ok(r) => r,
-                Err(e) => {
-                    warnings.push(format!("\"{query}\": {e:#}"));
-                    continue;
-                }
-            };
-        for w in result.warnings {
-            match Provider::ALL
-                .iter()
-                .position(|p| w.starts_with(&format!("{}:", p.label())))
-            {
-                Some(k) => {
-                    failures[k] += 1;
-                    if failures[k] == 1 {
-                        warnings.push(w);
-                    }
-                }
-                None => warnings.push(w),
-            }
-        }
-        let mut picked = 0;
-        // Moving footage first (Editor V1: 50 to 75 percent of the runtime moves), then stills.
-        let mut candidates = result.candidates;
-        candidates.sort_by_key(|c| {
-            (
-                c.kind != MediaKind::Video,
-                c.kind == MediaKind::Video && c.duration > 0.0 && c.duration < 2.0,
-            )
+    }
+    let about = story.about.as_ref().filter(|_| story.wide());
+    // The person's own files cover the first runs.
+    let own = materials.len().div_ceil(3).min(runs.len());
+    let mut wanted: Vec<(usize, usize, &Subject, Vec<String>)> = (runs[own..].iter())
+        .filter_map(|&(run, from, to, shots)| {
+            let at = |time: f64| words.words.partition_point(|word| word.start < time);
+            let (first, end) = (at(from), at(to));
+            let here = story.subjects.iter();
+            let here = here.filter(|subject| (first..end).contains(&subject.word));
+            // The first of the ones that are easiest to find.
+            let best = here.max_by_key(|s| (s.score, std::cmp::Reverse(s.word)));
+            Some((run, shots, best.or(about)?, story.near(first, end)))
+        })
+        .collect();
+    let all = wanted.len();
+    if all > MOST {
+        // Spread over the whole video.
+        let mut n = 0;
+        wanted.retain(|_| {
+            n += 1;
+            n * MOST / all > (n - 1) * MOST / all
         });
-        for c in candidates {
-            if picked >= shots.min(2) || fetched >= FIND_LIMIT {
+    }
+    // Two of the same thing where there is room for them.
+    let each = if wanted.len() * 2 <= MOST { 2 } else { 1 };
+    // Moving footage first (Editor V1: 50 to 75 percent of the runtime moves), then stills.
+    // What it is about chooses first.
+    wanted.sort_by_key(|(_, _, subject, _)| !subject.main);
+    let mut found = Vec::new();
+    for (run, shots, subject, near) in wanted {
+        for _ in 0..each.min(shots) {
+            job.gate()?;
+            let Some(id) = finder.bring(job.ws, dir, p, subject, &near, progress) else {
                 break;
-            }
-            seen_ids.insert(c.id.clone());
-            match footage::fetch(job.ws, &c.id)
-                .and_then(|f| footage::add_to_project(job.ws, p, dir, &f, AssetRole::Broll))
-            {
-                Ok(id) => {
-                    materials.push(material(p, &id));
-                    by_run.entry(run).or_default().push(materials.len() - 1);
-                    picked += 1;
-                    fetched += 1;
-                }
-                Err(e) => warnings.push(format!("{}: {e:#}", c.id)),
+            };
+            materials.push(material(p, dir, &id));
+            let files = by_run.entry(run).or_default();
+            files.push(materials.len() - 1);
+            if files.len() == 1 {
+                found.push(subject.name().to_owned());
             }
         }
-        queries.push(format!("\"{query}\" ({picked})"));
     }
-    if !queries.is_empty() {
-        job.report
-            .summary
-            .push(format!("Found {fetched} files for: {}", queries.join(", ")));
-        job.report.review.push(
-            "Found footage is matched by keywords, so check that each picture fits its line; `veecut sources` lists every source and licence, and `veecut find` plus `veecut fetch` swap one in.".into(),
-        );
+    let unanswered = finder.unanswered();
+    let warnings = std::mem::take(&mut finder.warnings);
+    finding::report(&mut job.report, &found, unanswered, warnings);
+    Ok(by_run)
+}
+
+/// One picture for as long as its run needs it: beats that would show the same still follow each
+/// other as one, and what has no picture belongs to whoever talks, or to the background.
+fn without_repeats(
+    beats: Vec<Beat>,
+    bindings: Vec<Option<usize>>,
+    materials: &[Material],
+) -> (Vec<Beat>, Vec<Option<usize>>) {
+    let mut out: Vec<(Beat, Option<usize>)> = Vec::new();
+    for (mut beat, pick) in beats.into_iter().zip(bindings) {
+        if pick.is_none() {
+            beat.kind = BeatKind::Face;
+        }
+        match out.last_mut() {
+            Some((last, shown))
+                if *shown == pick
+                    && (pick.is_none() || last.run == beat.run)
+                    && pick.is_none_or(|pick| materials[pick].is_image) =>
+            {
+                last.end = beat.end;
+            }
+            _ => out.push((beat, pick)),
+        }
     }
-    for w in warnings.into_iter().take(4) {
-        job.report.review.push(format!("Footage search: {w}"));
+    let mut run = None;
+    for (beat, pick) in &mut out {
+        if pick.is_some() {
+            beat.first_in_run = run != Some(beat.run);
+            run = Some(beat.run);
+        }
     }
+    out.into_iter().unzip()
 }
 
 /// Cut-outs with a mega word behind the speaker on face beats that hold a stressed word, when
@@ -1777,12 +1749,18 @@ fn mega_words(
         return Vec::new();
     }
     if !matte::ready() {
-        job.report.review.push(format!(
-            "For the huge red word behind your head (Editor V1's mega word), run `veecut cutout --at {:.2} --dur {:.2} --mega \"{}\"` once; it downloads the cut-out model the first time.",
-            candidates[0].0,
-            candidates[0].1 - candidates[0].0,
-            candidates[0].2
-        ));
+        let (at, end, word) = candidates[0].clone();
+        job.report.check(
+            format!(
+                "\"{word}\" could stand large behind your head at {}. That needs one download.",
+                super::clock(at)
+            ),
+            Fix::BigWord {
+                at,
+                seconds: end - at,
+                word,
+            },
+        );
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -1813,14 +1791,15 @@ fn mega_words(
                 );
                 if done.is_ok() {
                     out.push(format!(
-                        "Mega word \"{text}\" behind the speaker at {from:.1} s"
+                        "Put \"{text}\" large behind you at {}",
+                        super::clock(from)
                     ));
                 }
             }
-            Err(e) => job
-                .report
-                .review
-                .push(format!("Cut-out at {from:.1} s failed: {e:#}")),
+            Err(e) => job.report.review.push(format!(
+                "No large word behind you at {}: {e:#}.",
+                super::clock(from)
+            )),
         }
     }
     out
@@ -1855,7 +1834,7 @@ fn face_through(p: &Project, from: f64, to: f64) -> bool {
     found >= ((s1 - s0) / step).floor().max(1.0) as usize
 }
 
-/// The bed: the requested file, else the first file in my-sounds/music. Runs from frame 0 at a
+/// The bed: what was requested, else the first file in my-sounds/music. Runs from frame 0 at a
 /// fixed level under the voice (not ducked), with the punchline cut and the black-card pulls.
 fn music_bed(
     job: &mut Job,
@@ -1865,13 +1844,11 @@ fn music_bed(
     punch: Option<&(f64, f64, String)>,
     pulls: &[(f64, f64)],
 ) -> Result<Option<String>> {
-    let file = match &job.req.music {
-        Some(f) => Some(f.clone()),
-        None => audio_files(&job.ws.root.join("my-sounds/music"))
-            .into_iter()
-            .next(),
+    let own = || super::first_audio(&job.ws.root.join("my-sounds/music"));
+    let asked = job.asked_music(dir, p.duration())?;
+    let Some(file) = asked.or_else(own) else {
+        return Ok(None);
     };
-    let Some(file) = file else { return Ok(None) };
     let id = job.ws.add_asset(p, dir, &file, AssetRole::Music)?;
     let asset_len = p.asset(&id).map(|a| a.duration).unwrap_or(0.0);
     let total = p.duration();
@@ -2115,6 +2092,104 @@ mod tests {
     }
 
     #[test]
+    fn a_script_shows_each_thing_while_it_is_named() {
+        let text = "Most people lose things. Put one bowl by the door. Then try it.";
+        let words = text.split(' ').enumerate().map(|(i, text)| TranscriptWord {
+            text: text.into(),
+            start: i as f64,
+            end: i as f64 + 0.8,
+            confidence: None,
+        });
+        let said = Transcript {
+            asset: "voice".into(),
+            provider: crate::speak::PROVIDER.into(),
+            language: None,
+            duration: 14.0,
+            words: words.collect(),
+        };
+        let beats = named_beats(&finding::story(&said), &said, 14.0);
+        let pictures: Vec<_> = (beats.iter())
+            .map(|beat| {
+                (
+                    beat.kind == BeatKind::Material,
+                    beat.start.round(),
+                    beat.end.round(),
+                )
+            })
+            .collect();
+        // "Bowl" is said at 6.0 and "door" at 9.0, the third sentence begins at 10.0.
+        assert_eq!(
+            pictures,
+            [
+                (false, 0.0, 6.0),
+                (true, 6.0, 9.0),
+                (true, 9.0, 10.0),
+                (false, 10.0, 14.0),
+            ]
+        );
+        assert!(beats[1].run != beats[2].run);
+    }
+
+    #[test]
+    fn a_found_picture_stays_with_its_line_and_never_comes_back() {
+        let beat = |start: f64, kind, run, first_in_run| Beat {
+            kind,
+            start,
+            end: start + 1.0,
+            run,
+            first_in_run,
+        };
+        use BeatKind::{Face, Material as Picture};
+        let kinds = [
+            Picture, Picture, Picture, Face, Picture, Picture, Face, Picture, Picture,
+        ];
+        let runs = [0, 0, 0, 1, 1, 1, 2, 2, 2];
+        let first = |i: usize| kinds[i] == Picture && (i == 0 || kinds[i - 1] == Face);
+        let beats: Vec<Beat> = (0..9)
+            .map(|i| beat(i as f64, kinds[i], runs[i], first(i)))
+            .collect();
+        let file = |is_image| Material {
+            asset: String::new(),
+            is_image,
+            duration: 30.0,
+            next_in: 0.0,
+            uses: 0,
+            light: None,
+        };
+        // Two stills for the first run, nothing for the second, a film for the third.
+        let materials = [file(true), file(true), file(false)];
+        let found = BTreeMap::from([(0, vec![0, 1]), (2, vec![2])]);
+        let bindings = material_bindings(&beats, 0, &found);
+        let (beats, bindings) = without_repeats(beats, bindings, &materials);
+        let shown: Vec<_> = (beats.iter().zip(bindings))
+            .map(|(beat, pick)| (beat.start, beat.end, pick))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (0.0, 2.0, Some(0)),
+                (2.0, 3.0, Some(1)),
+                (3.0, 7.0, None),
+                (7.0, 8.0, Some(2)),
+                (8.0, 9.0, Some(2)),
+            ]
+        );
+        assert!(beats[2].kind == Face && beats[0].first_in_run && beats[3].first_in_run);
+    }
+
+    #[test]
+    fn the_first_frame_is_a_clean_picture() {
+        let beat = Beat {
+            kind: BeatKind::Material,
+            start: 0.0,
+            end: 1.0,
+            run: 0,
+            first_in_run: true,
+        };
+        assert!(transition_for(&beat, 0, true, false, false, false, 30.0).is_none());
+    }
+
+    #[test]
     fn transitions_follow_structure() {
         let b = |first, run| Beat {
             kind: BeatKind::Material,
@@ -2233,30 +2308,6 @@ mod tests {
     }
 
     #[test]
-    fn queries_prefer_names_and_skip_filler() {
-        let w = |t: &str| PlacedWord {
-            id: "w0".into(),
-            text: t.into(),
-            source_start: 0.0,
-            source_end: 0.1,
-            timeline_start: 0.0,
-            timeline_end: 0.1,
-        };
-        let words = [
-            w("so"),
-            w("NASA"),
-            w("really"),
-            w("launched"),
-            w("the"),
-            w("rocket"),
-        ];
-        let refs: Vec<&PlacedWord> = words.iter().collect();
-        let q = query_for(&refs, &[false; 6], &[], 0).unwrap();
-        assert!(q.starts_with("nasa"), "{q}");
-        assert!(!q.contains("really"));
-    }
-
-    #[test]
     fn display_words_one_per_run_numbers_shock_and_black_cards() {
         let w = |t: &str, at: f64| PlacedWord {
             id: "w0".into(),
@@ -2336,136 +2387,6 @@ mod tests {
     }
 
     #[test]
-    fn searches_stay_on_the_subject_and_results_must_match_it() {
-        let w = |t: &str| PlacedWord {
-            id: "w0".into(),
-            text: t.into(),
-            source_start: 0.0,
-            source_end: 0.1,
-            timeline_start: 0.0,
-            timeline_end: 0.1,
-        };
-        let talk: Vec<PlacedWord> =
-            "The Artemis crew trains in Houston. Artemis flies on the SLS rocket, and the SLS boosters give the ability to go farther."
-                .split_whitespace()
-                .map(w)
-                .collect();
-        let topic = topic_terms(&talk);
-        assert_eq!(topic, vec!["sls".to_string(), "artemis".to_string()]);
-        let run: Vec<PlacedWord> = "that's the test properly with"
-            .split_whitespace()
-            .map(w)
-            .collect();
-        let refs: Vec<&PlacedWord> = run.iter().collect();
-        assert_eq!(
-            query_for(&refs, &[false; 5], &topic, 0).as_deref(),
-            Some("sls test")
-        );
-        let vague: Vec<PlacedWord> = "it's really important".split_whitespace().map(w).collect();
-        let refs: Vec<&PlacedWord> = vague.iter().collect();
-        assert_eq!(
-            query_for(&refs, &[false; 3], &topic, 1).as_deref(),
-            Some("sls artemis")
-        );
-        assert!(relevant("Artemis I Launch Imagery", "artemis test"));
-        assert!(!relevant("How to properly leg press", "sls test"));
-        assert!(!relevant("Child Molester, The", "child safety"));
-    }
-
-    #[test]
-    fn one_subject_acronym_beats_repeated_locations_and_titles_need_the_subject() {
-        let talk: Vec<PlacedWord> =
-            "The SLS booster segments travel from Utah to Kennedy Space Center. \
-            Booster segments leave Utah. Utah ships booster segments for Artemis."
-                .split_whitespace()
-                .map(|text| PlacedWord {
-                    id: "w0".into(),
-                    text: text.into(),
-                    source_start: 0.0,
-                    source_end: 0.1,
-                    timeline_start: 0.0,
-                    timeline_end: 0.1,
-                })
-                .collect();
-        let topic = topic_terms(&talk);
-        assert_eq!(topic.first().map(String::as_str), Some("sls"));
-        assert!(topic.iter().any(|t| t == "booster"));
-        let refs: Vec<_> = talk[..15].iter().collect();
-        let query = query_for(&refs, &[], &topic, 0).unwrap();
-        assert!(query.starts_with("sls"), "{query}");
-        assert!(relevant("SLS Booster Segments head to Kennedy", &query));
-        for title in [
-            "Senator John Kennedy speaks on the U.S. Senate floor",
-            "Clip of the State Funeral of John Kennedy",
-            "Utah01",
-            "Space Station Astronauts Discuss Life In Space With Utah Students",
-            "OSIRIS-REx Sample Landing and Recovery in Utah",
-        ] {
-            assert!(!relevant(title, "sls kennedy"), "{title}");
-        }
-        assert!(!relevant("Boosterism in Utah", "booster"));
-        assert!(!relevant("Utah01", "utah"));
-    }
-
-    #[test]
-    fn title_matching_tolerates_plural_suffixes_without_prefix_matches() {
-        assert!(relevant("SLS Booster Segments", "boosters"));
-        assert!(relevant("SLS Boosters", "booster"));
-        assert!(relevant("Artemis launches", "launch"));
-        assert!(relevant("Artemis launch", "launches"));
-        assert!(!relevant("Boosterism in Utah", "boosters"));
-        assert!(!relevant("Utah01", "utah"));
-    }
-
-    #[test]
-    fn incidental_acronym_falls_back_to_the_runs_own_subject() {
-        let words: Vec<PlacedWord> = "The Artemis boosters launch. Artemis flies with NASA."
-            .split_whitespace()
-            .map(|text| PlacedWord {
-                id: "w0".into(),
-                text: text.into(),
-                source_start: 0.0,
-                source_end: 0.1,
-                timeline_start: 0.0,
-                timeline_end: 0.1,
-            })
-            .collect();
-        let topic = topic_terms(&words);
-        assert_eq!(topic[0], "nasa");
-        let run: Vec<_> = words[..4].iter().collect();
-        let query = query_for(&run, &[], &topic, 0).unwrap();
-        let fallback = query_for(&run, &[], &[], 0).unwrap();
-        let mut calls = Vec::new();
-        let (used, result) =
-            search_with_fallback(&query, Some(&fallback), &HashSet::new(), |query| {
-                calls.push(query.to_string());
-                Ok(footage::SearchResult {
-                    candidates: vec![footage::Candidate {
-                        id: "nasa:artemis".into(),
-                        provider: Provider::Nasa,
-                        kind: MediaKind::Video,
-                        title: "Artemis Booster Launch".into(),
-                        page_url: String::new(),
-                        thumb_url: String::new(),
-                        width: 1280,
-                        height: 720,
-                        duration: 10.0,
-                        license: "public domain".into(),
-                        license_url: None,
-                        author: None,
-                        flag: false,
-                        flag_reason: None,
-                    }],
-                    warnings: Vec::new(),
-                })
-            })
-            .unwrap();
-        assert_eq!(calls, ["nasa artemis", "artemis"]);
-        assert_eq!(used, "artemis");
-        assert_eq!(result.candidates.len(), 1);
-    }
-
-    #[test]
     fn shots_start_past_black_stretches() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fade.mp4");
@@ -2493,9 +2414,25 @@ mod tests {
         ])
         .arg(&path);
         media::run(&mut cmd).unwrap();
-        assert!(black_at(&path, 1.0) && !black_at(&path, 6.0));
+        assert!(!shows_at(&path, 1.0) && shows_at(&path, 6.0));
         let t = lit_start(&path, 0.0, 1.0, 8.0);
         assert!(t + 0.5 >= 4.0 && t + 1.0 <= 8.0, "start {t}");
         assert_eq!(lit_start(&path, 5.0, 1.0, 8.0), 5.0, "a lit start stays");
+
+        // A small moon over a dark town: seen as it is, but black and white it was all black.
+        let night = dir.path().join("night.png");
+        let mut photo = image::RgbaImage::from_pixel(160, 90, image::Rgba([14, 14, 20, 255]));
+        for (x, y) in (0..6).flat_map(|x| (0..6).map(move |y| (x + 70, y + 20))) {
+            photo.put_pixel(x, y, image::Rgba([230, 230, 210, 255]));
+        }
+        photo.save(&night).unwrap();
+        let mono = Treatment {
+            look: TreatLook::Mono,
+            ..Treatment::default()
+        };
+        let (grade, tune) = lit_grade(mono.clone(), light_at(&night, 0.0, 0.95).unwrap());
+        assert_eq!(grade, Treatment::default());
+        assert!(tune.unwrap().shadows > 0.0);
+        assert_eq!(lit_grade(mono.clone(), 0.5), (mono, None));
     }
 }

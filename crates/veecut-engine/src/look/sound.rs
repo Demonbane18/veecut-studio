@@ -147,7 +147,7 @@ fn text_starts(project: &Project) -> Vec<f64> {
     project
         .tracks
         .iter()
-        .filter(|t| t.kind == TrackKind::Text && !t.hidden)
+        .filter(|t| !t.hidden)
         .flat_map(|t| t.items.iter())
         .filter(|i| matches!(i.body, ItemBody::Text(_)))
         .map(|i| i.start)
@@ -289,6 +289,7 @@ fn ensure_audio(project: &mut Project, id: &str, name: &str) -> String {
         name: name.into(),
         muted: false,
         hidden: false,
+        locked: false,
         items: Vec::new(),
     });
     id
@@ -478,7 +479,8 @@ pub(super) fn cue_ops(
     Ok(())
 }
 
-fn voice_level(project: &Project, project_dir: &Path) -> f32 {
+/// How loud the first speech is, in LUFS.
+pub(crate) fn voice_level(project: &Project, project_dir: &Path) -> f32 {
     // ponytail: measure the first audible source/voice excerpt, not a second full timeline mix.
     project
         .tracks

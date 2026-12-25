@@ -303,7 +303,7 @@ fn append_higgsfield(out: &mut Out, status: Option<&HiggsfieldReadiness>) {
         }
         None => {
             out.text.push_str(
-                "Not connected: Higgsfield, for AI pictures and video (`veecut connect higgsfield`)",
+                "Not connected: Higgsfield, for AI pictures, video, voices and songs (`veecut connect higgsfield`)",
             );
             out.json["higgsfield"] = json!({ "status": "not_connected" });
         }
@@ -449,7 +449,7 @@ mod tests {
         let out = report(&statuses, &[]);
         assert_eq!(
             out.text,
-            "signed out Claude Code: Signed out. Fix: claude auth login\n\
+            "signed out Claude: Signed out. Fix: claude auth login\n\
              missing Codex: Custom command not found: my-codex. Fix: Install my-codex or fix the command override in config.toml\n\
              Connect an agent: veecut connect <agent>"
         );
@@ -458,7 +458,7 @@ mod tests {
             json!({ "agents": [
                 {
                     "name": "claude",
-                    "label": "Claude Code",
+                    "label": "Claude",
                     "readiness": "signed_out",
                     "detail": "Signed out.",
                     "fix": "claude auth login",

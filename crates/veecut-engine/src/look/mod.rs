@@ -25,8 +25,9 @@ use serde_json::{Value, json};
 
 use crate::ops::{self, Op};
 use crate::project::{
-    AppliedStyle, Asset, AssetKind, AssetRole, Canvas, Clip, Item, ItemBody, KenBurns, Point,
-    Project, Text, TextStyle, Track, TrackKind, Transition, VideoKind,
+    Anim, AppliedStyle, Asset, AssetKind, AssetRole, Canvas, Caption, Clip, Effect, Fx, Item,
+    ItemBody, KenBurns, LoopAnim, Point, Project, Text, TextPreset, TextStyle, Track, TrackKind,
+    Transition, VideoKind, Word,
 };
 use crate::recipes::ExplainerMotion;
 #[cfg(test)]
@@ -53,6 +54,7 @@ pub use mix::MixCapture;
 pub use sound::{Refs as SoundRefs, SoundCue};
 
 use sound::sound_ops;
+pub(crate) use sound::voice_level;
 
 /// Independently applicable style sections, in the order used by `LookPack::sections`.
 pub const SECTION_NAMES: [&str; 9] = [
@@ -66,6 +68,44 @@ pub const SECTION_NAMES: [&str; 9] = [
     "music",
     "sfx",
 ];
+
+/// How strong [`Fx::SmoothSkin`] is on `item`, 0 to 1. None without it.
+pub fn skin(item: &Item) -> Option<f32> {
+    let skin = item.effects.iter().find(|e| e.fx == Fx::SmoothSkin);
+    skin.map(|effect| effect.amount)
+}
+
+/// The change that sets it to `amount`, or takes it off at 0. Empty when it is like that already.
+pub fn set_skin(item: &Item, amount: f32) -> Vec<Op> {
+    if skin(item).unwrap_or(0.0) == amount {
+        return Vec::new();
+    }
+    let mut effects = item.effects.clone();
+    smooth_skin(&mut effects, amount);
+    vec![Op::Patch {
+        item: item.id.clone(),
+        patch: json!({ "effects": effects }),
+    }]
+}
+
+/// [`set_skin`] for the effects of an item somebody is editing.
+pub fn smooth_skin(effects: &mut Vec<Effect>, amount: f32) {
+    effects.retain(|e| e.fx != Fx::SmoothSkin);
+    if amount > 0.0 {
+        // Before the others, so film grain stays grain.
+        effects.insert(
+            0,
+            Effect {
+                fx: Fx::SmoothSkin,
+                amount: amount.min(1.0),
+                size: 0.0,
+                speed: 0.0,
+                color: None,
+                seed: 0,
+            },
+        );
+    }
+}
 
 /// Editor API ops with default pack inputs. Does not change `project`.
 pub fn ops_for(
@@ -212,6 +252,64 @@ pub fn thumbnail_project(
     Ok(preview)
 }
 
+/// A look on a drawn picture with a title and a caption, `size` pixels large: to show what it
+/// does where there is no edit to show it on.
+pub fn sample(
+    ws: &Workspace,
+    skill_dir: &Path,
+    pack: &LookPack,
+    size: (u32, u32),
+) -> Result<tiny_skia::Pixmap> {
+    let dir = tempfile::tempdir()?;
+    let picture = dir.path().join("person.png");
+    crate::render::person(size).save_png(&picture)?;
+    let canvas = Canvas::new(size.0 * 4, size.1 * 4);
+    let mut project = Project::new("Sample", VideoKind::Explainer, canvas);
+    project.assets.push(Asset {
+        id: "person".into(),
+        path: picture,
+        kind: AssetKind::Image,
+        role: AssetRole::Image,
+        duration: 0.0,
+        width: size.0,
+        height: size.1,
+        fps: 0.0,
+        has_audio: false,
+    });
+    let mut add = |kind, id: &str, body| {
+        let mut tracks = project.tracks.iter_mut();
+        let track = tracks.find(|track| track.kind == kind);
+        let track = track.expect("a standard track");
+        track.items.push(Item::new(id, 0.0, 4.0, body));
+    };
+    let clip = Clip::new("person", 0.0);
+    add(TrackKind::Main, "clip-1", ItemBody::Clip(clip));
+    let hook = Text {
+        text: "Wait for it".into(),
+        preset: TextPreset::Hook,
+        style: TextStyle::default(),
+        position: None,
+        anim_in: Anim::default(),
+        anim_out: Anim::default(),
+        anim_loop: LoopAnim::default(),
+        anim_secs: None,
+    };
+    add(TrackKind::Text, "text-1", ItemBody::Text(hook));
+    let words = ["This", "is", "your", "video"].into_iter().enumerate();
+    let words = words.map(|(index, text)| Word {
+        text: text.into(),
+        start: index as f64 * 0.4,
+        end: (index + 1) as f64 * 0.4,
+        emphasis: index == 2,
+    });
+    let caption = Caption {
+        words: words.collect(),
+    };
+    add(TrackKind::Captions, "cap-1", ItemBody::Caption(caption));
+    let project = thumbnail_project(ws, &project, dir.path(), skill_dir, pack, None)?;
+    crate::render::render_frame(&project, dir.path(), 1.1, size.0, size.1)
+}
+
 fn plan(
     ws: &Workspace,
     project: &Project,
@@ -283,7 +381,7 @@ fn plan(
             "canvas" => canvas_ops(pack, &mut ops)?,
             "text" => text_ops(&clean, pack, &mut ops)?,
             "clips" => clip_ops(&clean, project_dir, pack, &mut ops)?,
-            "transitions" => transition_ops(&clean, pack, &mut ops)?,
+            "transitions" => transition_ops(&clean, pack, &mut ops),
             _ => unreachable!(),
         }
         if ops.len() > before {
@@ -494,22 +592,14 @@ fn clip_ops(
     Ok(())
 }
 
-fn transition_ops(project: &Project, pack: &LookPack, ops: &mut Vec<Op>) -> Result<()> {
+fn transition_ops(project: &Project, pack: &LookPack, ops: &mut Vec<Op>) {
     if let Some(tr) = &pack.transitions {
-        let value = serde_json::to_value(Transition {
-            kind: tr.kind,
-            duration: tr.duration,
-        })?;
-        for (index, item) in project.main().items.iter().enumerate().skip(1) {
-            if index % tr.every == 0 && item.clip().is_some() {
-                ops.push(Op::Patch {
-                    item: item.id.clone(),
-                    patch: json!({ "transition": value }),
-                });
-            }
-        }
+        let (kind, duration) = (tr.kind, tr.duration);
+        let wanted = Transition { kind, duration };
+        let mut project = project.clone();
+        project.normalize();
+        ops.extend(ops::each_cut(&project, tr.every, &wanted).ops);
     }
-    Ok(())
 }
 
 fn overlay_ops(project: &mut Project, pack: &LookPack, ops: &mut Vec<Op>) -> Result<()> {
@@ -545,6 +635,7 @@ fn overlay_ops(project: &mut Project, pack: &LookPack, ops: &mut Vec<Op>) -> Res
                 style: serde_json::from_value(style)?,
                 anim_in: overlay.anim_in.unwrap_or(overlay.preset.default_anim()),
                 anim_out: overlay.anim_out.unwrap_or(overlay.preset.default_anim()),
+                ..Default::default()
             }),
         );
         let add = Op::AddItem { track, item };
@@ -597,6 +688,9 @@ fn capture_visual(project: &Project, dir: &Path, parts_only: bool) -> LookPack {
         })
     });
     let duration = project.duration();
+    // A LUT is a file of this project, so a style that named it would fail everywhere else.
+    let mut look = project.look.clone();
+    look.filter = look.filter.filter(|filter| filter.lut().is_none());
     // Mixes can explicitly include fixed overlay words, never expanded transcript triggers.
     let overlay_prefix = if parts_only { "look-overlay-" } else { "look-" };
     LookPack {
@@ -605,7 +699,7 @@ fn capture_visual(project: &Project, dir: &Path, parts_only: bool) -> LookPack {
         kinds: Vec::new(),
         aspect: None,
         captions: Some(caption_patch(&project.captions)),
-        look: Some(project.look.clone()),
+        look: Some(look),
         background: Some(project.canvas.background),
         text,
         overlays: project
@@ -885,6 +979,7 @@ mod tests {
                 position: None,
                 anim_in: crate::project::Anim::Fade,
                 anim_out: crate::project::Anim::Fade,
+                ..Default::default()
             }),
         )
     }
@@ -1256,6 +1351,12 @@ look = "mono"
         source.canvas.background = Color::parse("#010203").unwrap();
         source.look.preset = crate::project::LookPreset::Warm;
         source.look.contrast = 0.25;
+        // The colors of this project's own file stay behind; a built-in filter goes along.
+        let filter = |look| crate::project::Filter { look, amount: 0.6 };
+        let lut = crate::project::FilterLook::Lut { asset: "x".into() };
+        source.look.filter = Some(filter(lut));
+        assert_eq!(capture(&source).look.unwrap().filter, None);
+        source.look.filter = Some(filter(crate::project::FilterLook::Golden));
         let visual = source.main_mut().items[0].clip_mut().unwrap();
         visual.fit = Fit::Contain;
         visual.grade = Some(Treatment {
@@ -1676,6 +1777,7 @@ text = "HP"
                 kind: TrackKind::Audio,
                 muted: false,
                 hidden: false,
+                locked: false,
                 items: vec![
                     clip("look-sound-bed", "old-bed", 1.0),
                     clip("look-sound-hit", "old-hit", 0.2),
@@ -1878,6 +1980,21 @@ text = "HP"
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn every_built_in_look_can_be_shown_without_an_edit() {
+        let temp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(temp.path()).unwrap();
+        let mut shown = Vec::new();
+        for name in ["arcade", "editorial", "graphite", "skylight"] {
+            let dir = ws.skill_dirs()[0].join(format!("veecut-{name}"));
+            let picture = sample(&ws, &dir, &load(&dir).unwrap(), (128, 160));
+            let picture = picture.unwrap_or_else(|error| panic!("{name}: {error:#}"));
+            assert_eq!((picture.width(), picture.height()), (128, 160));
+            assert!(!shown.contains(&picture.data().to_vec()), "{name}");
+            shown.push(picture.data().to_vec());
+        }
     }
 
     fn synthetic_speech() -> Project {
@@ -2099,6 +2216,17 @@ text = "HP"
         for kind in TransitionKind::ALL {
             has(format!("transition.{}", slug(json!(kind))));
         }
+        // "blend" and "shape" stand for the ones before project format 5; a pack that uses a later
+        // one, or a later text animation, names it.
+        for blend in &crate::project::Blend::ALL[5..] {
+            has(format!("blend.{}", slug(json!(blend))));
+        }
+        for shape in &crate::project::ShapeKind::ALL[3..] {
+            has(format!("shape.{}", slug(json!(shape))));
+        }
+        for anim in &crate::project::Anim::ALL[9..] {
+            has(format!("anim.{}", slug(json!(anim))));
+        }
         // Presets and grade looks from before look packs need none; every later one does.
         let older = [
             TextPreset::Hook,
@@ -2145,6 +2273,8 @@ text = "HP"
 parts_only = true
 [pack]
 name = "Every capability"
+[look.filter]
+look = "golden"
 [slots.pictures]
 kind = "images"
 [motions.rise]
@@ -2166,17 +2296,13 @@ cut = "kit:blip"
 music = "kit:chiptune"
 [templates.beat]
 span = 0.5
-sound = { ref = ["kit:tonal_pop", "kit:shimmer", "kit:forest_night", "kit:heart_thud", "kit:breath_in", "kit:breath_out", "kit:twig_snap"] }
+sound = { ref = ["kit:tonal_pop", "kit:shimmer", "kit:forest_night", "kit:heart_thud", "kit:breath_in", "kit:breath_out", "kit:twig_snap", "kit:calm"] }
 [[templates.beat.layers]]
 type = "shape"
 kind = "rect"
 fill = "#000000"
 blend = "multiply"
 motion = "rise"
-effects = [
-    { fx = "blur" }, { fx = "grain" }, { fx = "tone" }, { fx = "shake" }, { fx = "flicker" },
-    { fx = "glow" }, { fx = "rgb_split" }, { fx = "scanlines" }, { fx = "sketch" }, { fx = "posterize" },
-]
 [[templates.beat.layers]]
 type = "adjust"
 [[templates.beat.layers]]
@@ -2184,19 +2310,25 @@ type = "text"
 text = "{word}"
 "##,
         );
-        for kind in [
-            "crossfade",
-            "dip",
-            "flash",
-            "negative",
-            "glitch",
-            "tiles",
-            "focus",
-            "whip",
-        ] {
-            text += &format!(
-                "[[templates.beat.layers]]\ntype = \"clip\"\nasset = \"{{pictures}}\"\ntransition = {{ kind = \"{kind}\", duration = 0.2 }}\n"
-            );
+        // Effects, blends, shapes, text animations and transitions, one layer each.
+        for cap in CAPS {
+            text += "[[templates.beat.layers]]\n";
+            text += &match cap.split_once('.') {
+                Some(("fx", slug)) => {
+                    format!("type = \"adjust\"\neffects = [{{ fx = \"{slug}\" }}]\n")
+                }
+                Some(("blend", slug)) => {
+                    format!("type = \"shape\"\nkind = \"rect\"\nblend = \"{slug}\"\n")
+                }
+                Some(("shape", slug)) => format!("type = \"shape\"\nkind = \"{slug}\"\n"),
+                Some(("anim", slug)) => {
+                    format!("type = \"text\"\ntext = \"hi\"\nanim_out = \"{slug}\"\n")
+                }
+                Some(("transition", slug)) => format!(
+                    "type = \"clip\"\nasset = \"{{pictures}}\"\ntransition = {{ kind = \"{slug}\", duration = 0.2 }}\n"
+                ),
+                _ => "type = \"adjust\"\n".into(),
+            };
         }
         text += "[[triggers]]\non = \"keyword\"\nwords = \"content\"\nmin_word = 0.2\nevery = 2\nphase = 1\ntemplate = \"beat\"\n";
         write_pack(tmp.path(), &text);
@@ -2208,6 +2340,30 @@ text = "{word}"
         assert_eq!(manifest.requires, CAPS);
         assert_eq!(manifest.name.as_deref(), Some("Every capability"));
         assert!(pack.undeclared_capabilities().is_empty());
+    }
+
+    #[test]
+    fn crossfades_of_a_look_leave_every_clip_where_it_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let skill = tmp.path().join("look");
+        let pack = "schema = 1\n[transitions]\nkind = \"crossfade\"\nduration = 0.5\nevery = 2\n";
+        write_pack(&skill, pack);
+        let mut project = Project::new("test", VideoKind::Explainer, Canvas::vertical());
+        let pic = asset("pic", AssetKind::Image, AssetRole::Image);
+        project.assets.push(pic);
+        for id in ["c1", "c2", "c3", "c4"] {
+            project.main_mut().items.push(clip(id, "pic", 2.0));
+        }
+        project.normalize();
+        apply(&ws(tmp.path()), &mut project, tmp.path(), &skill).unwrap();
+        let items = &project.main().items;
+        let starts: Vec<f64> = items.iter().map(|item| item.start).collect();
+        assert_eq!(starts, [0.0, 2.0, 4.0, 6.0]);
+        let fades: Vec<bool> = (items.iter().filter_map(Item::clip))
+            .map(|clip| clip.transition.is_some())
+            .collect();
+        assert_eq!(fades, [false, false, true, false], "every second cut");
+        assert_eq!(items[1].duration, 2.5, "it goes on under the next one");
     }
 
     #[test]

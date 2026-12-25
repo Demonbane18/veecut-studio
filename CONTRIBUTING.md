@@ -9,7 +9,7 @@ What helps most is better editing rules (when to cut, when to zoom in, where cap
 - A style pack. `looks/gallery/` shows the files, and [skills.md](crates/veecut-engine/skill/reference/skills.md) explains the `veecut.toml` format. To start from an edit you already made, run `veecut skills new my-look --from-project -p SLUG`.
 - A short recording for tests, with a clear licence such as CC0 or CC BY. Share a link in an issue. Video and sound files stay out of this repository.
 - A Linux package. Today Linux users have to build from source. `scripts/package-macos.sh` and `.github/workflows/package-windows.yml` show what the other packages contain.
-- A caption page that broke badly. Use the "Auto-edit made a poor draft" form and write down the words on that page.
+- A caption page that broke badly. Use the "The first cut was poor" form and write down the words on that page.
 - A page of the docs that confused you. Tell us where you got lost, or fix it.
 
 ## Set up from source

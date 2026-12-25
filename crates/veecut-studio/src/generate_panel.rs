@@ -1,4 +1,5 @@
-//! Higgsfield form and connection state. Services runs all CLI and rendering work off the UI thread.
+//! What Media > Generate knows: the account, the words and choices of its form, and the price for
+//! exactly those. `Services` runs the Higgsfield program and draws frames off the UI thread.
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -11,7 +12,14 @@ use veecut_engine::{
     project::{AssetKind, Project},
 };
 
-use crate::theme;
+use crate::{
+    kit::{self, Tone},
+    theme,
+};
+
+#[path = "generate_form.rs"]
+mod form;
+pub(crate) use form::{Paint, price_words};
 
 /// What the account needs, with or without an open project.
 pub(crate) enum Account {
@@ -30,6 +38,8 @@ pub(crate) enum Action {
     Frame,
     Import(PathBuf),
     SaveLimits,
+    /// Show the account in Connections.
+    Connections,
 }
 
 pub(crate) enum Event {
@@ -78,6 +88,8 @@ pub(crate) struct Work {
     pub started: Instant,
     pub stop: Stop,
     pub cancellable: bool,
+    /// The job from Recent it looks for.
+    pub job: Option<String>,
 }
 
 pub(crate) struct GeneratePanel {
@@ -90,9 +102,10 @@ pub(crate) struct GeneratePanel {
     pub model: String,
     pub models: Vec<Model>,
     pub params: Vec<Param>,
-    pub more_models: bool,
     pub prompt: String,
     pub start_image: Option<PathBuf>,
+    /// The shape asked for, such as "1:1"; the project's without one.
+    ratio: Option<String>,
     pub duration: u32,
     pub draft: bool,
     pub quote: Quote,
@@ -103,14 +116,19 @@ pub(crate) struct GeneratePanel {
     pub jobs: Vec<JobRecord>,
     pub spent: f64,
     pub limits: Limits,
-    pub settings: bool,
+    /// The limits are open.
+    settings: bool,
+    /// They were changed and are not in config.toml yet.
+    pub limits_changed: bool,
     pub error: Option<String>,
     pub message: Option<String>,
     pub imports: Vec<(PathBuf, PathBuf)>,
-    pub capture: Option<crate::capture::GenerateShot>,
+    pub capture: Option<crate::app::capture::GenerateShot>,
     sign_out: bool,
     project: PathBuf,
     shape: [u32; 2],
+    /// How high the part under the form was.
+    footer: f32,
 }
 
 impl Default for GeneratePanel {
@@ -122,12 +140,12 @@ impl Default for GeneratePanel {
             check_due: false,
             models_due: false,
             media: Media::Image,
-            model: default_model(Media::Image).into(),
+            model: Media::Image.usual_model().into(),
             models: Vec::new(),
             params: Vec::new(),
-            more_models: false,
             prompt: String::new(),
             start_image: None,
+            ratio: None,
             duration: 5,
             draft: true,
             quote: Quote::default(),
@@ -142,6 +160,7 @@ impl Default for GeneratePanel {
                 per_day: 200.0,
             },
             settings: false,
+            limits_changed: false,
             error: None,
             message: None,
             imports: Vec::new(),
@@ -149,14 +168,8 @@ impl Default for GeneratePanel {
             sign_out: false,
             project: PathBuf::new(),
             shape: [0, 0],
+            footer: 60.0,
         }
-    }
-}
-
-pub(crate) fn default_model(media: Media) -> &'static str {
-    match media {
-        Media::Image => "gpt_image_2_6",
-        Media::Video => "seedance_2_5",
     }
 }
 
@@ -190,29 +203,46 @@ pub(crate) fn limit_reason(
     }
     if price > limits.per_job {
         Some(format!(
-            "{} credits exceeds your {} per-job limit.",
-            credits(price),
+            "Over your limit of {} credits each time.",
             credits(limits.per_job)
         ))
     } else if price + spent > limits.per_day {
         Some(format!(
-            "{} credits would exceed your {} daily limit ({} used).",
-            credits(price),
+            "Over your limit of {} credits a day. You used {}.",
             credits(limits.per_day),
             credits(spent)
         ))
     } else if price > balance {
-        Some("Not enough Higgsfield credits for this job.".into())
+        Some("You do not have enough credits at Higgsfield.".into())
     } else {
         None
     }
 }
 
+/// The step while a paid job runs.
+pub(crate) const MAKING: &str = "Making it";
+
+/// What the engine says it does, in fewer words and without the job's number.
+fn plain(line: &str) -> &str {
+    let words = [
+        ("Checking the current price", "Checking the price again"),
+        ("Creating a Higgsfield job", "Sending it to Higgsfield"),
+        ("Waiting for Higgsfield", "Higgsfield is making it"),
+        ("Downloading", "Bringing it here"),
+    ];
+    let known = words.iter().find(|(start, _)| line.starts_with(start));
+    known.map_or(line, |(_, words)| words)
+}
+
 /// The tab before Higgsfield is connected. True when the person wants to connect it.
 pub(crate) fn invitation(ui: &mut egui::Ui) -> bool {
-    ui.label("Higgsfield makes pictures and video from your words.");
-    ui.label("Every job uses credits from your plan; you see the price first.");
-    ui.add(theme::primary("Connect Higgsfield")).clicked()
+    let words = "Pictures and video from your words";
+    crate::kit::empty(ui, crate::icons::Icon::MAGIC_WAND, words, None);
+    ui.vertical_centered(|ui| {
+        ui.weak("Uses your Higgsfield credits.\nYou see the price first.");
+        ui.add(crate::kit::filled("Connect Higgsfield")).clicked()
+    })
+    .inner
 }
 
 impl GeneratePanel {
@@ -224,6 +254,16 @@ impl GeneratePanel {
         self.project == path
     }
 
+    /// The form shows and can start from a picture.
+    pub fn takes_picture(&self) -> bool {
+        matches!(self.readiness, Some(Readiness::Ready { .. })) && !self.busy()
+    }
+
+    pub fn start_from(&mut self, picture: PathBuf) {
+        self.start_image = Some(picture);
+        self.quote.clear();
+    }
+
     pub fn capture_ready(&self) -> bool {
         if self.capture.is_none() {
             return true;
@@ -232,10 +272,10 @@ impl GeneratePanel {
             return false;
         }
         match self.capture {
-            Some(crate::capture::GenerateShot::Quote) => {
+            Some(crate::app::capture::GenerateShot::Quote) => {
                 self.quote.value.is_some() || self.error.is_some()
             }
-            Some(crate::capture::GenerateShot::Finished { done, .. }) => done,
+            Some(crate::app::capture::GenerateShot::Finished { done, .. }) => done,
             _ => true,
         }
     }
@@ -250,12 +290,12 @@ impl GeneratePanel {
             return Some(Action::Models);
         }
         match &mut self.capture {
-            Some(crate::capture::GenerateShot::Quote)
+            Some(crate::app::capture::GenerateShot::Quote)
                 if self.quote.value.is_none() && self.error.is_none() =>
             {
                 Some(Action::Quote)
             }
-            Some(crate::capture::GenerateShot::Finished { requested, .. }) if !*requested => {
+            Some(crate::app::capture::GenerateShot::Finished { requested, .. }) if !*requested => {
                 *requested = true;
                 match self.jobs.first() {
                     Some(job) => Some(Action::Resume(job.job_id.clone())),
@@ -277,6 +317,7 @@ impl GeneratePanel {
             started: Instant::now(),
             stop: stop.clone(),
             cancellable,
+            job: None,
         });
         self.error = None;
         self.message = None;
@@ -286,6 +327,12 @@ impl GeneratePanel {
 
     pub fn input_params(&self) -> BTreeMap<String, String> {
         let mut params = BTreeMap::new();
+        let mut given = self.params.iter();
+        if let Some(ratio) = &self.ratio
+            && given.any(|p| p.name == "aspect_ratio" && p.choices.iter().any(|c| c == ratio))
+        {
+            params.insert("aspect_ratio".into(), ratio.clone());
+        }
         if self.media == Media::Video {
             if self.params.iter().any(|p| p.name == "duration") {
                 params.insert("duration".into(), self.duration.to_string());
@@ -297,235 +344,38 @@ impl GeneratePanel {
         params
     }
 
-    pub fn show(
-        &mut self,
-        ui: &mut egui::Ui,
-        project: &Project,
-        dir: &Path,
-        file: &Path,
-    ) -> Option<Action> {
-        if self.project != file || self.shape != [project.canvas.width, project.canvas.height] {
-            self.quote.clear();
-            if self.project != file {
-                self.start_image = None;
-            }
-            self.project = file.to_owned();
-            self.shape = [project.canvas.width, project.canvas.height];
-        }
-        let mut action = None;
-        if let Some(Readiness::Ready {
-            credits: balance, ..
-        }) = self.readiness
-        {
-            let blocked = self.quote.value.as_ref().is_some_and(|(_, price)| {
-                limit_reason(*price, self.spent, &self.limits, balance).is_some()
-            });
-            let height: f32 = if blocked {
-                150.0
-            } else if self.quote.value.is_some() {
-                80.0
-            } else {
-                42.0
-            };
-            egui::Panel::bottom("generate_price")
-                .exact_size(height.min((ui.available_height() - 60.0).max(40.0)))
-                .frame(egui::Frame::new())
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("generate_price_scroll")
-                        .min_scrolled_height(0.0)
-                        .auto_shrink([false, false])
-                        .stick_to_bottom(true)
-                        .show(ui, |ui| {
-                            action = self.price_ui(ui);
-                        })
-                });
-        }
-        egui::ScrollArea::vertical().id_salt("generate_form").auto_shrink([false, false]).show(ui, |ui| {
-        action = self
-            .connection(ui, |_| {})
-            .map(Action::Account)
-            .or(action.take());
-        ui.separator();
-        self.progress_ui(ui);
-        if matches!(self.readiness, Some(Readiness::Ready { .. })) {
-            ui.add_space(4.0);
-            let mut changed = false;
-            ui.horizontal(|ui| {
-                let old = self.media;
-                changed |= ui.selectable_value(&mut self.media, Media::Image, "Picture").changed();
-                changed |= ui.selectable_value(&mut self.media, Media::Video, "Video").changed();
-                if old != self.media {
-                    self.model = default_model(self.media).into();
-                    self.models.clear(); self.params.clear(); self.more_models = false;
-                    self.models_due = true;
-                }
-            });
-            ui.label("Describe what to make");
-            changed |= ui.add(egui::TextEdit::multiline(&mut self.prompt).desired_rows(3)
-                .desired_width(f32::INFINITY).hint_text("A quiet forest at sunrise, soft mist between the trees")).changed();
-            let selected = self.models.iter().find(|m| m.id == self.model).map(|m| m.name.as_str()).unwrap_or(&self.model);
-            let old_model = self.model.clone();
-            egui::ComboBox::from_id_salt("higgsfield_model").selected_text(selected).width(ui.available_width() - 8.0).show_ui(ui, |ui| {
-                let default = default_model(self.media);
-                if let Some(model) = self.models.iter().find(|m| m.id == default) {
-                    ui.selectable_value(&mut self.model, model.id.clone(), &model.name);
-                } else { ui.selectable_value(&mut self.model, default.into(), default); }
-                if self.more_models {
-                    for model in &self.models {
-                        if model.id != default { ui.selectable_value(&mut self.model, model.id.clone(), &model.name); }
-                    }
-                }
-            });
-            if old_model != self.model { changed = true; self.params.clear(); self.models_due = true; }
-            if !self.more_models && ui.small_button("More models").clicked() {
-                self.more_models = true;
-                if self.models.is_empty() { action = Some(Action::Models); }
-            }
-            if self.media == Media::Video {
-                ui.horizontal(|ui| {
-                    ui.label("Length");
-                    changed |= ui.selectable_value(&mut self.duration, 5, "5 s").changed();
-                    changed |= ui.selectable_value(&mut self.duration, 10, "10 s").changed();
-                });
-                if self.params.iter().any(|p| p.name == "draft") {
-                    changed |= ui.checkbox(&mut self.draft, "Draft (cheaper preview)").changed();
-                }
-            }
-            ui.weak(format!("Shape: {} (from project)", project.canvas.aspect_name()));
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Start from");
-                let name = self.start_image.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Nothing".into());
-                egui::ComboBox::from_id_salt("higgsfield_start").selected_text(name).width(132.0).show_ui(ui, |ui| {
-                    changed |= ui.selectable_value(&mut self.start_image, None, "Nothing").changed();
-                    for asset in project.assets.iter().filter(|a| a.kind == AssetKind::Image) {
-                        let label = Path::new(&asset.path).file_name().unwrap_or_default().to_string_lossy();
-                        if ui.selectable_label(self.start_image.as_ref().is_some_and(|p| *p == dir.join(&asset.path)), label).clicked() {
-                            self.start_image = Some(dir.join(&asset.path)); changed = true;
-                        }
-                    }
-                });
-                if ui.add_enabled(!self.busy() && !self.checking, egui::Button::new("This frame")).clicked() { action = Some(Action::Frame); }
-            });
-            if self.start_image.is_some() { ui.small("This picture is uploaded to Higgsfield when you check the price."); }
-            if changed {
-                self.quote.clear();
-                if matches!(action, Some(Action::Generate)) { action = None; }
-            }
-        }
-        egui::CollapsingHeader::new("Generate settings").open(self.settings.then_some(true)).show(ui, |ui| {
-            ui.add_enabled_ui(!self.busy() && !self.checking, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Credits per job");
-                if ui.add(egui::DragValue::new(&mut self.limits.per_job).range(0.0..=1_000_000.0).speed(1.0)).changed() { self.quote.clear(); }
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Credits per 24 hours");
-                if ui.add(egui::DragValue::new(&mut self.limits.per_day).range(0.0..=1_000_000.0).speed(1.0)).changed() { self.quote.clear(); }
-            });
-            if ui.add_enabled(!self.busy(), egui::Button::new("Save limits")).clicked() { action = Some(Action::SaveLimits); self.settings = false; }
-            ui.small("Saved in [higgsfield] in VeeCut's config.toml. Daily use covers all workspaces.");
-            });
-        });
-        ui.small("CLI generations cost plan credits, including on Unlimited plans.");
-        if !self.jobs.is_empty() {
-            ui.separator(); ui.strong("Recent jobs");
-            for job in &self.jobs {
-                ui.push_id(&job.job_id, |ui| {
-                    ui.group(|ui| {
-                        ui.label(format!("{} · {}", job.model, job.status)).on_hover_text(&job.prompt);
-                        ui.small(&job.job_id);
-                        if let Some(path) = &job.path {
-                            if ui.add_enabled(!self.busy() && !self.checking, egui::Button::new("Show in Files")).clicked() { action = Some(Action::Import(path.clone())); }
-                        } else if ui.add_enabled(!self.busy() && !self.checking, egui::Button::new("Check again")).clicked() {
-                            action = Some(Action::Resume(job.job_id.clone()));
-                        }
-                    });
-                });
-            }
-        }
-        });
-        if matches!(action, Some(Action::Generate)) && self.quote.value.is_none() {
-            action = None;
-        }
-        action
-    }
-
-    fn price_ui(&mut self, ui: &mut egui::Ui) -> Option<Action> {
-        let mut action = None;
-        ui.separator();
-        let available = !self.busy()
-            && !self.checking
-            && !self.models_due
-            && !self.params.is_empty()
-            && !self.prompt.trim().is_empty();
-        if self.quote.value.is_none()
-            && ui
-                .add_enabled(available, egui::Button::new("Check price"))
-                .clicked()
-        {
-            action = Some(Action::Quote);
-        }
-        if let (
-            Some(Readiness::Ready {
-                credits: balance, ..
-            }),
-            Some((_, price)),
-        ) = (&self.readiness, &self.quote.value)
-        {
-            let price = *price;
-            ui.label(format!(
-                "{} credits · you have {} · {} left today",
-                credits(price),
-                credits(*balance),
-                credits((self.limits.per_day - self.spent).max(0.0))
-            ));
-            let reason = limit_reason(price, self.spent, &self.limits, *balance);
-            if ui
-                .add_enabled(
-                    !self.busy() && !self.checking && reason.is_none(),
-                    theme::primary(format!("Generate for {} credits", credits(price))),
-                )
-                .clicked()
-            {
-                action = Some(Action::Generate);
-            }
-            if let Some(reason) = reason {
-                ui.colored_label(theme::WARN, reason);
-                if ui.small_button("Change limits").clicked() {
-                    self.settings = true;
-                }
-            }
-        }
-        action
-    }
-
     /// The step being worked on, how the last one ended, and the page a sign-in waits on.
     pub fn progress_ui(&mut self, ui: &mut egui::Ui) {
         if let Some(work) = &self.work {
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 theme::busy(ui);
-                ui.label(format!(
-                    "{} · {}s",
-                    work.label,
-                    work.started.elapsed().as_secs()
-                ));
-                if work.cancellable && ui.button("Cancel").clicked() {
-                    work.stop.stop();
-                }
+                let words = if self.progress.is_empty() {
+                    work.label
+                } else {
+                    plain(&self.progress)
+                };
+                let right = egui::Layout::right_to_left(egui::Align::Center);
+                ui.with_layout(right, |ui| {
+                    if work.cancellable && ui.button("Stop").clicked() {
+                        work.stop.stop();
+                    }
+                    let seconds = work.started.elapsed().as_secs();
+                    let words = format!("{words}, {seconds} s");
+                    let left = egui::Layout::left_to_right(egui::Align::Center);
+                    ui.with_layout(left, |ui| {
+                        ui.add(egui::Label::new(words).truncate());
+                    });
+                });
             });
-            if !self.progress.is_empty() {
-                ui.small(&self.progress);
-            }
-            if work.cancellable && work.label == "Generating" {
-                ui.small("Stopping a generation stops waiting. The server job stays resumable.");
+            if work.cancellable && work.label == MAKING {
+                ui.weak("If you stop, Higgsfield goes on. It waits under Recent.");
             }
         }
         if let Some(error) = &self.error {
-            ui.colored_label(theme::WARN, error);
+            kit::finding(ui, Tone::Bad, error, |_| {});
         }
         if let Some(message) = &self.message {
-            ui.label(message);
+            kit::finding(ui, Tone::Good, message, |_| {});
         }
         if let Some(path) = &self.sign_in_page
             && ui.button("Open sign-in page").clicked()
@@ -553,7 +403,9 @@ impl GeneratePanel {
             // The line above says it is being checked.
             None => {}
             Some(Readiness::NotInstalled) => {
-                ui.label("The Higgsfield command line tool is not on this computer. VeeCut never runs installers. Run this in a terminal, then check again.");
+                ui.label(
+                    "Higgsfield's own tool is missing. Run this in a terminal, then check again.",
+                );
                 let command = if cfg!(target_os = "macos") {
                     "brew install higgsfield-ai/tap/higgsfield"
                 } else {
@@ -570,12 +422,12 @@ impl GeneratePanel {
             Some(Readiness::SignedOut) => {
                 ui.label("Higgsfield is signed out.");
                 if ui
-                    .add_enabled(!self.busy(), theme::primary("Sign in to Higgsfield"))
+                    .add_enabled(!self.busy(), crate::kit::filled("Sign in to Higgsfield"))
                     .clicked()
                 {
                     action = Some(Account::Login);
                 }
-                ui.small("VeeCut never sees your Higgsfield password or token. The Higgsfield app keeps your sign-in.");
+                ui.small("VeeCut never sees your Higgsfield password.");
             }
             Some(Readiness::NoWorkspace) => {
                 ui.label("Choose a Higgsfield billing workspace.");
@@ -696,17 +548,17 @@ mod tests {
         assert!(
             limit_reason(41.0, 0.0, &limits, 500.0)
                 .unwrap()
-                .contains("per-job")
+                .contains("40 credits each time")
         );
         assert!(
             limit_reason(15.0, 190.0, &limits, 500.0)
                 .unwrap()
-                .contains("daily")
+                .contains("200 credits a day")
         );
         assert!(
             limit_reason(15.0, 0.0, &limits, 10.0)
                 .unwrap()
-                .contains("Not enough")
+                .contains("enough credits")
         );
         assert!(limit_reason(15.0, 185.0, &limits, 500.0).is_none());
         assert!(limit_reason(f64::NAN, 0.0, &limits, 500.0).is_some());

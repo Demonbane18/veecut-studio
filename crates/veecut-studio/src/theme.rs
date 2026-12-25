@@ -1,40 +1,60 @@
+//! The colours, type and motion of the editor, and how egui's own widgets look in them.
+//! `kit.rs` builds the editor's parts from these.
+
 use std::time::Instant;
 
 use eframe::egui::{
-    self, Button, Color32, FontId, Stroke, TextStyle,
+    self, Button, Color32, ComboBox, CornerRadius, DragValue, FontData, FontDefinitions,
+    FontFamily, FontId, Margin, Rect, Stroke, TextStyle, TextureHandle, UiKind,
     class::{ClassName, HasClasses as _},
     theme::{DefaultStyle, StyleProvider},
-    widget_style::{ButtonStyle, CheckboxStyle, StyleArgs, WidgetState},
+    widget_style::{ButtonStyle, CheckboxStyle, StyleArgs, TextEditStyle, WidgetState},
 };
 
-pub const BG_APP: Color32 = Color32::from_rgb(0x0E, 0x0F, 0x11);
-pub const BG_PANEL: Color32 = Color32::from_rgb(0x15, 0x17, 0x1A);
-pub const BG_RAISED: Color32 = Color32::from_rgb(0x1C, 0x1F, 0x24);
-pub const BG_HOVER: Color32 = Color32::from_rgb(0x24, 0x28, 0x30);
-pub const BG_PRESSED: Color32 = Color32::from_rgb(0x10, 0x12, 0x15);
-pub const LINE: Color32 = Color32::from_rgb(0x2A, 0x2E, 0x36);
-pub const LINE_STRONG: Color32 = Color32::from_rgb(0x3A, 0x40, 0x4A);
-/// The edge of a button or field at rest.
-pub const FIELD_LINE: Color32 = Color32::from_rgb(0x6B, 0x72, 0x80);
-/// The groove of a slider.
-pub const RAIL: Color32 = Color32::from_rgb(0x4A, 0x51, 0x5D);
-pub const TEXT: Color32 = Color32::from_rgb(0xE6, 0xE8, 0xEB);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x9B, 0xA1, 0xAA);
-pub const ACCENT: Color32 = Color32::from_rgb(0x74, 0xC2, 0xFF);
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0x8F, 0xCE, 0xFF);
-pub const ACCENT_PRESSED: Color32 = Color32::from_rgb(0x5A, 0xAE, 0xEE);
-pub const ACCENT_INK: Color32 = Color32::from_rgb(0x06, 0x13, 0x1F);
-pub const OK: Color32 = Color32::from_rgb(0x4A, 0xDE, 0x80);
-pub const WARN: Color32 = Color32::from_rgb(0xF5, 0xB9, 0x4A);
-pub const BAD: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
-pub const PLAYHEAD: Color32 = Color32::from_rgb(0xFF, 0x6C, 0x77);
-pub const TRACK_CLIP: Color32 = Color32::from_rgb(0x2B, 0x47, 0x6E);
-pub const TRACK_TEXT: Color32 = Color32::from_rgb(0x5D, 0x41, 0x7C);
-pub const TRACK_CAPTION: Color32 = Color32::from_rgb(0x70, 0x53, 0x26);
-pub const TRACK_AUDIO: Color32 = Color32::from_rgb(0x26, 0x5B, 0x4C);
-pub const TRACK_SHAPE: Color32 = Color32::from_rgb(0x32, 0x55, 0x6C);
-pub const TRACK_ADJUST: Color32 = Color32::from_rgb(0x64, 0x3E, 0x5D);
-pub const TRACK_LOOK: Color32 = Color32::from_rgb(0x3B, 0x45, 0x62);
+/// The window behind the cards.
+pub const BG_APP: Color32 = Color32::from_rgb(0x0B, 0x0B, 0x0E);
+/// The four cards.
+pub const BG_PANEL: Color32 = Color32::from_rgb(0x16, 0x16, 0x1B);
+/// Fields, preview cards and buttons at rest.
+pub const BG_RAISED: Color32 = Color32::from_rgb(0x20, 0x20, 0x27);
+pub const BG_HOVER: Color32 = Color32::from_rgb(0x2A, 0x2A, 0x33);
+pub const BG_PRESSED: Color32 = Color32::from_rgb(0x11, 0x11, 0x15);
+/// Menus, toasts, windows and the prompt box: what floats over the cards.
+pub const BG_FLOAT: Color32 = Color32::from_rgb(0x1E, 0x1E, 0x26);
+/// Separators, never the edge of a button.
+pub const LINE: Color32 = Color32::from_rgb(0x26, 0x26, 0x2E);
+/// The edge of what floats.
+pub const LINE_STRONG: Color32 = Color32::from_rgb(0x35, 0x35, 0x3F);
+/// The edge of a text field at rest: 3.4:1 against a card, as WCAG asks of what must be found.
+pub const FIELD_LINE: Color32 = Color32::from_rgb(0x6B, 0x6B, 0x78);
+/// The groove of a slider and a switch that is off: 3:1 against a card.
+pub const RAIL: Color32 = Color32::from_rgb(0x63, 0x63, 0x6F);
+pub const TEXT: Color32 = Color32::from_rgb(0xED, 0xED, 0xF2);
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(0xA2, 0xA2, 0xAF);
+/// Never for anything a person needs to read.
+pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x73, 0x73, 0x7F);
+/// The selected icon, the filled part of a slider, the focus ring and links.
+pub const ACCENT: Color32 = Color32::from_rgb(0x9A, 0x8B, 0xFF);
+/// Small filled controls, with white on them.
+pub const FILL: Color32 = Color32::from_rgb(0x6C, 0x5A, 0xE8);
+const FILL_HOVER: Color32 = Color32::from_rgb(0x72, 0x60, 0xEB);
+const FILL_PRESSED: Color32 = Color32::from_rgb(0x59, 0x49, 0xC6);
+const CHIP_FILL: Color32 = Color32::from_rgb(0x26, 0x26, 0x2F);
+const TOOL_INK: Color32 = Color32::from_rgb(0xCF, 0xCF, 0xD8);
+/// Recording, and circles drawn on the picture.
+pub const HOT: Color32 = Color32::from_rgb(0xFF, 0x5F, 0x7A);
+pub const OK: Color32 = Color32::from_rgb(0x5B, 0xD9, 0xA0);
+pub const WARN: Color32 = Color32::from_rgb(0xF3, 0xB9, 0x5F);
+pub const BAD: Color32 = Color32::from_rgb(0xFF, 0x7A, 0x85);
+pub const PLAYHEAD: Color32 = Color32::WHITE;
+pub const TRACK_CLIP: Color32 = Color32::from_rgb(0x2B, 0x3D, 0x57);
+pub const TRACK_TEXT: Color32 = Color32::from_rgb(0xB4, 0x55, 0x2F);
+pub const TRACK_CAPTION: Color32 = Color32::from_rgb(0x8A, 0x64, 0x20);
+pub const TRACK_SOUND: Color32 = Color32::from_rgb(0x1D, 0x6B, 0x5E);
+pub const TRACK_VOICE: Color32 = Color32::from_rgb(0x3F, 0x5F, 0x9E);
+pub const TRACK_SHAPE: Color32 = Color32::from_rgb(0x4B, 0x4F, 0x8A);
+pub const TRACK_EFFECT: Color32 = Color32::from_rgb(0x7A, 0x3F, 0x7D);
+pub const TRACK_STICKER: Color32 = Color32::from_rgb(0x8A, 0x4A, 0x63);
 pub const IMAGE_TINT: Color32 = Color32::WHITE;
 pub const IMAGE_BADGE: Color32 = Color32::from_black_alpha(170);
 
@@ -46,59 +66,225 @@ pub const STANDARD: f32 = 0.16;
 /// Edits someone else makes, which the eye has to find first.
 pub const LARGE: f32 = 0.32;
 
+/// The room between the cards, and from them to the edge of the window.
+pub const GAP: i8 = 6;
 pub const PANEL_MARGIN: i8 = 12;
-pub const CARD_RADIUS: u8 = 8;
+/// The corners of the cards, and of what is inside them.
+pub const CARD_RADIUS: u8 = 10;
+pub const RADIUS: u8 = 7;
 /// The least height of anything to click.
 const TARGET: f32 = 24.0;
-const PRIMARY: ClassName = ClassName::from_static("veecut::primary");
 
+/// Buttons `Widgets` gives a look of their own. `kit.rs` makes them.
+pub(crate) const PRIMARY: ClassName = ClassName::from_static("veecut::primary");
+pub(crate) const FILLED: ClassName = ClassName::from_static("veecut::filled");
+pub(crate) const QUIET: ClassName = ClassName::from_static("veecut::quiet");
+pub(crate) const CHIP: ClassName = ClassName::from_static("veecut::chip");
+pub(crate) const TOOL: ClassName = ClassName::from_static("veecut::tool");
+
+/// The type of a window's title, and of the start screen's first line.
 pub fn title() -> TextStyle {
     TextStyle::Name("Title".into())
+}
+
+pub fn display() -> TextStyle {
+    TextStyle::Name("Display".into())
+}
+
+pub fn medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(MEDIUM.into()))
+}
+
+pub fn semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
 }
 
 pub fn content_color(color: veecut_engine::project::Color) -> Color32 {
     Color32::from_rgba_unmultiplied(color.r, color.g, color.b, color.a)
 }
 
-/// The main action of a panel. A `fill` would override what hovering and pressing look like, so
-/// `Widgets` fills it by class.
-pub fn primary(text: impl Into<String>) -> Button<'static> {
-    Button::new(egui::RichText::new(text).color(ACCENT_INK)).with_class(PRIMARY)
+/// One of the cards the window is made of, and the floating ones' shape.
+pub fn card(margin: impl Into<Margin>) -> egui::Frame {
+    egui::Frame::new()
+        .fill(BG_PANEL)
+        .corner_radius(CARD_RADIUS)
+        .inner_margin(margin)
 }
 
-/// What egui's own style leaves out: small buttons tall enough to hit, primary buttons with
-/// states, and a pressed look apart from keyboard focus.
+/// Fills `rect` with the brand's gradient. Only for Export, Send and the start screen's button.
+pub fn gradient(
+    ctx: &egui::Context,
+    rect: Rect,
+    radius: impl Into<CornerRadius>,
+) -> egui::epaint::RectShape {
+    let id = egui::Id::unique("brand gradient");
+    let texture = ctx.data(|data| data.get_temp::<TextureHandle>(id));
+    let texture = texture.unwrap_or_else(|| {
+        const WIDTH: usize = 64;
+        // The colours of the mark, deep enough for white words: 4.5:1 or more everywhere.
+        let stops = [
+            (0.0, Color32::from_rgb(0x6B, 0x4D, 0xF2)),
+            (0.55, Color32::from_rgb(0xA8, 0x3B, 0xDB)),
+            (1.0, Color32::from_rgb(0xDB, 0x2B, 0x7C)),
+        ];
+        let pixels = (0..WIDTH).map(|x| {
+            let at = x as f32 / (WIDTH - 1) as f32;
+            let next = stops[1..].iter().position(|(stop, _)| at <= *stop);
+            let next = next.map_or(stops.len() - 1, |n| n + 1);
+            let ((from, a), (to, b)) = (stops[next - 1], stops[next]);
+            a.lerp_to_gamma(b, (at - from) / (to - from))
+        });
+        let image = egui::ColorImage::new([WIDTH, 1], pixels.collect());
+        let texture = ctx.load_texture("brand gradient", image, egui::TextureOptions::LINEAR);
+        ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+        texture
+    });
+    let whole = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+    egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(texture.id(), whole)
+}
+
+/// How egui's widgets look here: a fill and no outline, a ring for the keyboard, an edge only
+/// where a person has to find a field, and everything tall enough to hit.
 struct Widgets;
+
+/// egui styles keyboard focus like a press. Here a press darkens and focus is a ring.
+fn focused(args: &StyleArgs<'_>) -> bool {
+    args.state == WidgetState::Active && !args.ctx.input(|i| i.pointer.primary_down())
+}
+
+/// Around what has the keyboard.
+pub const RING: Stroke = Stroke {
+    width: 1.5,
+    color: ACCENT,
+};
 
 impl StyleProvider<ButtonStyle> for Widgets {
     fn style(&mut self, args: &StyleArgs<'_>) -> ButtonStyle {
         let mut button: ButtonStyle = DefaultStyle.style(args);
         let atom = &mut button.atom_layout;
-        if args.classes.has_class(&Button::CLASS_SMALL) {
+        let is = |class: &str| args.classes.has_class(class);
+        let inside = |kinds: &[UiKind]| {
+            args.stack
+                .iter()
+                .any(|ui| ui.kind().is_some_and(|kind| kinds.contains(&kind)))
+        };
+        let menu = inside(&[UiKind::Menu]);
+        let floats = menu || inside(&[UiKind::Modal, UiKind::Popup, UiKind::Window]);
+        let selected = is(&Button::CLASS_SELECTED);
+        let focused = focused(args);
+        // What the pointer does to a colour. Focus alone does nothing to it.
+        let lit = |rest, hover, pressed| match args.state {
+            WidgetState::Hovered => hover,
+            WidgetState::Active if !focused => pressed,
+            _ => rest,
+        };
+
+        let small = is(&Button::CLASS_SMALL);
+        if small {
             atom.min_size.y = TARGET;
         }
-        // egui styles focus like a press. Focus keeps the fill and shows the ring.
-        let focused =
-            args.state == WidgetState::Active && !args.ctx.input(|i| i.pointer.primary_down());
-        if args.classes.has_class(&PRIMARY) {
-            atom.frame.fill = match args.state {
-                WidgetState::Hovered => ACCENT_HOVER,
-                WidgetState::Active if !focused => ACCENT_PRESSED,
-                _ => ACCENT,
+        let hidden = is(&Button::CLASS_NO_FRAME)
+            || is(&Button::CLASS_HIDE_FRAME_WHEN_INACTIVE) && args.state == WidgetState::Inactive;
+        if !hidden {
+            atom.frame.fill = if selected || is(&ComboBox::CLASS_OPEN) {
+                BG_HOVER
+            } else if menu {
+                lit(Color32::TRANSPARENT, BG_HOVER, BG_PRESSED)
+            } else if floats {
+                lit(BG_HOVER, LINE_STRONG, BG_PRESSED)
+            } else {
+                lit(BG_RAISED, BG_HOVER, BG_PRESSED)
             };
-            atom.frame.stroke.color = if focused { TEXT } else { atom.frame.fill };
-        } else if focused && !args.classes.has_class(&Button::CLASS_SELECTED) {
-            atom.frame.fill = args.style.visuals.widgets.hovered.weak_bg_fill;
+        }
+        if selected {
+            atom.text_style.color = TEXT;
+        }
+        if is(&TOOL) {
+            atom.min_size = egui::Vec2::ZERO;
+            atom.align2 = Some(egui::Align2::CENTER_CENTER);
+            atom.frame.inner_margin = Margin::ZERO;
+        }
+        let mut font = TextStyle::Button.resolve(args.style);
+        let mut ring = RING;
+        if is(&PRIMARY) {
+            // `kit::primary` paints the gradient, and its ring around it.
+            atom.frame.fill = Color32::TRANSPARENT;
+            atom.text_style.color = Color32::WHITE;
+            font = semibold(13.0);
+            ring = Stroke::NONE;
+        } else if is(&FILLED) {
+            atom.frame.fill = lit(FILL, FILL_HOVER, FILL_PRESSED);
+            atom.text_style.color = Color32::WHITE;
+            ring.color = TEXT;
+        } else if is(&CHIP) {
+            atom.frame.corner_radius = 14.into();
+            if !selected {
+                atom.frame.fill = lit(CHIP_FILL, LINE_STRONG, BG_PRESSED);
+            }
+        } else if is(&TOOL) {
+            atom.text_style.color = if selected {
+                ACCENT
+            } else {
+                lit(TOOL_INK, TEXT, TEXT)
+            };
+        } else if is(&DragValue::CLASS) {
+            atom.align2 = Some(egui::Align2::CENTER_CENTER);
+            atom.frame.inner_margin = Margin::symmetric(6, 4);
+            font = TextStyle::Body.resolve(args.style);
+        } else if menu || is(&ComboBox::CLASS) {
+            atom.frame.inner_margin = Margin::symmetric(10, if small { 0 } else { 5 });
+            font = TextStyle::Body.resolve(args.style);
+        }
+        if is(&QUIET) && !selected {
+            atom.text_style.color = lit(TEXT_MUTED, TEXT, TEXT);
+        }
+        atom.text_style.font_id = font;
+        // Its fill alone would not tell the chosen one of a few framed buttons from the others.
+        let chosen = selected && !menu && !is(&TOOL) && !is(&QUIET);
+        if focused || chosen {
+            atom.frame = atom
+                .frame
+                .apply_stroke_and_expansion_without_layout_shift(ring, 0.0);
         }
         button
     }
 }
 
+impl StyleProvider<TextEditStyle> for Widgets {
+    fn style(&mut self, args: &StyleArgs<'_>) -> TextEditStyle {
+        let mut field: TextEditStyle = DefaultStyle.style(args);
+        let edge = if args.state == WidgetState::Active {
+            RING
+        } else if args.classes.has_class(&egui::TextEdit::CLASS_READ_ONLY) {
+            Stroke::NONE
+        } else if args.state == WidgetState::Hovered {
+            Stroke::new(1.0, TEXT_MUTED)
+        } else {
+            Stroke::new(1.0, FIELD_LINE)
+        };
+        let atom = &mut field.atom_layout;
+        if args.classes.has_class(&DragValue::CLASS) {
+            atom.frame.inner_margin = Margin::symmetric(6, 4);
+        }
+        atom.frame = atom
+            .frame
+            .apply_stroke_and_expansion_without_layout_shift(edge, 0.0);
+        field.prefix_suffix_color = TEXT_MUTED;
+        field
+    }
+}
+
 impl StyleProvider<CheckboxStyle> for Widgets {
-    /// The slider groove shares `bg_fill`; an empty box stays as dark as a field.
     fn style(&mut self, args: &StyleArgs<'_>) -> CheckboxStyle {
         let mut checkbox: CheckboxStyle = DefaultStyle.style(args);
+        let edge = match args.state {
+            WidgetState::Active if focused(args) => RING,
+            WidgetState::Hovered => Stroke::new(1.0, TEXT_MUTED),
+            _ => Stroke::new(1.0, FIELD_LINE),
+        };
+        checkbox.checkbox_frame.stroke = edge;
         checkbox.checkbox_frame.fill = args.style.visuals.widgets.state(args.state).weak_bg_fill;
+        checkbox.check_stroke = Stroke::new(2.0, ACCENT);
         checkbox
     }
 }
@@ -176,31 +362,84 @@ pub fn busy(ui: &mut egui::Ui) -> egui::Response {
     response
 }
 
+const MEDIUM: &str = "Inter Medium";
+const SEMIBOLD: &str = "Inter SemiBold";
+
+/// Inter for words and numbers, egui's monospace for code, and the icons. egui's own fonts
+/// stay behind Inter for the signs it lacks.
+fn fonts() -> FontDefinitions {
+    let mut fonts = FontDefinitions::default();
+    let behind = fonts.families[&FontFamily::Proportional].clone();
+    for (name, family, bytes) in [
+        (
+            "Inter",
+            FontFamily::Proportional,
+            &include_bytes!("../assets/fonts/Inter/Inter-Regular.ttf")[..],
+        ),
+        (
+            MEDIUM,
+            FontFamily::Name(MEDIUM.into()),
+            include_bytes!("../assets/fonts/Inter/Inter-Medium.ttf"),
+        ),
+        (
+            SEMIBOLD,
+            FontFamily::Name(SEMIBOLD.into()),
+            include_bytes!("../assets/fonts/Inter/Inter-SemiBold.ttf"),
+        ),
+    ] {
+        fonts
+            .font_data
+            .insert(name.into(), FontData::from_static(bytes).into());
+        let mut names = behind.clone();
+        names.insert(0, name.into());
+        fonts.families.insert(family, names);
+    }
+    crate::icons::install(&mut fonts);
+    fonts
+}
+
 pub fn apply(ctx: &egui::Context) {
     ctx.options_mut(|options| options.zoom_with_keyboard = false);
+    // A press in a test is a click, however long a slow computer takes to let go.
+    #[cfg(test)]
+    ctx.options_mut(|options| options.input_options.max_click_duration = 60.0);
     ctx.set_theme(egui::Theme::Dark);
+    ctx.set_fonts(fonts());
     ctx.replace_widget_theme::<ButtonStyle>(Widgets);
+    ctx.replace_widget_theme::<TextEditStyle>(Widgets);
     ctx.replace_widget_theme::<CheckboxStyle>(Widgets);
     set_motion(ctx, false);
     ctx.style_mut_of(egui::Theme::Dark, |style| {
         for (key, font) in [
-            (title(), FontId::proportional(18.0)),
-            (TextStyle::Heading, FontId::proportional(14.0)),
+            (display(), semibold(26.0)),
+            (title(), semibold(18.0)),
+            (TextStyle::Heading, semibold(13.5)),
             (TextStyle::Body, FontId::proportional(13.0)),
-            (TextStyle::Button, FontId::proportional(13.0)),
-            (TextStyle::Small, FontId::proportional(11.0)),
+            (TextStyle::Button, medium(13.0)),
+            (TextStyle::Small, FontId::proportional(11.5)),
             (TextStyle::Monospace, FontId::monospace(12.0)),
         ] {
             style.text_styles.insert(key, font);
         }
-        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        style.spacing.button_padding = egui::vec2(10.0, 5.0);
-        style.spacing.interact_size.y = 26.0;
-        style.spacing.window_margin = egui::Margin::same(PANEL_MARGIN);
+        // Icons have no words, so their names come up sooner than egui's half a second.
+        style.interaction.tooltip_delay = 0.3;
+        let spacing = &mut style.spacing;
+        spacing.item_spacing = egui::vec2(8.0, 6.0);
+        spacing.button_padding = egui::vec2(12.0, 6.0);
+        spacing.interact_size.y = 28.0;
+        spacing.icon_spacing = 6.0;
+        spacing.window_margin = Margin::same(PANEL_MARGIN);
+        spacing.menu_margin = Margin::same(6);
+        spacing.scroll = egui::style::ScrollStyle {
+            floating_width: 4.0,
+            floating_allocated_width: 8.0,
+            bar_width: 8.0,
+            ..egui::style::ScrollStyle::thin()
+        };
         let v = &mut style.visuals;
         v.extreme_bg_color = BG_APP;
         v.panel_fill = BG_PANEL;
-        v.window_fill = BG_PANEL;
+        v.window_fill = BG_FLOAT;
         v.text_edit_bg_color = Some(BG_RAISED);
         v.faint_bg_color = BG_RAISED;
         v.code_bg_color = BG_RAISED;
@@ -208,40 +447,35 @@ pub fn apply(ctx: &egui::Context) {
         v.weak_text_color = Some(TEXT_MUTED);
         v.warn_fg_color = WARN;
         v.error_fg_color = BAD;
-        v.window_corner_radius = CARD_RADIUS.into();
-        v.menu_corner_radius = 6.into();
+        v.window_corner_radius = 12.into();
+        v.menu_corner_radius = 12.into();
         v.window_stroke = Stroke::new(1.0, LINE_STRONG);
-        v.selection.bg_fill = ACCENT.gamma_multiply(0.25);
-        v.selection.stroke = Stroke::new(1.5, ACCENT);
+        v.popup_shadow = egui::Shadow {
+            offset: [0, 10],
+            blur: 34,
+            spread: 0,
+            color: Color32::from_black_alpha(150),
+        };
+        v.window_shadow = v.popup_shadow;
+        v.selection.bg_fill = FILL;
+        v.selection.stroke = Stroke::new(1.5, Color32::WHITE);
+        v.slider_trailing_fill = true;
         v.disabled_alpha = 0.45;
-        for (widget, fill, border) in [
-            (
-                &mut v.widgets.noninteractive,
-                BG_PANEL,
-                Stroke::new(1.0, LINE),
-            ),
-            // Buttons and fields keep a visible edge: about 3.4:1 against BG_RAISED, the
-            // contrast WCAG asks of control boundaries (LINE_STRONG was about 1.5:1).
-            (
-                &mut v.widgets.inactive,
-                BG_RAISED,
-                Stroke::new(1.0, FIELD_LINE),
-            ),
-            (
-                &mut v.widgets.hovered,
-                BG_HOVER,
-                Stroke::new(1.0, TEXT_MUTED),
-            ),
-            (&mut v.widgets.active, BG_PRESSED, Stroke::new(2.0, ACCENT)),
-            (&mut v.widgets.open, BG_HOVER, Stroke::new(1.5, ACCENT)),
+        for (widget, fill) in [
+            (&mut v.widgets.noninteractive, BG_PANEL),
+            (&mut v.widgets.inactive, BG_RAISED),
+            (&mut v.widgets.hovered, BG_HOVER),
+            (&mut v.widgets.active, BG_PRESSED),
+            (&mut v.widgets.open, BG_HOVER),
         ] {
             widget.bg_fill = fill;
             widget.weak_bg_fill = fill;
-            widget.bg_stroke = border;
+            widget.bg_stroke = Stroke::NONE;
             widget.fg_stroke.color = TEXT;
-            widget.corner_radius = 6.into();
+            widget.corner_radius = RADIUS.into();
             widget.expansion = 0.0;
         }
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
         v.widgets.inactive.bg_fill = RAIL;
     });
 }
@@ -297,22 +531,22 @@ mod tests {
             repeat: false,
             modifiers: Modifiers::NONE,
         }];
-        let main = || primary("Export");
+        let main = || crate::kit::filled("Apply");
         let plain = || Button::new("Undo");
-        assert_eq!(button(main, &[]).0, ACCENT);
-        assert_eq!(button(main, std::slice::from_ref(&hover)).0, ACCENT_HOVER);
+        assert_eq!(button(main, &[]).0, FILL);
+        assert_eq!(button(main, std::slice::from_ref(&hover)).0, FILL_HOVER);
         assert_eq!(
             button(main, &[hover.clone(), press.clone()]).0,
-            ACCENT_PRESSED
+            FILL_PRESSED
         );
         assert_eq!(button(plain, &[]).0, BG_RAISED);
         assert_eq!(button(plain, std::slice::from_ref(&hover)).0, BG_HOVER);
         assert_eq!(button(plain, &[hover, press]).0, BG_PRESSED);
         // Focus is a ring that stands out from the fill, not a press.
         let (fill, ring, _) = button(main, std::slice::from_ref(&tab));
-        assert_eq!((fill, ring.color, ring.width), (ACCENT, TEXT, 2.0));
+        assert_eq!((fill, ring.color, ring.width), (FILL, TEXT, 1.5));
         let (fill, ring, _) = button(plain, &[tab]);
-        assert_eq!((fill, ring.color, ring.width), (BG_HOVER, ACCENT, 2.0));
+        assert_eq!((fill, ring.color, ring.width), (BG_RAISED, ACCENT, 1.5));
     }
 
     #[test]

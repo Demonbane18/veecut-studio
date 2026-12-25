@@ -13,7 +13,8 @@ use base64::Engine as _;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use veecut_engine::agent::AGENT_RUN_ENV;
+use veecut_engine::actions;
+use veecut_engine::agent::{AGENT_RUN_ENV, OUTSIDE_AGENT, in_agent_run};
 use veecut_engine::config::Config;
 use veecut_engine::generate::{
     self, ConfinedUpload, Higgsfield, Job, Media, Outcome, Readiness, Stop,
@@ -22,8 +23,10 @@ use veecut_engine::project::{PROJECT_FILE, Project};
 use veecut_engine::workspace::Conflict;
 
 use crate::commands::*;
+use crate::do_cmd::{Ask, Place};
 use crate::generate_cmd::{check_agent_may_spend, check_agent_may_use};
 use crate::schema_cmd::{SchemaArgs, schema};
+use crate::sfx_cmd::MusicArgs;
 
 const SUPPORTED: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 const LATEST: &str = "2025-06-18";
@@ -60,6 +63,8 @@ fn section_input(description: &str) -> Value {
 enum GenerateMedia {
     Video,
     Image,
+    Song,
+    Sound,
 }
 
 impl From<GenerateMedia> for Media {
@@ -67,13 +72,15 @@ impl From<GenerateMedia> for Media {
         match media {
             GenerateMedia::Video => Self::Video,
             GenerateMedia::Image => Self::Image,
+            GenerateMedia::Song => Self::Song,
+            GenerateMedia::Sound => Self::Sound,
         }
     }
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct GenerateModelsArgs {
-    /// Which models to list: video or image.
+    /// Which models to list: video, image, song or sound.
     media: GenerateMedia,
     /// Also return this model's parameter schema. Must belong to the requested media.
     model: Option<String>,
@@ -81,16 +88,20 @@ struct GenerateModelsArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct GenerateQuoteArgs {
-    /// Generate an image or a video. Prefer pictures with VeeCut motion to costly video.
+    /// Generate an image, a video, a song or a sound effect. Prefer pictures with VeeCut motion to
+    /// costly video, and the free music and sounds of VeeCut unless the user wants more.
     media: GenerateMedia,
     prompt: String,
-    /// Omit for gpt_image_2_6 (image) or Seedance 2.5 draft, 5 seconds, 720p (video).
+    /// Omit for gpt_image_2_6 (image), Seedance 2.5 draft, 5 seconds, 720p (video),
+    /// elevenlabs_music_v2_5 without singing, as long as the edit (song), or
+    /// mirelo_text_to_sfx_2, 3 seconds (sound).
     model: Option<String>,
     /// Workspace-relative or absolute picture/video path inside this workspace, including
     /// symlink targets. Uploaded to Higgsfield even for a quote; ask the user first.
     start_image: Option<PathBuf>,
     /// Scalar model parameters as strings. No media flags, upload lists, paths or @files;
-    /// start_image is the only upload input. Use generate_models with model for its schema.
+    /// start_image is the only upload input. Use generate_models with model for its schema. For
+    /// a song: duration in seconds, force_instrumental=false for singing, lyrics.
     #[serde(default)]
     params: BTreeMap<String, String>,
     #[serde(flatten)]
@@ -100,11 +111,65 @@ struct GenerateQuoteArgs {
 #[derive(Deserialize, JsonSchema)]
 struct OpsCallArgs {
     /// Operations to apply together, all or none, for example
-    /// [{"op":"cut_range","from":2.0,"to":3.5}]. Each one's fields go beside `op`.
+    /// [{"op":"cut_range","from":2.0,"to":3.5}]. Each one's fields go beside `op`. All times
+    /// mean the project before this list, so send every cut you planned together.
     #[schemars(schema_with = "ops_input")]
     ops: Value,
     #[serde(flatten)]
     project: ProjectArg,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct DoCallArgs {
+    /// What to do in plain words, English or Taglish: "cut the pauses and make the captions
+    /// bigger". Put text to show in quotes.
+    request: Option<String>,
+    /// Or one action id from `actions`, for example "cut_pauses".
+    action: Option<String>,
+    /// Inputs of the action, by its id or as the request means it, for example {"pace": "tight"}
+    /// or {"from": "0:16", "to": "0:26"}. They win over what the request says.
+    #[serde(default)]
+    #[schemars(schema_with = "any_object")]
+    inputs: BTreeMap<String, Value>,
+    /// The timeline second "here" means.
+    #[serde(default)]
+    at: f64,
+    /// Say what would change and save nothing.
+    #[serde(default)]
+    dry_run: bool,
+    /// The person said yes to the download a voice-over needs. Ask them first: the size is in the
+    /// error you get without it.
+    #[serde(default)]
+    download: bool,
+    #[serde(flatten)]
+    project: ProjectArg,
+}
+
+fn any_object(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({ "type": "object" })
+}
+
+impl DoCallArgs {
+    fn ask(&mut self) -> Result<Ask> {
+        let mut ask = match (self.request.take(), self.action.take()) {
+            (Some(words), None) => Ask::read(&[words]),
+            (None, Some(action)) if actions::find(&action).is_some() => Ask {
+                words: action,
+                ..Ask::default()
+            },
+            (None, Some(action)) => bail!("there is no action {action:?}; `actions` lists them"),
+            _ => bail!(
+                "give either request, for example {{\"request\": \"cut the pauses\"}}, or action, for example {{\"action\": \"cut_pauses\"}}; inputs go with both, for example {{\"pace\": \"tight\"}}"
+            ),
+        };
+        let inputs = std::mem::take(&mut self.inputs);
+        ask.inputs
+            .extend(inputs.into_iter().map(|(id, value)| match value {
+                Value::String(text) => (id, text),
+                other => (id, other.to_string()),
+            }));
+        Ok(ask)
+    }
 }
 
 /// OpenCode checks arguments against this and refuses what it does not declare, and other clients
@@ -134,7 +199,8 @@ struct GenerateArgs {
     /// Import into the selected/current project's Files. Omit at to import without placement.
     #[serde(default)]
     add_to_project: bool,
-    /// Also place on B-roll at these timeline seconds, 0 <= at < 86400. Requires
+    /// Also put it in the edit at these timeline seconds, 0 <= at < 86400: a picture or video on
+    /// B-roll, a sound on its own track, a song under the whole edit whatever the time. Requires
     /// add_to_project=true; the generated clip must also end within 24 hours.
     #[schemars(range(min = 0))]
     at: Option<f64>,
@@ -150,7 +216,8 @@ struct GenerateWaitArgs {
     /// Import the finished result into Files. Does not create or charge for another job.
     #[serde(default)]
     add_to_project: bool,
-    /// Also place on B-roll at these timeline seconds, 0 <= at < 86400. Requires
+    /// Also put it in the edit at these timeline seconds, 0 <= at < 86400: a picture or video on
+    /// B-roll, a sound on its own track, a song under the whole edit whatever the time. Requires
     /// add_to_project=true; the generated clip must also end within 24 hours.
     #[schemars(range(min = 0))]
     at: Option<f64>,
@@ -168,22 +235,37 @@ fn tools() -> &'static [Tool] {
         vec![
             Tool {
                 name: "status",
-                description: "What the current (or named) project holds: kind, length, tracks with item ids, assets, drafts, sections (range tests only), named finals, open notes, base_style and style_parts with source IDs, digests and installation state. Start here.",
-                schema: input_schema::<ProjectArg>(),
+                description: "What the current (or named) project holds: kind, length, tracks with item ids, times, volume and mute, assets, media waiting in inbox/ that no project uses, drafts, sections (range tests only), named finals, open notes, base_style and style_parts with source IDs, digests and installation state. `projects` names every project here, last changed first. Caption words are left out; captions=true lists them. Without a project it lists what waits in inbox/ and how to start. Start here.",
+                schema: input_schema::<StatusArgs>(),
             },
             Tool {
                 name: "edit",
-                description: "Edit recordings with a recipe (talking-head-short, talking-head-long, tutorial, podcast, clips, vlog, explainer, promo, music-video, documentary). Renders to outbox/ unless no_render=true. Use a returned project_slugs entry as project for later calls. Without files it edits the newest video in inbox/. Explainer accepts audio or video narration, ordered B-roll, optional music and motion hold/push/glide (omit for recipe defaults). Documentary edits take B-roll files and find=true to search free, licence-tracked footage. Takes minutes for long recordings.",
+                description: "Edit recordings with a recipe (talking-head-short, talking-head-long, tutorial, podcast, clips, vlog, explainer, promo, music-video, documentary). Without kind it chooses from the files and says why. files can be a folder; music, narration, pictures and text in it get their part. What is missing is named at once, before any work. Renders to outbox/ unless no_render=true. Use a returned project_slugs entry as project for later calls. Without files it edits the newest video in inbox/. Explainer accepts audio or video narration, ordered B-roll, optional music and motion hold/push/glide (omit for recipe defaults). Documentary edits take B-roll files and find=true to search free, licence-tracked footage. For an explainer or documentary without a recording, pass the narration as script: VeeCut speaks it with the voice named in voice (see voices), and files and broll are its pictures. Takes minutes for long recordings.",
                 schema: input_schema::<EditArgs>(),
             },
             Tool {
+                name: "do",
+                description: "Try this first for a change to an edit. Does common edits from plain words or by action id, either with inputs: cut pauses, retakes or a phrase, make it a length, captions and their style or size, fix a misheard word, hook, title, sticker, name tag, end card, music under the voice, sounds, volume and mute, a voice-over from typed words, clean or change a voice, a picture beside the speaker or in a corner, side by side, B-roll, blur a spot, blur or replace the background behind a person, crop, mirror, slow motion, speed up, speed ramp, freeze, reverse, steady a shaky shot, keep a face in the middle, transitions, cut to the beat, shape and blurred sides, filters, colors, effects, cinematic look, styles, start over, check. Text and pictures stay off the face, captions stay on the words, music fits the length. Several requests in one sentence are one undo step. When it cannot do all of it, it changes nothing and names the closest actions; use `ops` then.",
+                schema: input_schema::<DoCallArgs>(),
+            },
+            Tool {
+                name: "actions",
+                description: "The best next steps for this edit with real numbers, then every action `do` takes with its inputs. Call it when the user asks what else could be better.",
+                schema: input_schema::<ProjectArg>(),
+            },
+            Tool {
                 name: "ops",
-                description: "Apply Editor API operations atomically. Use add_item for shapes, adjustment layers or items with keyframed motion, effects and blending. Times are timeline seconds. `schema` lists the operations and their fields.",
+                description: "Apply Editor API operations atomically. Use add_item for shapes, adjustment layers or items with keyframed motion, effects and blending. Times are timeline seconds of the project before the list, also after an earlier cut in it. `schema` lists the operations and their fields.",
                 schema: input_schema::<OpsCallArgs>(),
             },
             Tool {
+                name: "music",
+                description: "Put music VeeCut plays itself under the whole edit, in place of its music: pads (calm chords), plucks (a gentle string), beat (light drums and piano), arcade (game music) or forest (wind and crickets). Nobody holds rights in it, and it ends when the edit does, so call it again after the length changed. It goes down while somebody speaks. Without a name: what there is.",
+                schema: input_schema::<MusicArgs>(),
+            },
+            Tool {
                 name: "add",
-                description: "Bring files (B-roll footage, music, sound effects, images) into the project as assets; returns their ids for add_clip ops. Paths or names of files in inbox/.",
+                description: "Bring files (B-roll footage, music, sound effects, images) into the project as assets; returns their ids for add_clip ops. Music is laid at once: under the whole edit, faded, repeated to the end of the video and never past it, quieter while someone speaks, instead of the music there. Give a narration role=voice. Paths or names of files in inbox/.",
                 schema: input_schema::<AddArgs>(),
             },
             Tool {
@@ -198,7 +280,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "schema",
-                description: "Every Editor API operation with its fields and types, one line each. Pass op only when you need the full JSON schema of that one.",
+                description: "Every Editor API operation with its fields and types, one line each. Pass op only when you need the full JSON schema of that one. Pass names (transitions, effects, filters, animations, shapes, stickers or fonts) to list what you can use, with one line about each; never guess a name.",
                 schema: input_schema::<SchemaArgs>(),
             },
             Tool {
@@ -223,12 +305,12 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "transcript_search",
-                description: "Find an exact spoken phrase on the kept timeline, ignoring case and punctuation. Returns every occurrence with word ids and source/timeline start and end times in seconds at millisecond precision. Use occurrence with cut_phrase when words repeat.",
+                description: "Find a spoken phrase on the kept timeline, ignoring case and punctuation. Returns every occurrence with word ids and source/timeline start and end times in seconds at millisecond precision. When nobody says exactly that, `near` lists the nearest spoken words (we've for we have, railcars for rail cars). Use occurrence with cut_phrase when words repeat.",
                 schema: input_schema::<TranscriptSearchArgs>(),
             },
             Tool {
                 name: "cut_phrase",
-                description: "Remove an exact spoken phrase through the Editor API and save one undo step. A repeated phrase needs occurrence (one-based, from transcript_search). Never uses fuzzy matching.",
+                description: "Remove an exact spoken phrase through the Editor API and save one undo step. A repeated phrase needs occurrence (one-based, from transcript_search). It cuts only words that are really spoken; when nobody says exactly that, the error names the nearest ones.",
                 schema: input_schema::<CutPhraseArgs>(),
             },
             Tool {
@@ -238,8 +320,18 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "captions",
-                description: "Change caption mode, or rebuild caption pages from the words in the edit. An edit without a transcript is listened to first, which can take minutes. With rebuild, keep_matching keeps the current words on pages whose start and end still match, so hand corrections survive. Reports added, removed, retimed and reworded pages. Saves an undo step.",
+                description: "Change caption mode, or rebuild caption pages from the words in the edit. An edit without a transcript is listened to first, which can take minutes. With rebuild, keep_matching keeps the current words on pages whose start and end still match, so hand corrections survive. import puts subtitles (a file, or the SRT/VTT text itself) in place of the captions; with second=true they go under them as a second line, for a translation. Reports added, removed, retimed and reworded pages. Saves an undo step.",
                 schema: input_schema::<CaptionsArgs>(),
+            },
+            Tool {
+                name: "voices",
+                description: "The voices that can speak a script: name, how it sounds, languages (most speak Filipino and English), and state. ready speaks now, offline and free. download needs one download of that many bytes, which only the person can agree to. needs_key needs the person's own key. Gemini and ElevenLabs voices send the script to those companies and may charge the person, so use one only when they ask for it. higgsfield has the names of more voices when it is connected: they get the script and cost credits, so use one only when the person asks for it, as voice=\"higgsfield:NAME\". credit is what a published video owes the maker.",
+                schema: json!({ "type": "object", "properties": {} }),
+            },
+            Tool {
+                name: "say",
+                description: "Speak text with a voice from voices and add it to the project as a voice-over, one undo step. Write it the way it should be said; numbers, dates and pesos are read out by themselves, and an empty line is a longer pause. captions=true adds captions in its exact words. at is the start in seconds (default: after the last voice-over). If the voice still needs a download, this stops and names the size: ask the person, and only after their yes call it again with download=true. A voice of Higgsfield stops the same way with its price: ask, and after their yes call it again with that number as credits, which works only where the user lets agents spend. Returns the clip id, start, length, and in review the sentences a person should listen to. You cannot hear it, so never say how it sounds.",
+                schema: input_schema::<crate::speak_cmd::SayArgs>(),
             },
             Tool {
                 name: "note",
@@ -249,16 +341,16 @@ fn tools() -> &'static [Tool] {
             Tool {
                 name: "undo",
                 description: "Undo the last change to the project.",
-                schema: input_schema::<ProjectArg>(),
+                schema: input_schema::<UndoArgs>(),
             },
             Tool {
                 name: "redo",
                 description: "Restore the change replaced by the last undo.",
-                schema: input_schema::<ProjectArg>(),
+                schema: input_schema::<UndoArgs>(),
             },
             Tool {
                 name: "skills_search",
-                description: "Search the skills catalog synced from awesome-claude-video-skills (refreshes itself when stale). Installing one is the user's step: Manage skills in Studio, or `veecut skills install REPO` in their terminal.",
+                description: "Search the skills catalog synced from awesome-claude-video-skills (refreshes itself when stale). Installing one is the user's step: Settings > Styles in Studio, or `veecut skills install REPO` in their terminal.",
                 schema: input_schema::<SkillsSearchArgs>(),
             },
             Tool {
@@ -322,17 +414,17 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "generate_models",
-                description: "List Higgsfield models for media=image or video. With model, also return that model's parameter schema. No generation, upload or credit spend.",
+                description: "List Higgsfield models for media=image, video, song or sound. With model, also return that model's parameter schema. No generation, upload or credit spend.",
                 schema: input_schema::<GenerateModelsArgs>(),
             },
             Tool {
                 name: "generate_quote",
-                description: "Quote Higgsfield image/video generation without creating a job. Returns credits and resolved model/params. Tell the human the price and get approval before generate. IMPORTANT: start_image is uploaded to Higgsfield even for a quote; ask before sending it. Only picture/video files confined to this workspace are accepted.",
+                description: "Quote what Higgsfield asks for a picture, a video, a song or a sound without creating a job. Returns credits and resolved model/params. Tell the human the price and get approval before generate. IMPORTANT: start_image is uploaded to Higgsfield even for a quote; ask before sending it. Only picture/video files confined to this workspace are accepted.",
                 schema: input_schema::<GenerateQuoteArgs>(),
             },
             Tool {
                 name: "generate",
-                description: "Create AI-generated media with Higgsfield after the human approves generate_quote's price. Refused unless the user lets agents spend (agents_may_spend in higgsfield_status). credits is required and checked against a fresh quote and spending limits. start_image is uploaded to Higgsfield: obtain upload permission first. Returns status=done with path/credits/media, or running with job_id. add_to_project imports into Files; at also places on B-roll. Integer wait_seconds defaults to 120, range 1..600.",
+                description: "Create AI-generated media with Higgsfield after the human approves generate_quote's price. Refused unless the user lets agents spend (agents_may_spend in higgsfield_status). credits is required and checked against a fresh quote and spending limits. start_image is uploaded to Higgsfield: obtain upload permission first. Returns status=done with path/credits/media, or running with job_id. add_to_project imports into Files; at also puts it in the edit. Integer wait_seconds defaults to 120, range 1..600.",
                 schema: {
                     let mut schema = input_schema::<GenerateArgs>();
                     schema["properties"]["at"]["exclusiveMaximum"] = json!(86_400);
@@ -373,18 +465,44 @@ fn project_call<T: DeserializeOwned>(
     run: impl FnOnce(&Ctx, T) -> Result<Out>,
 ) -> Result<Out> {
     let args = parse(args)?;
-    run(&Ctx::open(workspace)?, args)
+    run(&open(workspace)?, args)
+}
+
+/// The workspace of this server. No tool can choose it: that is for the person who set it up.
+fn open(workspace: Option<&Path>) -> Result<Ctx> {
+    let start = match workspace {
+        Some(named) => named.to_path_buf(),
+        None => std::env::current_dir()?,
+    };
+    if veecut_engine::workspace::Workspace::open(&start).is_err() {
+        bail!(
+            "VeeCut was started in {}, which is no VeeCut workspace. No tool can change that. Ask the user to put the folder of their videos in your MCP settings, \"args\": [\"mcp\", \"--workspace\", \"/their/videos\"], and to start you again. In VeeCut Studio, Connections adds that entry by itself.",
+            start.display()
+        );
+    }
+    Ctx::open(workspace)
 }
 
 /// The one place a tool's output path is resolved: inside the workspace, never in inbox/ where
 /// originals stay unchanged, and never a file VeeCut or a project needs (`Workspace::check_output`).
 fn mcp_write_path(ctx: &Ctx, path: &Path) -> Result<PathBuf> {
-    let out = ctx.workspace_path(path)?;
+    // The server can have been started anywhere, so a relative path starts at the workspace.
+    let out = ctx.workspace_path(&ctx.ws.root.join(path))?;
     if out.starts_with(resolved(&ctx.ws.inbox())?) {
         bail!("MCP tools never write into inbox/; omit out to use the default place");
     }
     ctx.ws.check_output(&out)?;
     Ok(out)
+}
+
+/// Text a tool takes as such or as the name of a text file, which has to be in the workspace.
+fn mcp_text(ctx: &Ctx, text: String) -> Result<String> {
+    let named = Path::new(&text).to_path_buf();
+    let places = [ctx.ws.root.join(&named), ctx.ws.inbox().join(&named), named];
+    match places.iter().find(|place| place.is_file()) {
+        Some(file) => Ok(ctx.workspace_path(file)?.display().to_string()),
+        None => Ok(text),
+    }
 }
 
 fn validate_args(name: &str, args: &Value) -> Result<()> {
@@ -483,13 +601,22 @@ fn generation_job(
     start_image: Option<PathBuf>,
     project: Option<&(PathBuf, Project)>,
 ) -> Result<Job> {
+    let media: Media = args.media.into();
+    let mut params = args.params;
+    if media == Media::Song
+        && let Some((_, project)) = project
+    {
+        params
+            .entry("duration".into())
+            .or_insert_with(|| generate::song_seconds(project).to_string());
+    }
     let mut job = generate::prepare_job(
         hf,
-        args.media.into(),
+        media,
         args.model.as_deref(),
         &args.prompt,
         start_image,
-        args.params,
+        params,
         project.map(|(_, project)| &project.canvas),
     )?;
     job.project = project.map(|(dir, _)| dir.display().to_string());
@@ -556,7 +683,11 @@ fn generation_result(
                 generated.credits,
                 generated.job_id,
                 match &asset {
-                    Some(asset) if at.is_some() => format!(" Added {asset} to B-roll."),
+                    Some(asset) if at.is_some() => match generated.media {
+                        Media::Song => format!(" {asset} plays under the whole edit."),
+                        Media::Sound => format!(" Added {asset} as a sound."),
+                        _ => format!(" Added {asset} to B-roll."),
+                    },
                     Some(asset) => format!(" Imported {asset} into Files."),
                     None => String::new(),
                 }
@@ -578,32 +709,29 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
     validate_args(name, args)?;
     let ws = workspace.as_deref();
     let mut progress = |msg: &str| {
-        let _ = writeln!(std::io::stderr(), "veecut: {msg}");
+        if crate::worth_a_line(msg) {
+            let _ = writeln!(std::io::stderr(), "veecut: {msg}");
+        }
     };
     match name {
         "status" => project_call(ws, args, Ctx::status),
         "add" => project_call(ws, args, Ctx::add),
+        "music" => project_call(ws, args, Ctx::music),
         "relink" => project_call(ws, args, |ctx, mut args: RelinkArgs| {
             args.folders = args
                 .folders
                 .iter()
-                .map(|folder| ctx.workspace_path(folder))
+                .map(|folder| ctx.workspace_path(&ctx.ws.root.join(folder)))
                 .collect::<Result<_>>()?;
             ctx.relink(args)
         }),
         "copy_project" => project_call(ws, args, Ctx::copy),
         "edit" => project_call(ws, args, |ctx, mut args: EditArgs| {
-            let copy = args
-                .copy
-                .as_deref()
-                .filter(|copy| Path::new(copy).is_file())
-                .map(|copy| ctx.workspace_path(Path::new(copy)))
-                .transpose()?;
-            if let Some(file) = copy {
-                args.copy = Some(file.display().to_string());
-            }
+            args.copy = args.copy.map(|c| mcp_text(ctx, c)).transpose()?;
+            args.script = args.script.map(|s| mcp_text(ctx, s)).transpose()?;
             ctx.edit(args, &mut progress)
-        }),
+        })
+        .map_err(crate::speak_cmd::ask_the_person),
         "cutout" => project_call(ws, args, |ctx, args| ctx.cutout(args, &mut progress)),
         // JSON only: never a file or standard input, which carries this protocol. One op outside an
         // array, or any of them as a JSON string, works as well.
@@ -614,6 +742,19 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
             };
             ctx.apply_ops(&ops, &args.project)
         }),
+        "actions" => project_call(ws, args, |ctx, args: ProjectArg| ctx.actions(&args)),
+        "do" => project_call(ws, args, |ctx, mut args: DoCallArgs| {
+            let ask = args.ask()?;
+            let place = Place {
+                at: args.at,
+                dry_run: args.dry_run,
+                download: args.download,
+                mcp: true,
+                ..Place::default()
+            };
+            ctx.do_it(&args.project, &ask, &place, &mut progress)
+        })
+        .map_err(crate::speak_cmd::ask_the_person),
         "schema" => {
             let mut out = schema(parse(args)?)?;
             // The text is the whole answer. Clients that show structured content as well would
@@ -637,6 +778,12 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
         "transcript_search" => project_call(ws, args, Ctx::transcript_search),
         "cut_phrase" => project_call(ws, args, Ctx::cut_phrase),
         "captions" => project_call(ws, args, Ctx::captions),
+        "voices" => crate::speak_cmd::voices(ws, Default::default()),
+        "say" => project_call(ws, args, |ctx, mut args: crate::speak_cmd::SayArgs| {
+            args.text = mcp_text(ctx, args.text)?;
+            ctx.say(args, &mut progress)
+        })
+        .map_err(crate::speak_cmd::ask_the_person),
         "note" => project_call(ws, args, Ctx::note),
         "undo" => project_call(ws, args, |ctx, args| ctx.undo(args, false)),
         "redo" => project_call(ws, args, |ctx, args| ctx.undo(args, true)),
@@ -737,7 +884,7 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
             let next = if Config::load()?.higgsfield.agents_may_spend {
                 "Tell the human the price and get approval before calling generate with these credits and the same inputs."
             } else {
-                "Agents may not spend credits here: tell the human the price and ask them to generate it in Studio's Generate tab or with `veecut generate`."
+                "Agents may not spend credits here: tell the human the price and ask them to generate it in Studio's Media > Generate or with `veecut generate`."
             };
             Ok(Out::new(
                 format!(
@@ -837,12 +984,249 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
     }
 }
 
+/// Commands that are a tool of their own.
+const TOOL_COMMANDS: [(&str, &str); 2] = [
+    ("veecut do --list", "actions"),
+    ("veecut skills list --installed", "skills_installed"),
+];
+
+/// What a command is called as a tool, where that is another name.
+const TOOL_NAMES: [(&str, &str); 3] = [
+    ("find", "find_footage"),
+    ("fetch", "fetch_footage"),
+    ("copy", "copy_project"),
+];
+
+/// What an option is called as an input, where that is another name.
+const INPUT_NAMES: [(&str, &str); 3] = [
+    ("p", "project"),
+    ("in", "folders"),
+    ("add", "add_to_project"),
+];
+
+/// The input that the word `-p` or `--kind` stands for.
+fn input_name(word: &str) -> Option<String> {
+    let option = match word {
+        "-p" => "p",
+        word => word.strip_prefix("--")?,
+    };
+    let known = INPUT_NAMES.iter().find(|(name, _)| *name == option);
+    Some(known.map_or_else(|| option.replace('-', "_"), |(_, input)| (*input).into()))
+}
+
+/// The input a command takes without a name.
+fn unnamed(tool: &str) -> Option<&'static str> {
+    Some(match tool {
+        "edit" | "add" => "files",
+        "do" => "request",
+        "cut_phrase" | "transcript_search" => "phrase",
+        "say" => "text",
+        "music" | "skills_check" | "skills_apply" => "name",
+        "status" | "actions" => "project",
+        "schema" => "op",
+        "find_footage" => "idea",
+        "fetch_footage" => "item",
+        "generate_wait" => "job_id",
+        _ => return None,
+    })
+}
+
+/// "veecut captions --rebuild" as the call that does the same: `captions {"rebuild":true}`. None for
+/// a command without a tool, or with something the tool does not take: those are for a person.
+fn as_call(command: &str) -> Option<String> {
+    if let Some((_, tool)) = TOOL_COMMANDS.iter().find(|(known, _)| *known == command) {
+        return Some((*tool).into());
+    }
+    let mut words = Vec::new();
+    let (mut word, mut quote) = (None::<String>, None);
+    for c in command.chars() {
+        match quote {
+            Some(open) if open == c => quote = None,
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            None if c.is_whitespace() => words.extend(word.take()),
+            _ => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    let mut words = words
+        .into_iter()
+        .skip_while(|word| word == "veecut")
+        .peekable();
+    let mut name = words.next()?.replace('-', "_");
+    if name == "skills" || name == "generate" && words.peek().is_some_and(|word| word == "wait") {
+        name = format!("{name}_{}", words.next()?);
+    }
+    if let Some((_, tool)) = TOOL_NAMES.iter().find(|(command, _)| *command == name) {
+        name = (*tool).into();
+    }
+    let tool = tools().iter().find(|tool| tool.name == name)?;
+    let fields = tool.schema["properties"].as_object()?;
+    let is = |field: &str, kind: &str| match &fields[field]["type"] {
+        Value::Array(kinds) => kinds.iter().any(|one| one == kind),
+        one => one == kind,
+    };
+    let mut input = serde_json::Map::new();
+    let mut give = |field: &str, value: String| {
+        let value = match value.parse::<f64>() {
+            Ok(number) if is(field, "number") => json!(number),
+            Ok(number) if is(field, "integer") => json!(number as i64),
+            _ => Value::String(value),
+        };
+        if is(field, "array") {
+            let list = input.entry(field).or_insert_with(|| json!([]));
+            list.as_array_mut().expect("made a list").push(value);
+        } else if let Some(Value::String(before)) = input.get_mut(field) {
+            // Words of a request nobody put in quotes.
+            *before = format!("{before} {}", value.as_str().unwrap_or_default());
+        } else {
+            input.insert(field.into(), value);
+        }
+    };
+    let mut inputs = serde_json::Map::new();
+    let (mut switches, mut action) = (Vec::new(), None);
+    while let Some(word) = words.next() {
+        if word == "--json" {
+            continue;
+        }
+        let flag = input_name(&word);
+        match flag {
+            Some(flag) if !fields.contains_key(&flag) => return None,
+            Some(flag) if is(&flag, "boolean") => switches.push(flag),
+            Some(flag) if is(&flag, "array") => {
+                while let Some(value) = words.next_if(|word| !word.starts_with("--")) {
+                    give(&flag, value);
+                }
+            }
+            Some(flag) => give(&flag, words.next()?),
+            None if name == "do" && actions::find(&word).is_some() => action = Some(word),
+            None => match word.split_once('=') {
+                Some((id, value)) if name == "do" => {
+                    inputs.insert(id.into(), value.into());
+                }
+                _ => give(unnamed(tool.name)?, word),
+            },
+        }
+    }
+    input.extend(switches.into_iter().map(|flag| (flag, Value::Bool(true))));
+    input.extend(action.map(|action| ("action".into(), Value::String(action))));
+    if !inputs.is_empty() {
+        input.insert("inputs".into(), Value::Object(inputs));
+    }
+    Some(match input.is_empty() {
+        true => name,
+        false => format!("{name} {}", Value::Object(input)),
+    })
+}
+
+/// `text`, which was written for the command line, for somebody who has the tools and may have no
+/// shell: a command becomes the call that does the same, and an option the input of that name. A
+/// line about the person's own terminal stays.
+fn for_tools(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        if line.contains("terminal") {
+            out.push_str(line);
+            continue;
+        }
+        for (at, part) in line.split('`').enumerate() {
+            if at > 0 {
+                out.push('`');
+            }
+            if at % 2 == 1 {
+                out.push_str(&code_for_tools(part));
+                continue;
+            }
+            // "This works: veecut edit a.mp4 --kind vlog", also on a line of its own.
+            let (words, command) = match part.find(": veecut ") {
+                _ if at == 0 && part.starts_with("veecut ") => ("", part),
+                Some(at) => part.split_at(at + 2),
+                None => (part, ""),
+            };
+            for (at, word) in words.split(' ').enumerate() {
+                if at > 0 {
+                    out.push(' ');
+                }
+                let end = word.find(|c: char| !c.is_ascii_lowercase() && c != '-');
+                let (option, rest) = word.split_at(end.unwrap_or(word.len()));
+                match input_name(option) {
+                    // What somebody said or called a file is no option.
+                    Some(name) if is_input(&name) => out.push_str(&format!("`{name}`{rest}")),
+                    _ => out.push_str(word),
+                }
+            }
+            let end = command.trim_end().len();
+            match as_call(&command[..end]) {
+                Some(call) if !command.is_empty() => {
+                    out.push_str(&format!("`{call}`{}", &command[end..]));
+                }
+                _ => out.push_str(command),
+            }
+        }
+    }
+    out
+}
+
+/// Whether a tool takes an input of this name.
+fn is_input(name: &str) -> bool {
+    let mut tools = tools().iter();
+    tools.any(|tool| tool.schema["properties"].get(name).is_some())
+}
+
+/// What stands between two backticks: a command, an option with its value, or an input of `do` as
+/// it is typed.
+fn code_for_tools(code: &str) -> String {
+    let typed = |(name, value): (&str, &str)| {
+        let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '_');
+        (plain && !value.contains(' ')).then(|| json!({ "inputs": { name: value } }).to_string())
+    };
+    let option = || {
+        let (option, value) = code.split_once(' ')?;
+        let name = input_name(option).filter(|name| is_input(name))?;
+        Some(json!({ name: value }).to_string())
+    };
+    match () {
+        () if code.starts_with("veecut ") => as_call(code),
+        () if code.starts_with("--") => option(),
+        () => code.split_once('=').and_then(typed),
+    }
+    .unwrap_or_else(|| code.to_owned())
+}
+
+/// The same for the sentences in an answer's data. Names, words and paths stay as they are.
+fn sentences_for_tools(data: &mut Value) {
+    fn translate(value: &mut Value) {
+        match value {
+            Value::String(text) => *text = for_tools(text),
+            Value::Array(texts) => texts.iter_mut().for_each(translate),
+            _ => {}
+        }
+    }
+    match data {
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                match name.as_str() {
+                    "summary" | "review" | "left_out" => translate(value),
+                    _ => sentences_for_tools(value),
+                }
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(sentences_for_tools),
+        _ => {}
+    }
+}
+
 fn tool_result(out: Result<Out>) -> Value {
     match out {
-        Ok(out) => {
-            let mut content = vec![
-                json!({ "type": "text", "text": if out.text.is_empty() { "done".to_string() } else { out.text } }),
-            ];
+        Ok(mut out) => {
+            sentences_for_tools(&mut out.json);
+            let text = match out.text.is_empty() {
+                true => "done".into(),
+                false => for_tools(&out.text),
+            };
+            let mut content = vec![json!({ "type": "text", "text": text })];
             if let Some(png) = out.png {
                 content.push(json!({ "type": "image", "data": base64::engine::general_purpose::STANDARD.encode(png), "mimeType": "image/png" }));
             }
@@ -855,7 +1239,8 @@ fn tool_result(out: Result<Out>) -> Value {
             result
         }
         Err(e) => {
-            json!({ "content": [{ "type": "text", "text": format!("{e:#}") }], "isError": true })
+            let text = for_tools(&crate::fix_cmd::printed(&e));
+            json!({ "content": [{ "type": "text", "text": text }], "isError": true })
         }
     }
 }
@@ -878,9 +1263,9 @@ fn handle(
             };
             Ok(json!({
                 "protocolVersion": version,
-                "capabilities": { "tools": { "listChanged": false } },
+                "capabilities": { "tools": { "listChanged": false }, "prompts": { "listChanged": false } },
                 "serverInfo": { "name": "veecut", "title": "VeeCut Studio", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "VeeCut edits the user's videos in this workspace. Call `status` first. `edit` runs a recipe and renders a draft unless no_render=true; `ops` makes precise changes; `render` makes the next draft; `frame`/`frames` let you look at the result. Never modify inbox/. Ask before paid services. For Higgsfield, quote first, tell the human the price and get approval before generate. A start image is uploaded to Higgsfield even for a quote: ask before sending it. No other uploads or publishing. Never request or handle tokens."
+                "instructions": "VeeCut edits the user's videos in this workspace. `edit` runs a recipe on a recording and renders a draft unless no_render=true; new clips of a long recording are made with it too (`kind` clips, `about` the words said in them). For a change to an edit, try `do` first with the user's own words: it needs no ids, times or `status`, and changes nothing when it does not understand. To remove spoken words use `cut_phrase` with the exact words. For anything else use `ops`: `status` has the ids and values, `schema` every op with its fields. `actions` says what would help most and lists what `do` can do. `render` makes the next draft; `frame`/`frames` let you look at the result. Never modify inbox/. Ask before paid services. For Higgsfield, quote first, tell the human the price and get approval before generate. A start image is uploaded to Higgsfield even for a quote: ask before sending it. No other uploads or publishing. Never request or handle tokens."
             }))
         }
         "ping" => Ok(json!({})),
@@ -909,10 +1294,99 @@ fn handle(
             Ok(tool_result(call(workspace, name, &args)))
         }
         "resources/list" => Ok(json!({ "resources": [] })),
-        "prompts/list" => Ok(json!({ "prompts": [] })),
+        "prompts/list" => Ok(json!({
+            "prompts": PROMPTS.iter().map(|p| json!({ "name": p.name, "title": p.title, "description": p.description })).collect::<Vec<_>>()
+        })),
+        "prompts/get" => {
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let prompt = PROMPTS.iter().find(|p| p.name == name).ok_or_else(|| {
+                (
+                    -32602,
+                    format!("no prompt {name:?}; prompts/list shows them"),
+                )
+            })?;
+            Ok(json!({
+                "description": prompt.description,
+                "messages": [{ "role": "user", "content": { "type": "text", "text": prompt.text } }]
+            }))
+        }
         _ => Err((-32601, format!("method not found: {method}"))),
     }
 }
+
+/// A ready request a client can offer as a button or a slash command.
+struct Prompt {
+    name: &'static str,
+    title: &'static str,
+    description: &'static str,
+    text: &'static str,
+}
+
+const PROMPTS: &[Prompt] = &[
+    Prompt {
+        name: "first_edit",
+        title: "Edit my video",
+        description: "Turns the newest recording in inbox/ into a finished draft",
+        text: "Edit the newest video in inbox/ with VeeCut. Pick the kind that fits, show me the draft, and tell me in a few short lines what you did and what I should check.",
+    },
+    Prompt {
+        name: "whats_next",
+        title: "What would make it better?",
+        description: "Suggests the best next steps for this edit",
+        text: "Call VeeCut's `actions` and tell me the three changes that would help this edit most, with their numbers. Do the ones I pick with `do`.",
+    },
+    Prompt {
+        name: "tighten",
+        title: "Cut the pauses",
+        description: "Removes silences, repeated takes and ums",
+        text: "Cut the pauses and the retakes in my VeeCut edit with `do`, then tell me how much shorter it got.",
+    },
+    Prompt {
+        name: "thirty_seconds",
+        title: "Make it 30 seconds",
+        description: "Keeps the strongest lines",
+        text: "Make my VeeCut edit 30 seconds with `do`, keeping the strongest lines. Then show me frames of the result.",
+    },
+    Prompt {
+        name: "big_captions",
+        title: "Big yellow captions",
+        description: "Restyles the captions for TikTok and Reels",
+        text: "Give my VeeCut edit big yellow captions with `do`, then show me a frame.",
+    },
+    Prompt {
+        name: "hook",
+        title: "Add a hook",
+        description: "Opens with a line that makes people stay",
+        text: "Suggest three short hooks for my VeeCut edit from what I say in it. When I pick one, add it with `do`: add hook “…”.",
+    },
+    Prompt {
+        name: "music",
+        title: "Add music",
+        description: "Plays under the voice, quieter while someone talks",
+        text: "Add music to my VeeCut edit with `do`. It must be quieter while I talk and must not make the video longer.",
+    },
+    Prompt {
+        name: "show_picture",
+        title: "Show a picture",
+        description: "Puts a picture beside the speaker while a line is said",
+        text: "Put a picture in my VeeCut edit while I say a certain line, beside my face. Ask me which file and which words, then use `do` with picture_here and show me a frame.",
+    },
+    Prompt {
+        name: "other_shape",
+        title: "Vertical, square or wide",
+        description: "Makes a copy in another shape",
+        text: "Make another shape of my VeeCut edit. Ask me which: 9:16, 1:1, 4:5 or 16:9. Use `copy_project`, change the copy with `do`, and show me frames.",
+    },
+    Prompt {
+        name: "check_and_export",
+        title: "Check and export",
+        description: "Finds problems, then renders the final",
+        text: "Check my VeeCut edit with `do` check_video and fix what you can. Tell me what is left. When I say it is fine, render the final.",
+    },
+];
 
 /// A message that is not a request the server can answer by id.
 fn invalid_request() -> Value {
@@ -979,8 +1453,10 @@ fn reply(workspace: &Option<PathBuf>, line: &[u8]) -> Option<Value> {
 pub fn serve(workspace: Option<PathBuf>) -> Result<()> {
     // Whoever calls these tools is an agent, also when VeeCut did not start it (and some agents
     // pass their MCP servers no environment), so what an agent run may not do is refused here too.
-    // SAFETY: `veecut mcp` has started no threads yet.
-    unsafe { std::env::set_var(AGENT_RUN_ENV, "1") };
+    if !in_agent_run() {
+        // SAFETY: `veecut mcp` has started no threads yet.
+        unsafe { std::env::set_var(AGENT_RUN_ENV, OUTSIDE_AGENT) };
+    }
     let mut stdout = std::io::stdout().lock();
     for line in std::io::stdin().lock().split(b'\n') {
         if let Some(message) = reply(&workspace, &line?) {
@@ -995,6 +1471,155 @@ pub fn serve(workspace: Option<PathBuf>) -> Result<()> {
 mod tests {
     use super::*;
     use veecut_engine::project::Project;
+
+    #[test]
+    fn do_takes_words_or_an_action_and_prompts_can_be_read() {
+        let (_temp, ctx, dir) = crate::commands::tests::speech_project();
+        let workspace = Some(ctx.ws.root.clone());
+        let load = || Project::load(&dir.join("project.json")).unwrap();
+        let before = load();
+        for args in [
+            json!({}),
+            json!({"request": "cut the pauses", "action": "cut_pauses"}),
+            json!({"request": "cut the pauses", "inputs": {"words": "Hi"}}),
+            json!({"action": "cut_silence"}),
+            json!({"action": "add_title", "inputs": {"words": "Hi"}}),
+            json!({"request": "make it feel like a Wes Anderson film"}),
+            json!({"action": "add_title", "text": "Hi"}),
+        ] {
+            assert!(call(&workspace, "do", &args).is_err(), "{args}");
+        }
+        // What to call instead, and not a command for a terminal.
+        let middle = json!({"request": "cut the middle"});
+        let error = format!("{:#}", call(&workspace, "do", &middle).err().unwrap());
+        let instead = "Try `do` with {\"request\":\"cut 0:0";
+        assert!(
+            error.contains(instead) && !error.contains("veecut do"),
+            "{error}"
+        );
+        assert_eq!(load(), before);
+        // Numbers may come as numbers, and inputs go with words too.
+        for args in [
+            json!({"action": "add_title", "inputs": {"text": "Hi", "at": 2, "seconds": 1.5}}),
+            json!({"request": "add a title \"Hi\" at 0:06", "inputs": {"at": 5, "seconds": 1.5}}),
+        ] {
+            call(&workspace, "do", &args).unwrap();
+            let after = load();
+            let mut items = after.tracks.iter().flat_map(|t| &t.items);
+            let title = items.find(|i| i.start == args["inputs"]["at"].as_f64().unwrap());
+            assert_eq!(title.unwrap().duration, 1.5, "{args}");
+        }
+
+        let list = handle(&None, "prompts/list", &Value::Null).unwrap();
+        let prompts = list["prompts"].as_array().unwrap();
+        assert_eq!(prompts.len(), 10);
+        for prompt in prompts {
+            let got = handle(&None, "prompts/get", &json!({"name": prompt["name"]})).unwrap();
+            assert!(got["messages"][0]["content"]["text"].is_string());
+        }
+        assert!(handle(&None, "prompts/get", &json!({"name": "nope"})).is_err());
+    }
+
+    #[test]
+    fn what_was_written_for_a_shell_names_the_tools() {
+        for (shell, tools) in [
+            (
+                "It is gone. `veecut undo` takes it back.",
+                "It is gone. `undo` takes it back.",
+            ),
+            (
+                "`veecut do add_hook text=\"Your words\"` adds one.",
+                "`do {\"action\":\"add_hook\",\"inputs\":{\"text\":\"Your words\"}}` adds one.",
+            ),
+            (
+                "Give it with --music FILE, or `veecut captions --rebuild -p talk`.",
+                "Give it with `music` FILE, or `captions {\"project\":\"talk\",\"rebuild\":true}`.",
+            ),
+            (
+                "Music is missing\nThis works: veecut edit 'inbox/our trip' b.png --kind vlog --no-render --music inbox/song.wav\n",
+                "Music is missing\nThis works: `edit {\"files\":[\"inbox/our trip\",\"b.png\"],\"kind\":\"vlog\",\"music\":\"inbox/song.wav\",\"no_render\":true}`\n",
+            ),
+            (
+                "Run `veecut cutout --at 3.50 --dur 2.00 --mega MOON`.",
+                "Run `cutout {\"at\":3.5,\"dur\":2.0,\"mega\":\"MOON\"}`.",
+            ),
+            (
+                "Run it for each:\nveecut edit a.mp4 --kind clips\nveecut edit 'b c.mp4' --kind clips",
+                "Run it for each:\n`edit {\"files\":[\"a.mp4\"],\"kind\":\"clips\"}`\n`edit {\"files\":[\"b c.mp4\"],\"kind\":\"clips\"}`",
+            ),
+            (
+                "Run `veecut generate wait job-1 -p talk --add --at 2.50`. Look in another folder with --in DIR.",
+                "Run `generate_wait {\"add_to_project\":true,\"at\":2.5,\"job_id\":\"job-1\",\"project\":\"talk\"}`. Look in another folder with `folders` DIR.",
+            ),
+            (
+                "For something else add --kind, for example `--kind promo`.",
+                "For something else add `kind`, for example `{\"kind\":\"promo\"}`.",
+            ),
+            (
+                "For a song of your own add `file=SONG`.",
+                "For a song of your own add `{\"inputs\":{\"file\":\"SONG\"}}`.",
+            ),
+            (
+                "`veecut skills list --installed` shows what is; run `veecut find \"IDEA\"` first",
+                "`skills_installed` shows what is; run `find_footage {\"idea\":\"IDEA\"}` first",
+            ),
+        ] {
+            assert_eq!(for_tools(shell), tools);
+        }
+        // What only the person can do stays a command for the person.
+        for own in [
+            "The user can run `veecut connect claude --login`.",
+            "They run `veecut sources --approve asset-4`.",
+            "or run `veecut say` with --download in their own terminal",
+        ] {
+            assert_eq!(for_tools(own), own);
+        }
+        // Something somebody said is not an option.
+        assert_eq!(for_tools("well --you know a = b"), "well --you know a = b");
+        // An agent may read the data instead of the text.
+        let mut data = json!({"name": "`veecut undo`", "tracks": [{"left_out": "`veecut status --captions` lists them"}], "summary": ["Add --kind"]});
+        sentences_for_tools(&mut data);
+        let said = json!({"name": "`veecut undo`", "tracks": [{"left_out": "`status {\"captions\":true}` lists them"}], "summary": ["Add `kind`"]});
+        assert_eq!(data, said);
+    }
+
+    #[test]
+    fn a_missing_file_over_mcp_is_answered_with_the_call_that_works() {
+        if veecut_engine::media::ffprobe().is_err() {
+            return;
+        }
+        let (_temp, ctx, _dir) = crate::commands::tests::speech_project();
+        std::fs::create_dir_all(ctx.ws.inbox()).unwrap();
+        std::fs::write(ctx.ws.inbox().join("words.txt"), "Sun\nSea\n").unwrap();
+        let args = json!({"files": ["inbox/words.txt"], "kind": "music-video"});
+        let result = tool_result(call(&Some(ctx.ws.root.clone()), "edit", &args));
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert_eq!(result["isError"], true, "{text}");
+        assert!(!text.contains("veecut "), "{text}");
+        let call = text.split("`edit ").nth(1).expect(text);
+        let call = call.split('`').next().unwrap();
+        let call: Value = serde_json::from_str(call).unwrap();
+        assert_eq!(call["kind"], "music-video");
+        validate_args("edit", &call).unwrap();
+    }
+
+    /// The note Studio sends, this server and the skill are read by the same agents.
+    #[test]
+    fn every_guide_names_the_simplest_way_first() {
+        let hello = handle(&None, "initialize", &json!({})).unwrap();
+        let hello = hello["instructions"].as_str().unwrap().replace('`', "");
+        let skill = include_str!("../../veecut-engine/skill/SKILL.md");
+        let skill = skill.split("## Notes from VeeCut Studio").nth(1).unwrap();
+        let note = veecut_engine::agent::studio_prompt(Path::new("p"), "", None, &[], None);
+        for (guide, [first, then, last]) in [
+            (hello.as_str(), ["try do first", "cut_phrase", "use ops"]),
+            (skill, ["veecut do ", "veecut cut-phrase", "veecut ops"]),
+            (&note, ["veecut do ", "veecut cut-phrase", "veecut ops"]),
+        ] {
+            let at = |way: &str| guide.find(way).unwrap_or_else(|| panic!("{way}: {guide}"));
+            assert!(at(first) < at(then) && at(then) < at(last), "{guide}");
+        }
+    }
 
     #[test]
     fn generation_schemas_and_validation_refuse_unsafe_arguments() {
@@ -1474,8 +2099,11 @@ mod tests {
         };
         let list = reply(json!({}));
         let size = list.to_string().len();
-        assert!(size < 7_000, "{size} bytes");
+        assert!(size < 8_000, "{size} bytes");
         assert!(list.get("structuredContent").is_none(), "{list}");
+        // The short form of a caption's words, or an agent works out a time for each of them.
+        let text = list["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(r#"{"words":""#), "{text}");
         let one = reply(json!({"op": "trim"}));
         let text = one["content"][0]["text"].as_str().unwrap();
         let op: Value = serde_json::from_str(text).unwrap();

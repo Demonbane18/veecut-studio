@@ -23,7 +23,7 @@ veecut edit inbox/ep7-cam-a.mp4 inbox/ep7-cam-b.mp4 --kind podcast --voice inbox
 - Makes a 16:9 project and transcribes the speech (the `--voice` file when given, else the first camera).
 - Cuts pauses over 0.8 s with the natural pace (over 0.25 s when the style pace is `tight`), and stutters, false starts and high-confidence retakes, keeping the last take.
 - One camera: gentle 1.08x punch-ins about every 8 s.
-- Two to four cameras, each with its own sound: syncs them by sound, then cuts to whoever is speaking, with shots of at least 2 s. One continuous voice track plays under the edit (the `--voice` recording, or the first camera's sound), and the camera sound is muted.
+- Two to four cameras, each with its own sound: syncs them by sound, then cuts to whoever is speaking, with shots of at least 2 s. `veecut do switch_camera camera=speaker` does that again, and `camera=turns every=0:10` goes back and forth. One continuous voice track plays under the edit (the `--voice` recording, or the first camera's sound), and the camera sound is muted.
 - Uses each `--broll` file once as a full-frame cutaway of at most 3 s, muted, at a sentence start after the first 3 s, spread evenly; stills get a slow push-in.
 - Adds captions in the style's mode, moved off the face, a ducked music bed only as the style asks, and sound effects on text unless the style is `voice_only`.
 - Renders `outbox/<slug>-v1.mp4` and checks it.
@@ -48,16 +48,19 @@ From the podcast and interview recipe in [kmilo93sd/agent-video-editor](https://
 
 ## Common notes
 
+Try `veecut do "THE NOTE"` first, in the user's own words. The rows below are what it understands, or what to do when it says it cannot.
+
 | Note | Fix |
 | --- | --- |
-| "Stay on me here", "wrong camera" | Swap the camera on that clip: patch its `asset` to the other camera and shift `src_in` by the difference between the two cameras' offsets. The edit summary lists them, for example `offsets [0.0, 1.52] s` in the same order as the camera files. A clip on the first camera at `src_in` 40.0 becomes `{"op":"patch","item":"clip-12","patch":{"asset":"asset-2","src_in":41.52}}`. Check with `veecut frame --at T`. |
+| "Stay on me here", "wrong camera" | `veecut do switch_camera camera=other from=0:40 to=0:52`, or `camera=2` for a certain one. It keeps the lips in time. By hand: patch the clip's `asset` to the other camera and move `src_in` by the difference between the `offset`s that `veecut status --json` has with the cameras under `assets`. |
 | "Keep more of the pauses" | With the natural pace the recipe already keeps pauses up to 0.8 s; check that the style pace is not `tight`. With one camera and no `--voice`, `trim` the clip before the pause outward. With a separate voice track, trim the main clip outward (that makes room on every track), then trim the voice clip that ends at the same moment outward by the same amount so the voice fills it. |
-| "Add our names" | `{"op":"add_text","text":"Ana Reyes\nHost","start":3.0,"duration":4.0,"preset":"lower_third"}` |
+| "Add our names" | `veecut do name_tag name="Ana Reyes" role=Host at=0:03` |
+| "Blur my background", "Smooth my skin", "Remove my background" | `veecut do "blur the background"`, `veecut do "smooth my skin"`, `veecut do remove_background file=PICTURE` or `color=#FFFFFF`. `strength=off` takes the first two off; `from=0:05 to=0:10` keeps them to a part. |
 | "Add chapters" | A `card` text at each topic start, and list the times for the YouTube description from `veecut transcript` |
 | "Cold open" | Insert the strongest exchange at the start: `add_clip` of that camera piece on `main` with `"index":0` (later items on every track move along), then the matching voice piece on the `voice` track with `"start":0`. The voice `src_in` is the speech time from `veecut transcript`; the picture's `src_in` is that time plus the camera's offset. Check with `veecut frames`. If it gets fiddly, offer a separate teaser: `veecut edit SAME-FILE --kind clips --clips 1`. |
-| "No music under us talking" | `{"op":"set","path":"/tracks/4/muted","value":true}` after checking that track 4 is `music` |
+| "No music under us talking" | `veecut do "remove the music"`, or `veecut do "make the music quieter"` |
 | "Make it for podcast apps too" | After the YouTube final, `{"op":"set","path":"/audio/target_lufs","value":-16}`, then `veecut render --final --out outbox/<slug>-podcast-feed.mp4`, then set it back to -14 |
-| "Clips for Shorts" | `veecut edit SAME-FILE --kind clips --clips 5` |
+| "Clips for Shorts" | `veecut edit SAME-FILE --kind clips --clips 5`, with `--about "WORDS"` for a topic |
 
 More in `reference/editor-api.md`, relative to the loaded `SKILL.md` directory, never the workspace root.
 

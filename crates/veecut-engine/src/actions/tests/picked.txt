@@ -1,0 +1,51 @@
+# What people type with a clip picked, here the second of three, from 9 to 18 s. "This clip" is that
+# clip. What only the whole video can have done to it goes to an agent.
+trim this clip to 5 seconds | -
+cut the pauses in this clip | -
+tighten this | -
+make this shorter | -
+paikliin mo ang clip na ito | -
+trim this down | -
+delete this caption | -
+tanggalin itong caption | -
+tanggalin yung pauses sa part na to | -
+remove the captions on this clip | -
+tanggalin yung captions sa clip na ito | -
+make the captions bigger on this clip | -
+add music to this clip | -
+lagyan ng music itong clip | -
+make this clip louder | -
+make this clip cinematic | -
+make this clip vertical | -
+sync this clip to the beat | -
+delete this clip | cut_part from=9 to=18
+remove this | cut_part from=9 to=18
+slow this down | slow_motion
+slow this down by 10% | slow_motion speed=0.9
+slow this down to 20% | slow_motion speed=0.2
+make this 20% faster | speed_up speed=1.2
+bagalan ito ng 20% | slow_motion speed=0.8
+bilisan mo ito | speed_up
+bagalan mo tong clip | slow_motion
+mute this clip | mute from=9 to=18
+i-mute mo itong clip | mute from=9 to=18
+i-mute mo to | mute from=9 to=18
+mute the clip | mute from=9 to=18
+blur the background in this clip | blur_background from=9 to=18
+add a glitch to this clip | effect effect=glitch from=9 to=18
+make my voice deeper in this clip | voice_effect effect=deep from=9 to=18
+add a title "Day 1" to this clip | add_title at=9 text=Day 1
+freeze this clip | freeze at=9
+reverse this | reverse
+mirror this clip | mirror clips=this
+make this black and white | filter clips=this look=silver
+clean up the voice in this clip | clean_voice clips=this
+add a transition to this clip | transition cuts=here
+make this vertical | change_shape shape=9:16
+slow down this | slow_motion
+speed this up a bit | speed_up speed=1.25
+cut the pauses in this video | cut_pauses
+add captions to this video | add_captions
+make this reel shorter | make_shorter
+paikliin mo tong video | make_shorter
+use this song | add_music

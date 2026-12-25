@@ -12,7 +12,9 @@ use super::{
     generate, import, prepare_job, read_spend,
 };
 use crate::config;
+use crate::fix::Fix;
 use crate::project::{Canvas, Project};
+use crate::recipes;
 use crate::transcript::{Sentence, Transcript, TranscriptWord};
 use crate::workspace::Workspace;
 
@@ -44,6 +46,8 @@ pub struct Picture {
 pub struct Pictures {
     pub files: Vec<Option<Picture>>,
     pub review: Vec<String>,
+    /// The way out of some of those lines, by the line.
+    pub fixes: Vec<(String, Fix)>,
 }
 
 /// Keeps transcript sentence boundaries, subdividing long phrases for generated pictures.
@@ -343,17 +347,25 @@ pub fn pictures_for_lines_until(
     let mut pictures = Pictures {
         files: Vec::with_capacity(lines.len()),
         review: Vec::new(),
+        fixes: Vec::new(),
     };
     let mut refusal = None;
-    for (index, (line, result)) in lines.iter().zip(results).enumerate() {
+    let folder = || {
+        let name = project_dir.file_name().unwrap_or(project_dir.as_os_str());
+        name.to_string_lossy().into_owned()
+    };
+    for (line, result) in lines.iter().zip(results) {
         let note = |reason: &str| {
             format!(
-                "Picture line {} ({:.2}-{:.2}s) {:?}: {reason}",
-                index + 1,
-                line.start,
-                line.end,
+                "The picture at {} for \"{}\" is missing. {reason}",
+                recipes::clock(line.start),
                 line.text
             )
+        };
+        let fetch = |job: &str| Fix::FetchPicture {
+            job: job.into(),
+            project: folder(),
+            at: line.start,
         };
         let picture = match result {
             Some(Ok(Outcome::Done(generated))) => {
@@ -363,32 +375,31 @@ pub fn pictures_for_lines_until(
                         asset,
                     }),
                     Err(error) => {
-                        pictures.review.push(note(&format!(
-                            "job {} finished but could not be imported: {error:#}",
-                            generated.job_id
-                        )));
+                        let says = note(&format!("It was made, but could not be added: {error:#}"));
+                        pictures
+                            .fixes
+                            .push((says.clone(), fetch(&generated.job_id)));
+                        pictures.review.push(says);
                         None
                     }
                 }
             }
             Some(Ok(Outcome::Running { job_id })) => {
-                pictures.review.push(note(&format!(
-                    "Higgsfield job {job_id} is still running; resume it with `veecut generate wait {job_id}`"
-                )));
+                let says = note("Higgsfield is still making it.");
+                pictures.fixes.push((says.clone(), fetch(&job_id)));
+                pictures.review.push(says);
                 None
             }
             Some(Err(error)) => {
                 let message = match error.downcast_ref::<DownloadFailed>() {
-                    // Paid and finished: say exactly how to fetch it into this slot for free.
-                    Some(failed) => note(&format!(
-                        "Higgsfield made it, but the file did not download; fetch it (free) with `veecut generate wait {} -p {} --add --at {:.2}`",
-                        failed.job_id,
-                        project_dir.file_name().map_or_else(
-                            || project_dir.display().to_string(),
-                            |name| { name.to_string_lossy().into_owned() }
-                        ),
-                        line.start
-                    )),
+                    // Paid and finished: fetching it into this slot is free.
+                    Some(failed) => {
+                        let says = note(
+                            "Higgsfield made it, but it did not download. Fetching it again is free.",
+                        );
+                        pictures.fixes.push((says.clone(), fetch(&failed.job_id)));
+                        says
+                    }
                     None => note(&format!("{error:#}")),
                 };
                 if error.is::<SpendRefusal>() {
@@ -400,7 +411,7 @@ pub fn pictures_for_lines_until(
             }
             None => {
                 pictures.review.push(note(
-                    "not started while Higgsfield jobs remain running; resume those jobs before trying again",
+                    "It was not started, because Higgsfield is still making others. Try again when they are done.",
                 ));
                 None
             }
@@ -1280,12 +1291,14 @@ fi
                     assert_eq!(created.lines().count(), 4);
                     assert_eq!(project.assets.len(), 2);
                     assert_eq!(pictures.review.len(), 2);
-                    assert!(pictures.review[0].contains("2.00-4.00s"));
+                    assert!(pictures.review[0].contains("at 0:02"));
                     assert!(pictures.review[0].contains("line-1: rain."));
                     assert!(pictures.review[0].contains("picture-1 failed"));
-                    assert!(pictures.review[1].contains("4.00-6.00s"));
+                    assert!(pictures.review[1].contains("at 0:04"));
                     assert!(pictures.review[1].contains("line-2: traffic."));
-                    assert!(pictures.review[1].contains("picture-2 is still running"));
+                    assert!(matches!(&pictures.fixes[..],
+                        [(line, Fix::FetchPicture { job, .. })]
+                            if *line == pictures.review[1] && job == "picture-2"));
                 } else if case == "running" {
                     assert_eq!(created.lines().count(), 3);
                     assert!(project.assets.is_empty());

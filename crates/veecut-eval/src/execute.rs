@@ -16,7 +16,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::json;
 use veecut_engine::{
     agent::{self, AgentKind, Outcome, Output, Selection, Stop, Usage},
-    analyze, media,
+    derive,
     project::Canvas,
     recipes::{self, EditRequest},
     transcribe::{Provider, TranscribeOptions},
@@ -136,10 +136,10 @@ pub fn baselines(root: &Path, manifest_dir: &Path, fixtures: &[&Fixture]) -> Res
                 })
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             ensure!(!paths.is_empty(), "Recipe returned no projects");
-            let beats = if let Some(music) = req.music {
-                analyze::beats(&media::pcm_mono(&music, 16000, None)?, 16000).beats
-            } else {
-                vec![]
+            // The beats VeeCut cuts on and shows.
+            let beats = match &req.music {
+                Some(music) => derive::beats(&ws, music)?.beats,
+                None => vec![],
             };
             let baseline = Baseline {
                 fixture: fixture.id.clone(),
@@ -421,6 +421,7 @@ pub fn run(spec: RunSpec<'_>) -> Result<Row> {
         cost_usd: None,
         turns: None,
         first_request_input_tokens: None,
+        answered_by: None,
         claimed_success: false,
         claim_evidence: String::new(),
         failure_class: None,
@@ -540,7 +541,14 @@ pub fn run(spec: RunSpec<'_>) -> Result<Row> {
         let outcome = agent::run(
             &ws,
             agent,
-            &prompt,
+            agent::Request {
+                prompt: &prompt,
+                // As Studio gives the project that is open.
+                project: paths
+                    .first()
+                    .filter(|_| task.level > 1)
+                    .map(PathBuf::as_path),
+            },
             selection,
             &stop,
             &mut |event| match event {
@@ -643,6 +651,7 @@ pub fn run(spec: RunSpec<'_>) -> Result<Row> {
         }
         row.cost_usd = usage.cost_usd;
         row.turns = usage.turns;
+        row.answered_by = usage.model.clone();
     }
     (row.claimed_success, row.claim_evidence) = claim(&answer);
     let checked = match result {
@@ -667,6 +676,15 @@ pub fn run(spec: RunSpec<'_>) -> Result<Row> {
     row.pass = checked.pass;
     row.check_detail = checked.detail;
     row.evidence = checked.evidence;
+    if let (Some(asked), Some(other)) = (&selection.model, &row.answered_by)
+        && !same_model(asked, other)
+    {
+        row.invalid = true;
+        row.check_detail = format!(
+            "answered by {other}, not a trial of {asked}; {}",
+            row.check_detail
+        );
+    }
     // Keep the CLI's complete usage report next to the verdict, whatever fields it carries.
     if let (Some(usage), Some(evidence)) = (usage_evidence, row.evidence.as_object_mut()) {
         evidence.insert("usage".into(), usage);
@@ -700,6 +718,13 @@ pub fn run(spec: RunSpec<'_>) -> Result<Row> {
         row.check_detail
     );
     Ok(row)
+}
+
+/// `haiku` and `anthropic/claude-haiku-5-5` are both answered by `claude-haiku-5-5`.
+fn same_model(asked: &str, answered: &str) -> bool {
+    let name = |model: &str| model.rsplit('/').next().unwrap_or(model).to_lowercase();
+    let (asked, answered) = (name(asked), name(answered));
+    answered.contains(&asked) || asked.contains(&answered)
 }
 
 const PROBE_PROMPT: &str = "Reply with the single word OK. Do not use tools or edit files.";
@@ -774,7 +799,7 @@ fn probe(root: &Path, model: &str, seconds: u64) -> Result<Option<Probe>> {
     let outcome = agent::run(
         &ws,
         AgentKind::OpenCode,
-        PROBE_PROMPT,
+        PROBE_PROMPT.into(),
         &ladder::selection(model, None),
         &stop,
         &mut |event| match event {
@@ -890,6 +915,17 @@ fn copy_input(manifest_dir: &Path, file: &FixtureFile, inbox: &Path) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_trial_counts_for_the_model_that_answered() {
+        for asked in ["haiku", "claude-haiku-5-5", "anthropic/claude-haiku-5-5"] {
+            assert!(same_model(asked, "claude-haiku-5-5"), "{asked}");
+        }
+        assert!(!same_model(
+            "anthropic/claude-sonnet-5-6",
+            "openai-codex/gpt-6.2-sol"
+        ));
+    }
+
     #[test]
     fn timeout_policy_and_watchdog() {
         assert_eq!(timeout_seconds(1, "XL", None), 1200);

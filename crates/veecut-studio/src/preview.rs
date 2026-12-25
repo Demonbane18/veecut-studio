@@ -1,9 +1,18 @@
-//! The preview picture with its transport buttons and timecode field.
-use super::shortcuts::{Command, shortcut_tip};
+//! The player card: the picture, one row of controls, and room for the prompt box under them.
+use super::shortcuts::{Command, keys};
 use super::*;
+use crate::{
+    icons::{self, Icon},
+    kit,
+    notes::Step,
+};
+use veecut_engine::actions;
+
+/// The row under the picture.
+pub(super) const CONTROLS: f32 = 40.0;
 
 impl Studio {
-    pub(super) fn preview(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn player(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if let Some(at) = crate::inspector::take_play(&ctx) {
             if self.playback.playing {
@@ -12,43 +21,42 @@ impl Studio {
             self.seek(at);
             self.toggle_play(&ctx);
         }
+        if let Some(at) = inspector::take_seek(&ctx) {
+            self.seek(at);
+        }
+        let around = if self.expanded_preview {
+            egui::Margin::same(theme::GAP)
+        } else {
+            egui::Margin {
+                bottom: theme::GAP,
+                ..egui::Margin::ZERO
+            }
+        };
+        let margin = egui::Margin {
+            left: 8,
+            right: 8,
+            top: 8,
+            bottom: if self.expanded_preview { 0 } else { 8 },
+        };
         egui::CentralPanel::default()
-            .frame(panel_frame(ui).fill(theme::BG_APP))
+            .frame(theme::card(margin).outer_margin(around))
             .show(ui, |ui| {
                 self.drops.picture = Some(ui.max_rect());
-                if let Some(trial) = &self.style_trial {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(format!("Trying {}", trial.title))
-                                .color(theme::ACCENT),
-                        )
-                        .truncate(),
-                    )
-                    .on_hover_text(&trial.title);
-                    let (apply, cancel) = ui
-                        .horizontal(|ui| {
-                            let apply = ui.add(theme::primary("Apply")).clicked();
-                            (apply, ui.button("Cancel").clicked())
-                        })
-                        .inner;
-                    if apply || cancel {
-                        if apply {
-                            self.apply(inspector::take_draft(&ctx));
-                        }
-                        self.finish_style_trial(apply);
-                    }
-                }
+                self.trial_bar(ui);
                 let Some(doc) = &self.document else { return };
                 let project = doc.preview_project(self.style_trial.as_ref());
                 let canvas = &project.canvas;
                 let fps = canvas.fps;
                 let duration = project.duration();
-                // Narrow, the clock and Point go under the buttons.
-                let compact = ui.available_width() < 380.0;
-                let controls = if compact { 66.0 } else { 34.0 };
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let ask = if self.expanded_preview {
+                    0.0
+                } else {
+                    self.ask_height()
+                };
                 let available = egui::vec2(
                     ui.available_width(),
-                    (ui.available_height() - controls).max(1.0),
+                    (ui.available_height() - CONTROLS - ask).max(1.0),
                 );
                 let ratio = egui::vec2(canvas.width as f32, canvas.height as f32);
                 let size = ratio * (available.x / ratio.x).min(available.y / ratio.y);
@@ -62,33 +70,46 @@ impl Studio {
                     }
                 }
                 let (rect, _) = ui.allocate_exact_size(available, egui::Sense::hover());
-                if let Some(texture) = self
+                let cropping = self.picture.source.is_some();
+                if duration <= 0.0 && self.style_trial.is_none() {
+                    self.browse.picture = None;
+                    self.empty_stage(ui, rect);
+                } else if cropping {
+                    let size = egui::vec2(rect.width(), CONTROLS);
+                    let row = egui::Rect::from_min_size(rect.left_bottom(), size);
+                    self.footage(ui, rect, row);
+                } else if let Some(texture) = self
                     .texture
                     .as_ref()
                     .filter(|texture| playback::matches_canvas(canvas, texture.size()))
                 {
                     let picture = paint_texture(ui, rect, texture);
+                    self.browse.picture = Some(picture);
                     // The outline marks the edges of the exported picture against the dark
                     // space around it.
                     ui.painter().rect_stroke(
                         picture,
                         0.0,
-                        egui::Stroke::new(1.0, theme::LINE_STRONG),
+                        egui::Stroke::new(1.0, theme::LINE),
                         egui::StrokeKind::Outside,
                     );
                     if self.safe_guide {
                         draw_safe_area(ui, picture, canvas);
                     }
                     // Clicks and drags without a tab stop: the timeline does the same by keyboard.
+                    let pointing = self.picture.point && !self.playback.playing;
                     let response = ui.interact(
-                        picture,
+                        // The handles of something large lie beside the picture.
+                        if pointing { picture } else { rect },
                         ui.scope_id().with("picture"),
                         egui::Sense::CLICK | egui::Sense::DRAG,
                     );
-                    if self.picture.point && !self.playback.playing {
+                    if pointing {
                         self.circle(ui, &response, picture);
                     } else {
-                        self.pick(ui, response, picture);
+                        let mut bar = rect.translate(egui::vec2(0.0, rect.height()));
+                        bar.set_height(CONTROLS + ask);
+                        self.pick(ui, &response, picture, bar);
                     }
                     if !self.playback.playing
                         && self.style_trial.is_none()
@@ -104,18 +125,19 @@ impl Studio {
                         }
                     }
                 } else {
-                    let mut placeholder =
-                        ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
-                            egui::Layout::centered_and_justified(egui::Direction::TopDown),
-                        ));
                     let missing = self.missing.as_ref().is_some_and(|(_, n)| !n.is_empty());
-                    placeholder.horizontal(|ui| {
-                        if missing {
-                            ui.weak("No preview while media is missing.");
-                        } else {
-                            theme::busy(ui);
-                            ui.label("Preparing preview...");
-                        }
+                    let place =
+                        egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), 60.0));
+                    ui.place(place, |ui: &mut egui::Ui| {
+                        ui.vertical_centered(|ui| {
+                            if missing {
+                                ui.weak("Some files are missing, so there is no picture.");
+                            } else {
+                                theme::busy(ui);
+                                ui.weak("Preparing the picture");
+                            }
+                        })
+                        .response
                     });
                 }
                 // A section previews in isolation. A full card still opens its inputs or applies.
@@ -140,7 +162,7 @@ impl Studio {
                     );
                     if over && ui.input(|i| i.pointer.any_released()) {
                         egui::DragAndDrop::take_payload::<crate::services::StyleDrop>(&ctx);
-                        self.apply(inspector::take_draft(&ctx));
+                        self.finish_typing();
                         if let Err(error) = self.reload_external(false) {
                             self.notice(format!("Could not check the current edit: {error:#}"));
                         } else if !self.services.same_card(&style.dir, &style.pack) {
@@ -163,85 +185,208 @@ impl Studio {
                         }
                     }
                 }
-                ui.horizontal(|ui| {
-                    let mut spare = ui.available_width() - CONTROLS;
-                    if spare < 0.0 {
-                        // Four points less at each of the six gaps.
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        spare += 24.0;
+                let size = egui::vec2(ui.available_width(), CONTROLS);
+                let (row, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                // The open prompt box lies over them, and the words of a title stand there while
+                // they are typed.
+                let typing = self.picture.typed_in();
+                if !cropping && typing.is_none() && (self.expanded_preview || !self.ask.is_open()) {
+                    self.controls(ui, row, duration, fps);
+                }
+                if !self.expanded_preview {
+                    let size = egui::vec2(ui.available_width(), ask);
+                    let (slot, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    // Several lines need its place too.
+                    if typing.is_none_or(|field| field.bottom() <= slot.top()) {
+                        self.ask_box(ui, slot);
                     }
-                    if !compact {
-                        ui.add_space((spare * 0.5).max(0.0));
-                    }
-                    if transport_button(ui, Transport::Start) {
-                        self.seek(0.0);
-                    }
-                    if transport_button(ui, Transport::Back) {
-                        self.seek(self.playhead - 1.0 / fps);
-                    }
-                    if transport_button(ui, Transport::Play(self.playback.playing)) {
-                        self.toggle_play(&ctx);
-                    }
-                    if transport_button(ui, Transport::Forward) {
-                        self.seek(self.playhead + 1.0 / fps);
-                    }
-                    if !compact {
-                        let end = crate::timeline::fine_clock(duration);
-                        self.preview_clock(ui, &end, fps);
-                        self.point_button(ui);
-                    }
-                });
-                if compact {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let end = crate::timeline::format_clock(duration);
-                        self.preview_clock(ui, &end, fps);
-                        self.point_button(ui);
-                    });
                 }
             });
     }
 
-    /// Turns circling a spot for the agent on and off. It goes off by itself after one circle.
-    fn point_button(&mut self, ui: &mut egui::Ui) {
-        let blocked = if self.style_trial.is_some() {
-            Some("Apply or cancel the style first.")
-        } else if self.note_draft.section.is_some() {
-            Some("Send or clear the marked section first.")
-        } else {
-            None
+    /// A style on trial: what it is called, and to keep it or not.
+    fn trial_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(trial) = &self.style_trial else {
+            return;
         };
-        self.picture.point &= blocked.is_none();
-        let button = egui::Button::new("Point").selected(self.picture.point);
-        if ui
-            .add_enabled(blocked.is_none(), button)
-            .on_hover_text("Circle part of the picture, then type your note.")
-            .on_disabled_hover_text(blocked.unwrap_or_default())
-            .clicked()
-        {
-            self.picture.point = !self.picture.point;
-            if self.picture.point && self.playback.playing {
-                self.toggle_play(ui.ctx());
+        let title = trial.title.clone();
+        let (mut apply, mut cancel) = (false, false);
+        let size = egui::vec2(ui.available_width(), 32.0);
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        ui.allocate_ui_with_layout(size, layout, |ui| {
+            apply = ui.add(kit::filled("Apply")).clicked();
+            cancel = ui.add(kit::quiet("Cancel")).clicked();
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let words = egui::RichText::new(format!("Trying {title}")).color(theme::ACCENT);
+                ui.add(egui::Label::new(words).truncate());
+            });
+        });
+        ui.add_space(6.0);
+        if apply {
+            self.finish_typing();
+        }
+        if apply || cancel {
+            self.finish_style_trial(apply);
+        }
+    }
+
+    /// Where it is and how long at the left; previous cut, play and next cut in the middle;
+    /// pointing, the ratio and the full screen at the right.
+    fn controls(&mut self, ui: &mut egui::Ui, row: egui::Rect, duration: f64, fps: f64) {
+        let narrow = row.width() < 380.0;
+        let part = |ui: &mut egui::Ui, layout| {
+            ui.new_child(egui::UiBuilder::new().max_rect(row).layout(layout))
+        };
+        let mut left = part(ui, egui::Layout::left_to_right(egui::Align::Center));
+        left.spacing_mut().item_spacing.x = 4.0;
+        self.preview_clock(&mut left, (!narrow).then_some(duration), fps);
+
+        let mut right = part(ui, egui::Layout::right_to_left(egui::Align::Center));
+        right.spacing_mut().item_spacing.x = 2.0;
+        let (icon, name) = if self.expanded_preview {
+            (Icon::CORNERS_IN, "Back to edit")
+        } else {
+            (Icon::CORNERS_OUT, "Full screen")
+        };
+        let full = kit::tool(icon, name).keys(keys(ui.ctx(), Command::ExpandPreview));
+        if right.add(full).clicked() {
+            self.expanded_preview = !self.expanded_preview;
+        }
+        if narrow {
+            right.spacing_mut().button_padding.x = 6.0;
+        }
+        self.shape_menu(&mut right, row.width() >= 560.0);
+        // In a narrow player the prompt box still has the pointing.
+        if !narrow {
+            self.point_tool(&mut right);
+        }
+
+        // In the middle of the picture, or of what the sides leave.
+        let size = egui::vec2(100.0, 32.0);
+        let half = size.x / 2.0 + 2.0;
+        let from = left.min_rect().right() + half;
+        let to = (right.min_rect().left() - half).max(from);
+        let center = egui::pos2(row.center().x.clamp(from, to), row.center().y);
+        let middle = egui::Rect::from_center_size(center, size);
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        let place = egui::UiBuilder::new().max_rect(middle).layout(layout);
+        let mut middle = ui.new_child(place);
+        middle.spacing_mut().item_spacing.x = 4.0;
+        for (icon, name, command) in [
+            (Icon::SKIP_BACK, "Previous cut", Command::PreviousCut),
+            (Icon::PLAY, "Play", Command::Play),
+            (Icon::SKIP_FORWARD, "Next cut", Command::NextCut),
+        ] {
+            let keys = keys(ui.ctx(), command);
+            let pressed = if command == Command::Play {
+                play_button(&mut middle, self.playback.playing, &keys)
+            } else {
+                let cut = kit::tool(icon.filled(true), name).keys(keys);
+                middle.add(cut).clicked()
+            };
+            if pressed {
+                self.run_command(command, ui.ctx());
             }
         }
     }
 
-    fn preview_clock(&mut self, ui: &mut egui::Ui, end: &str, fps: f64) {
+    /// The ratio of the video, and the edges that phone apps cover.
+    fn shape_menu(&mut self, ui: &mut egui::Ui, wide: bool) {
+        let Some(doc) = &self.document else { return };
+        let shape = doc.project.canvas.aspect_name();
+        let caret = Icon::CARET_DOWN.size(12.0);
+        let words = if wide {
+            crate::shapes::name(&shape)
+        } else {
+            &shape
+        };
+        let button = ui.add(egui::Button::new((words, caret)));
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Ratio"));
+        let mut chosen = None;
+        kit::menu(&button, |ui| {
+            chosen = crate::shapes::rows(ui, &shape);
+            ui.separator();
+            let on = self.safe_guide;
+            let icon = if on {
+                Icon::FRAME_CORNERS.tint(theme::ACCENT)
+            } else {
+                Icon::FRAME_CORNERS
+            };
+            let keys = keys(ui.ctx(), Command::SafeArea);
+            if kit::menu_row(ui, icon, "Safe area", &keys).clicked() {
+                self.safe_guide = !on;
+            }
+        });
+        if let Some(shape) = chosen {
+            self.change_shape(shape);
+        }
+    }
+
+    /// Like asking for it: a screen stays whole, faces and captions keep their place.
+    fn change_shape(&mut self, shape: &str) {
+        let Some(doc) = &self.document else { return };
+        if doc.project.duration() > 0.0 {
+            self.finish_typing();
+            self.run_step(Step {
+                action: "change_shape".into(),
+                inputs: actions::Inputs::from([("shape".into(), shape.into())]),
+                text: crate::shapes::request(shape),
+            });
+            return;
+        }
+        // There is nothing to fit in yet.
+        let shape = Canvas::from_aspect(shape).expect("listed aspect");
+        let canvas = Canvas {
+            width: shape.width,
+            height: shape.height,
+            ..doc.project.canvas.clone()
+        };
+        self.apply(vec![Op::Set {
+            path: "/canvas".into(),
+            value: json!(canvas),
+        }]);
+    }
+
+    /// Turns circling a spot to ask about on and off. It goes off by itself after one circle.
+    pub(super) fn point_tool(&mut self, ui: &mut egui::Ui) {
+        let free = self.style_trial.is_none() && self.note_draft.section.is_none();
+        self.picture.point &= free;
+        let point = kit::tool(Icon::HAND_POINTING, "Point at a spot")
+            .keys(keys(ui.ctx(), Command::Point))
+            .on(self.picture.point);
+        if ui.add_enabled(free, point).clicked() {
+            self.run_command(Command::Point, ui.ctx());
+        }
+    }
+
+    /// The time, to type another one over, and the length after it when there is room.
+    fn preview_clock(&mut self, ui: &mut egui::Ui, end: Option<f64>, fps: f64) {
         let id = egui::Id::unique("preview_timecode");
-        if !ui.memory(|memory| memory.has_focus(id)) {
+        let typing = ui.memory(|memory| memory.has_focus(id));
+        if !typing {
             self.timecode = crate::timeline::fine_clock(self.playhead);
         }
-        let response = ui
-            .add(
-                egui::TextEdit::singleline(&mut self.timecode)
-                    .id(id)
-                    .font(egui::TextStyle::Monospace)
-                    .desired_width(76.0),
-            )
-            .on_hover_ui(|ui| {
-                ui.label("Go to time (m:ss.hh or h:mm:ss:frames)");
-                ui.monospace(format_timecode(self.playhead, fps));
-            });
+        let mut write = |ui: &egui::Ui, words: &dyn egui::TextBuffer, _: f32| {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let job = kit::digits(ui.ctx(), words.as_str(), font, theme::TEXT);
+            ui.fonts_mut(|fonts| fonts.layout_job(job))
+        };
+        let words = write(ui, &self.timecode, 0.0).size().x;
+        let mut field = egui::TextEdit::singleline(&mut self.timecode)
+            .id(id)
+            .layouter(&mut write)
+            .margin(egui::Margin::symmetric(6, 4))
+            .align(egui::Align2::LEFT_CENTER)
+            // Its margins count, and the cursor stands behind the last digit.
+            .desired_width(words.max(48.0) + 14.0);
+        if !typing {
+            // At rest it reads as words, not as a field.
+            field = field.frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 4)));
+        }
+        let response = ui.add(field).accessible_name("Time").on_hover_ui(|ui| {
+            ui.label("Go to a time");
+            ui.weak(format_timecode(self.playhead, fps));
+        });
         if response.lost_focus() {
             match edited_time(&self.timecode, self.playhead, fps) {
                 None => {}
@@ -249,12 +394,33 @@ impl Studio {
                 Some(None) => self.post_status(StatusKind::Warning, "Enter a time like 0:04.25."),
             }
         }
-        ui.monospace(format!("/ {end}"));
+        if let Some(end) = end {
+            let end = format!("/ {}", crate::timeline::fine_clock(end));
+            kit::clock(ui, &end, theme::TEXT_MUTED);
+        }
     }
 }
 
-/// The width of the transport buttons, the clock and Point in one row.
-const CONTROLS: f32 = 390.0;
+/// The one round button, for what a person presses most.
+fn play_button(ui: &mut egui::Ui, playing: bool, keys: &str) -> bool {
+    let name = if playing { "Pause" } else { "Play" };
+    let (rect, button) = ui.allocate_exact_size(egui::Vec2::splat(32.0), egui::Sense::click());
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let fill = if button.is_pointer_button_down_on() {
+        theme::TEXT_MUTED
+    } else if button.hovered() {
+        egui::Color32::WHITE
+    } else {
+        theme::TEXT
+    };
+    ui.painter().circle_filled(rect.center(), 16.0, fill);
+    let icon = if playing { Icon::PAUSE } else { Icon::PLAY };
+    icon.filled(true)
+        .size(icons::ROW)
+        .paint(ui.painter(), rect.center(), theme::BG_APP);
+    kit::ring(ui, &button, rect.expand(3.0), 19);
+    kit::tip(button, name, keys).clicked()
+}
 
 /// What playback is waiting for, over the bottom of the picture.
 fn message(ui: &mut egui::Ui, picture: egui::Rect, text: &str) {
@@ -289,13 +455,6 @@ fn viewer_sizes(
     (playing, paused)
 }
 
-pub(super) fn safe_area_toggle(ui: &mut egui::Ui, show: &mut bool) {
-    ui.checkbox(show, "Safe area").on_hover_ui(|ui| {
-        ui.label(shortcut_tip(ui.ctx(), Command::SafeArea));
-        ui.label("Keep important text inside the outline. The guide stays out of the video.");
-    });
-}
-
 fn safe_rect(picture: egui::Rect, canvas: &Canvas) -> egui::Rect {
     picture::on_screen(picture, veecut_engine::graphics::safe_area(canvas))
 }
@@ -324,89 +483,6 @@ pub(super) fn draw_safe_area(ui: &egui::Ui, picture: egui::Rect, canvas: &Canvas
             egui::StrokeKind::Middle,
         );
     }
-}
-
-enum Transport {
-    Start,
-    Back,
-    Play(bool),
-    Forward,
-}
-
-/// One transport button. Play is the main action: filled, and named in words beside its icon.
-/// The frame steps are a triangle with a bar on the side they step from, so neither looks like
-/// Play or Start.
-fn transport_button(ui: &mut egui::Ui, kind: Transport) -> bool {
-    let (label, command) = match kind {
-        Transport::Start => ("Start", Command::Start),
-        Transport::Back => ("Back one frame", Command::BackFrame),
-        Transport::Play(false) => ("Play", Command::Play),
-        Transport::Play(true) => ("Pause", Command::Play),
-        Transport::Forward => ("Forward one frame", Command::ForwardFrame),
-    };
-    let response = match kind {
-        Transport::Play(_) => ui.add_sized([64.0, 26.0], theme::primary("")),
-        _ => ui.add_sized([28.0, 26.0], egui::Button::new("")),
-    }
-    .on_hover_ui(|ui| {
-        ui.label(shortcut_tip(ui.ctx(), command));
-    });
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    let center = response.rect.center();
-    let painter = ui.painter();
-    let stroke = egui::Stroke::new(1.5, theme::TEXT);
-    let line = |a, b| painter.line_segment([center + a, center + b], stroke);
-    // A triangle with its base at x = `base` and its tip at x = `tip`, from the centre.
-    let triangle = |base: f32, tip: f32| {
-        line(egui::vec2(base, -5.0), egui::vec2(tip, 0.0));
-        line(egui::vec2(tip, 0.0), egui::vec2(base, 5.0));
-        line(egui::vec2(base, 5.0), egui::vec2(base, -5.0));
-    };
-    let bar = |x: f32| line(egui::vec2(x, -5.0), egui::vec2(x, 5.0));
-    match kind {
-        Transport::Start => {
-            triangle(4.0, -3.5);
-            bar(-6.0);
-        }
-        Transport::Back => {
-            triangle(1.5, -6.0);
-            bar(5.0);
-        }
-        Transport::Forward => {
-            bar(-5.0);
-            triangle(-1.5, 6.0);
-        }
-        Transport::Play(playing) => {
-            let ink = theme::ACCENT_INK;
-            let icon = response.rect.left_center() + egui::vec2(15.0, 0.0);
-            if playing {
-                for x in [-2.5, 2.5] {
-                    painter.line_segment(
-                        [icon + egui::vec2(x, -5.0), icon + egui::vec2(x, 5.0)],
-                        egui::Stroke::new(2.0, ink),
-                    );
-                }
-            } else {
-                painter.add(egui::Shape::convex_polygon(
-                    vec![
-                        icon + egui::vec2(-4.0, -5.5),
-                        icon + egui::vec2(5.0, 0.0),
-                        icon + egui::vec2(-4.0, 5.5),
-                    ],
-                    ink,
-                    egui::Stroke::NONE,
-                ));
-            }
-            painter.text(
-                icon + egui::vec2(11.0, 0.0),
-                egui::Align2::LEFT_CENTER,
-                label,
-                egui::TextStyle::Button.resolve(ui.style()),
-                ink,
-            );
-        }
-    }
-    response.clicked()
 }
 
 pub(super) fn parse_timecode(text: &str, fps: f64) -> Option<f64> {
@@ -631,7 +707,7 @@ mod tests {
             project: Some(path.clone()),
         })
         .unwrap();
-        studio.tab = Tab::Styles;
+        studio.browse.tab = Tab::Looks;
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         let frame = |s: &mut Studio, events| {
@@ -647,7 +723,7 @@ mod tests {
                 },
                 |ui| {
                     s.shortcuts(&ctx);
-                    s.left_panel(ui);
+                    s.browser(ui, side_panel::columns(1440.0).0);
                 },
             );
             output.textures_delta.clear();
@@ -672,7 +748,7 @@ mod tests {
             frame(s, vec![event(true), event(false)]);
         };
         wait_ready(&mut studio);
-        studio.services.set_style_search(String::new(), true);
+        studio.browse.looks.part = looks::Part::Styles;
         frame(&mut studio, vec![]);
         let click = |s: &mut Studio, label: &str| {
             let output = frame(s, vec![]);
@@ -694,6 +770,28 @@ mod tests {
             frame(s, vec![Event::PointerMoved(pos), press(true)]);
             frame(s, vec![press(false)]);
         };
+        // What a card can do besides trying it is in its menu, also on a right-click.
+        let menu = |s: &mut Studio, card: &str| {
+            let pos = frame(s, vec![])
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == card => {
+                        Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {card}"));
+            let press = |pressed| Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(s, vec![Event::PointerMoved(pos), press(true)]);
+            frame(s, vec![press(false)]);
+            frame(s, vec![]);
+        };
+        menu(&mut studio, "Autumn");
         click(&mut studio, "Info");
         frame(&mut studio, vec![]);
         let info = frame(&mut studio, vec![]);
@@ -701,7 +799,8 @@ mod tests {
             |shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == "Copy name")
         ));
         assert!(studio.style_trial.is_none());
-        click(&mut studio, "Info");
+        key(&mut studio, Key::Escape, Modifiers::NONE);
+        key(&mut studio, Key::Escape, Modifiers::NONE);
         key(&mut studio, Key::F, Modifiers::COMMAND);
         frame(&mut studio, vec![Event::Text("SEASONAL captions".into())]);
         key(&mut studio, Key::Enter, Modifiers::NONE);
@@ -717,7 +816,7 @@ mod tests {
             first
         );
         key(&mut studio, Key::Escape, Modifiers::NONE);
-        assert!(studio.tab == Tab::Styles);
+        assert!(studio.browse.tab == Tab::Looks);
         studio.finish_style_trial(false);
         let removed = ws.skill_dirs()[0].join("autumn");
         std::fs::rename(removed, tmp.path().join("set-aside")).unwrap();
@@ -739,8 +838,8 @@ mod tests {
         assert!(studio.document.as_ref().unwrap().undo.is_empty());
         assert_eq!(std::fs::read(&path).unwrap(), before);
 
-        // Entering a part leaves Saved mixes without carrying a prior trial or its search.
-        click(&mut studio, "Parts");
+        // Entering a part leaves the styles without carrying a prior trial or its search.
+        click(&mut studio, "What it changes");
         frame(&mut studio, vec![]);
         click(&mut studio, "Canvas");
         assert!(studio.style_trial.is_none());
@@ -762,6 +861,7 @@ mod tests {
         assert_eq!(preview.captions, original.captions);
         assert_eq!(std::fs::read(&path).unwrap(), before);
         studio.finish_style_trial(false);
+        menu(&mut studio, "Daylight");
         click(&mut studio, "Apply");
         let doc = studio.document.as_ref().unwrap();
         assert_eq!(doc.project.canvas.aspect_name(), "1:1");
@@ -771,7 +871,8 @@ mod tests {
         assert_eq!(doc.undo.len(), 1);
         studio.undo(false);
         assert_eq!(studio.document.as_ref().unwrap().project, original);
-        click(&mut studio, "Try");
+        frame(&mut studio, vec![]);
+        click(&mut studio, "Daylight");
         assert_eq!(
             studio
                 .style_trial
@@ -785,11 +886,9 @@ mod tests {
         click(&mut studio, "Canvas only ×");
         assert!(studio.style_trial.is_none());
         let out = frame(&mut studio, vec![]);
-        assert!(
-            out.iter().any(
-                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Saved mixes")
-            )
-        );
+        assert!(out.iter().any(
+            |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "For this video")
+        ));
     }
 
     /// Exercise egui's scoped popup, drag payload and actual picture drop zone together.
@@ -804,7 +903,8 @@ mod tests {
             project: Some(path.clone()),
         })
         .unwrap();
-        studio.tab = Tab::Styles;
+        studio.browse.tab = Tab::Looks;
+        studio.browse.looks.part = looks::Part::Styles;
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         let frame = |studio: &mut Studio, events| {
@@ -818,8 +918,8 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    studio.left_panel(ui);
-                    studio.preview(ui);
+                    studio.browser(ui, side_panel::columns(1440.0).0);
+                    studio.player(ui);
                 },
             );
             out.textures_delta.clear();
@@ -856,10 +956,21 @@ mod tests {
                     })
                     .unwrap_or_else(|| panic!("missing {label}"))
             };
+            frame(&mut studio, vec![]);
             let part = if browser {
-                // The thumbnail sits immediately to the left of the Try button.
-                find(&mut studio, "Try", 0.0) - egui::vec2(52.0, 0.0)
+                // Comparing one part, the card itself is what is dragged.
+                find(&mut studio, "Arcade", 40.0)
             } else {
+                let card = find(&mut studio, "Arcade", 40.0);
+                let right = |pressed| Event::PointerButton {
+                    pos: card,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame(&mut studio, vec![Event::PointerMoved(card), right(true)]);
+                frame(&mut studio, vec![right(false)]);
+                frame(&mut studio, vec![]);
                 let menu = find(&mut studio, "Use only…", 0.0);
                 frame(
                     &mut studio,
@@ -867,7 +978,7 @@ mod tests {
                 );
                 frame(&mut studio, vec![button(menu, false)]);
                 frame(&mut studio, vec![]);
-                find(&mut studio, "Captions", 40.0)
+                find(&mut studio, "Captions", 60.0)
             };
             frame(
                 &mut studio,

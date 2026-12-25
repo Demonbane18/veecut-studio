@@ -21,6 +21,8 @@ use crate::workspace::Workspace;
 
 /// File name of the sample recording in the inbox.
 pub const SAMPLE_NAME: &str = "veecut-sample.mp4";
+/// What an edit of it is called.
+pub const SAMPLE_TITLE: &str = "VeeCut sample";
 
 /// The voice: Kokoro-82M, voice `af_heart`, as AAC in M4A.
 const VOICE: &[u8] = include_bytes!("../../assets/sample/voice.m4a");
@@ -29,7 +31,7 @@ const VOICE: &[u8] = include_bytes!("../../assets/sample/voice.m4a");
 const WORDS: &str = include_str!("../../assets/sample/transcript.json");
 /// Written into the MP4's comment tag. Unlike the file name it survives copies, renames and
 /// imports. Change it whenever the voice changes, so an older sample is not given these words.
-const TAG: &str = "VeeCut sample recording 1";
+const TAG: &str = "VeeCut sample recording 2";
 
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 720;
@@ -161,6 +163,11 @@ pub(crate) fn transcript(path: &Path, asset_id: &str) -> Option<Transcript> {
     Some(words)
 }
 
+/// True for the words that come with the sample recording.
+pub(crate) fn is_script(words: &Transcript) -> bool {
+    bundled().is_some_and(|script| script.provider == words.provider)
+}
+
 /// The presenter's face every half second of `range` (source seconds) when `path` is the sample
 /// recording. The presenter is drawn, which the face detector does not see, so framing and
 /// caption placement get the face [`install`] drew: brows to chin, the box a detector returns
@@ -172,7 +179,8 @@ pub(crate) fn face_track(path: &Path, range: (f64, f64)) -> Option<Vec<FaceSampl
     let (w, h) = (WIDTH as f32, HEIGHT as f32);
     // Eyes sit 20 px above the head's centre and the mouth 58 px below it.
     let (y, half) = (HEAD_Y + 15.0, HEAD_R * 0.62);
-    let steps = ((range.1 - range.0) / 0.5).max(0.0) as usize;
+    let end = range.1.min(bundled()?.duration);
+    let steps = ((end - range.0) / 0.5).max(0.0) as usize;
     Some(
         (0..=steps)
             .map(|i| FaceSample {
@@ -414,7 +422,7 @@ mod tests {
         And sometimes you say a line twice. \
         And sometimes, you say a line twice. \
         VeeCut finds the pauses and the repeated takes, cuts them out, and adds captions that you can change. \
-        Press Auto-edit, and watch what it does.";
+        Make your first cut, and watch what it does.";
 
     fn words() -> Transcript {
         bundled().expect("the bundled sample transcript parses")

@@ -2,9 +2,102 @@
 
 What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
-## Unreleased
+## [0.4.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.4.0) - 2026-12-25
 
-Nothing yet.
+VeeCut is a full editor now, with a box where you say what should change and voices that read a script, all on your own computer. Edits you made before open and look the same.
+
+### The app
+
+- A new look: pictures and moving cards in place of lists of names, few words, and a logo of its own.
+- One box to start from. Drop in a recording, a folder of clips, a song or pictures, paste a script, or type what you want in English, Filipino or Taglish. VeeCut works out which of the ten kinds of video it is, asks for what is missing and makes a first cut. Nothing recorded yet? Try the sample.
+- Nothing to install first on a Mac or a Windows PC. When ffmpeg is missing, one button on the start screen gets it for VeeCut.
+- Every card on the left has a plus that puts it at the playhead. You can also drag it to the picture or the timeline. Settings on the right show what fits the thing you selected, or are for the whole video.
+- Search, duplicate, rename and delete projects on the first screen. Deleted ones go to the Trash. Earlier versions are pictures named after what changed.
+- In Media, run the pointer across a video to look through it, sort your files, and add a whole folder.
+- Export shows your own video in every shape first, about how large the file will be, and how long it still takes. New: 4K, only the sound (`.mp3`, `.m4a`, `.wav`), a captions file and a cover picture. Afterwards you can play it, make it louder, show it in its folder or copy it.
+- VeeCut saves the words you are still typing, and asks before it closes on anything that is still running.
+- Text size and less motion in Settings, a search in the list of shortcuts, and **Report a problem** in the help menu. First steps is a small card that ticks itself and stays closed once you close it.
+
+### Better first cuts
+
+- A podcast shows whoever speaks, by the microphones or by the mouths, with one camera or up to four. A camera that started late or stopped early shows only while it was recording. Type "show the other camera here" to change it.
+- Best moments makes clips that make sense by themselves, a question with its answer, and keeps the speaker in the picture. Each clip has its own list of what to check. `--about "navigation"` makes clips about one thing.
+- A vlog or a promo needs no song: VeeCut makes the music. Vlogs, promos and music videos show each clip at its liveliest moments, never the same seconds twice, and keep the shape they were filmed in. A song without a lyrics file gets one caption for each line that is sung.
+- Tutorials keep the whole screen in a tall video. Their captions go where nothing is written, or under the screen.
+- A faceless video has a moving background in colors that suit the subject. It can look for free pictures of what the script is about and the things you name, and leaves out what is not sure to fit. A street in a story from the Philippines is not one in London. Footage begins past its title card.
+- "Make it shorter" keeps the first line, whole thoughts and answers, and stays under the time you say. A lesson still goes from its first step to its result.
+- An answer you gave twice is found, also in other words, and the second one stays. An opening title is a whole line that says something, in English or Tagalog, or there is none.
+- A long talk is ready sooner, and VeeCut listens to the same recording only once.
+- A shortened podcast ends with the end of an answer. Larger captions stay off slides, and a tall music video is aimed at what each shot is about.
+- Change what a made voice read: **Another voice** has the script read by somebody else, **Say it differently** changes the words, and one more sentence makes the video longer. Captions and pictures stay on their words.
+- A tall video keeps the whole face of somebody who sways, and a name tag stays beside its person when the video gets shorter.
+
+### Cut and arrange
+
+- Drag clips into another order and their captions, titles and sounds go along. Lift a clip up to lay it over the video, draw a box around things, change or group them together, lock a track, or paste only a look.
+- Freeze, reverse, five speed curves, stabilize, crop with handles, mirror and turn. Change a clip's speed and what comes after it moves along. Replace its file and keep its length, place and look. Music shows its beats, and one button moves your cuts onto them.
+- Edit on the picture: drag to move, corners to size, a handle to turn, and lines that help you line things up.
+- Another ratio keeps a screen recording whole and leaves your own crops and zooms alone. VeeCut names the shots that lose a lot.
+
+### Looks and effects
+
+- 23 transitions, 25 effects, 20 filters and 178 stickers you can search in English or Tagalog. Your own `.cube` color files and pictures work too. Save a text style, or the look of a whole video, and use it again.
+- Blur or remove the background behind a person, for the whole video, or put words or a picture behind them. VeeCut says first how long it takes.
+- Smooth skin, on every skin color, with pores, eyes and hair left as they are.
+- Green screen: click the color on your footage. Color for one clip, from brightness and contrast to warmth, tint and sharpness.
+- Cut a clip to a circle, heart, star or other shape, and choose what shows behind it: the picture blurred, a color, a gradient or an image. There are arrow, star, heart and speech bubble shapes to add, and 12 more blend modes.
+- Clips, pictures, stickers and text come in, go out and keep moving, and diamonds let you make a move of your own.
+
+### Captions, voices and music
+
+- Thirteen caption looks, shown with your own words. Captions keep off faces, titles, stickers and what is written on a screen, or stay where you put them.
+- Cut by the words: select what was said and press Cut, or take out all pauses at once. Fix a misheard word everywhere.
+- Read and save `.srt` and `.vtt` files, with a second language as a smaller line below. Your agent can write the translation.
+- Type words or a script and a voice reads them, free and offline, in English, Filipino and seven more languages. VeeCut asks before it downloads a voice (68 MB for English, 2.0 GB for the others). You can make one from twenty seconds of your own reading.
+- Record a voice-over while the picture plays. A take is never lost, also when the app closes in the middle.
+- Clean a voice of hiss, hum and traffic, or make it deep, high, robot, phone, radio and more. A video laid over yours can be heard too.
+- Five kinds of music that VeeCut plays itself, free to use anywhere and as long as your video, and a search for free music and sounds that shows only what a published video may use.
+- Voices, songs and sounds from Higgsfield, for credits of your own account. You see the price first, and the same words in the same voice are paid once.
+
+### Say what should change
+
+- The box under the picture does 66 common edits by itself, free and without an agent, in English and Taglish: "cut the pauses and add captions", "gawing 15 seconds", "when she says dramatic, zoom in". `/` lists everything it can do, and it suggests next steps for this edit or for what you selected.
+- It does what the buttons do, too: "undo", "split here", "cut the pauses and export it". "Make it better" gets you three things to try.
+- When it can't do what you typed it says why, such as "There is no clip 40.", or offers the closest edits. When a word is said twice it asks which one.
+- Point at what you mean: circle a spot, click a clip, or type `@`. Or say it; your computer writes it down.
+- It tells you what changed, with times to jump to. Compare shows both edits at the same moment. One Undo takes the whole request back and gives you your words again.
+- Bigger wishes go to the AI agent you connected. If you have none, nothing is sent. Connections begins with the one that is free without an account.
+
+### Command line and agents
+
+- `veecut do "cut the pauses"` does the same edits in a terminal, and `veecut do` alone suggests what to improve next. `veecut do background` changes the moving background of a faceless video.
+- `veecut edit` looks at your files, chooses the kind of video and says why. It takes a folder, several recordings or a script, `--broll` takes a folder too, and it says everything that is missing before it starts.
+- New commands: `clip`, `beats`, `sticker`, `list`, `music`, `say`, `voices`, `record`, and `doctor --ffmpeg`. `render --aspect` makes another shape the way the app does.
+- `veecut transcript` reads like your edit, without the words you cut. `--source` has the whole recording, and `transcript-search --source` searches it. `veecut style set` names the settings there are when you misspell one.
+- Over MCP, agents get `do` and `actions`. Ten common requests took a careful agent 80 calls before and 17 now. `status` is shorter; `--captions` adds the words.
+- An agent stays on the project you asked about, and Stop ends everything it started. `veecut agent` says which model answered and how many changes there were. `veecut undo --times 3` takes back three.
+- Through VeeCut, an agent uses only files in the workspace and only free voices until you allow paid ones, and never opens your microphone.
+
+### Changed
+
+- **Auto-edit** is now **Make a first cut**, and **Skills** is **Styles**. Files you drop stay where they are and are no longer copied to `inbox/`.
+- The keys for the tabs follow their new order: Cmd+1 Media, 2 Audio, 3 Text, 4 Captions, 5 Effects, 6 Transitions, 7 Looks, 8 Stickers. Five seconds back and forward are Shift+J and Shift+L.
+- Name tags, end cards and captions of new edits have no dark box behind them.
+- An export is named after your project, and a new project no longer after a camera's `IMG_0130`.
+- A project that uses something new is saved in project format 5. Older versions say that they are too old for it, and lose nothing.
+
+### Fixed
+
+- A crossfade no longer brings back what you cut out. Put it on again in an edit you already have.
+- A quiet recording keeps its words. A microphone far away made VeeCut cut most of the speech.
+- After every edit that cuts speech, VeeCut listens to the result and names the words that may be cut off.
+- Captions stay on their words when you cut, move, freeze or change the speed of clips. They keep one size, and "bigger captions" makes them bigger. Long recordings keep their full stops.
+- A first cut no longer starts on a title card, and no clip in it is shorter than 0.4 seconds.
+- Music never makes a video longer, never leaves a hole when it repeats, and stays below a quiet voice. One loud moment no longer makes the whole video quieter.
+- Speech with Clean voice on came 25 ms after the picture, and the sound of an edit with a crossfade over music could end early. An edit for DaVinci Resolve or Final Cut Pro no longer plays the sound of clips that are silent in VeeCut.
+- A download goes on by itself when the connection breaks. Found files come only over an encrypted connection.
+- A script can no longer come from a hidden file such as `.env`, or through a link out of the workspace, and a sound you save never replaces a recording of yours.
+- A project from somebody else cannot fill the disk or the memory, and commands that VeeCut suggests are safe to paste whatever is in a file's name.
 
 ## [0.3.1](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.1) - 2026-12-24
 

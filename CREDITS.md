@@ -92,21 +92,60 @@ DM Sans Light and Bold are static instances (optical size 14, weights 300 and 70
 
 Graphite uses the unmodified [Plus Jakarta Sans variable face](https://github.com/google/fonts/tree/25a276f3bd3151971e8af3d56f43c9f9a168ee07/ofl/plusjakartasans) at weights 700 and 800 and [Kaushan Script Regular](https://github.com/google/fonts/tree/9b91478f6de1e970b829614c356f6491b97f118d/ofl/kaushanscript), both from Google Fonts under SIL OFL 1.1.
 
+## The editor's typeface and icons
+
+VeeCut Studio's interface is set in [Inter](https://github.com/rsms/inter) 4.1 by Rasmus Andersson, SIL OFL 1.1: the unmodified Regular, Medium and SemiBold files of the [release](https://github.com/rsms/inter/releases/tag/v4.1), with its licence in `crates/veecut-studio/assets/fonts/Inter/OFL.txt`. Release ZIP SHA-256: `9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e`.
+
+Its icons are [Phosphor](https://github.com/phosphor-icons/web) 2.1.2, MIT, copyright 2020-2021 Phosphor Icons: the regular and fill fonts of the npm package `@phosphor-icons/web`, cut down to the icons Studio draws by `scripts/icons.py`, with the licence in `crates/veecut-studio/assets/fonts/Phosphor/LICENSE.txt`. Package SHA-256: `40e3096099ca818c047979cece6a3764944d5200c67b64092f7bcd8bcd1d2b08`.
+
+Deleted projects go to the system's Trash through the [trash](https://github.com/Byron/trash-rs) crate, MIT, copyright 2019 Artúr Barnabás Kovács.
+
+## Stickers
+
+The 157 sticker pictures in `crates/veecut-engine/assets/stickers/` are the 3D style of Microsoft's [Fluent Emoji](https://github.com/microsoft/fluentui-emoji/tree/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc), MIT, copyright Microsoft Corporation, at commit `1ffb34c752ecf5d402f04cfb4b392c77f57c54bc`. `scripts/stickers.py` fetches them from there and stores each as a 256 pixel WebP under its own file name; nothing else is changed. The licence is in `crates/veecut-engine/assets/stickers/LICENSE.txt`. A video made with them needs no credit. The arrows, marks and labels among the stickers are VeeCut's own, drawn from its shapes and text.
+
 ## Face detection model
 
-`crates/veecut-engine/assets/models/seeta_fd_frontal_v1.0.bin` is the SeetaFace frontal face detection model, the same file that ships with the rustface crate. It is under the BSD 2-Clause license, copyright the Visual Information Processing and Learning (VIPL) group, Institute of Computing Technology, Chinese Academy of Sciences. The license text is in `assets/models/LICENSE-seetaface.txt`.
+`crates/veecut-engine/assets/models/face_detection_yunet_2023mar.onnx` is YuNet by Shiqi Yu, Wei Wu, Hanyang Peng and others, MIT, copyright 2020 Shiqi Yu: the unmodified file of the [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/f12e12798e8314f7c074a6656816c048dcc95b7a/models/face_detection_yunet) at commit `f12e12798e8314f7c074a6656816c048dcc95b7a`, 232,589 bytes, SHA-256 `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4`. The license text is in `assets/models/LICENSE-yunet.txt`. VeeCut runs it in Rust; how the boxes are read from its output follows OpenCV's `FaceDetectorYN` (Apache-2.0).
 
 ## Cut-out model
 
-`veecut cutout` uses MODNet by Zhanghan Ke et al. ([github.com/ZHKKKe/MODNet](https://github.com/ZHKKKe/MODNet)), Apache-2.0, through the ONNX export [Xenova/modnet](https://huggingface.co/Xenova/modnet) (Apache-2.0 on its model card). VeeCut pins revision `fa2fa546052fba4c08921230a26cc69a333fca12`, file `onnx/model.onnx`, 25,888,640 bytes, SHA-256 `07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9`. The model is not bundled: it is downloaded on first use to `~/.veecut/models/` and checked against that size and hash.
+`veecut cutout` and blurring or removing a background use MODNet by Zhanghan Ke et al. ([github.com/ZHKKKe/MODNet](https://github.com/ZHKKKe/MODNet)), Apache-2.0, through the ONNX export [Xenova/modnet](https://huggingface.co/Xenova/modnet) (Apache-2.0 on its model card). VeeCut pins revision `fa2fa546052fba4c08921230a26cc69a333fca12`, file `onnx/model.onnx`, 25,888,640 bytes, SHA-256 `07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9`. The model is not bundled: it is downloaded on first use to `~/.veecut/models/` and checked against that size and hash.
+
+## Smooth skin
+
+The smoothing in `crates/veecut-engine/src/render/skin.rs` is a guided filter after Kaiming He, Jian Sun and Xiaoou Tang, "Guided Image Filtering" (ECCV 2010). The code is VeeCut's own, written from the paper.
+
+## Voices
+
+`veecut say` and scripts in `veecut edit` speak with these on the user's own computer. No model is bundled. What comes with VeeCut is one short sentence said by each of them (`crates/veecut-engine/assets/voices/`, 20 files of about 15 KB, made on 2026-12-24 with `scripts/voice-samples.sh`), to choose a voice by ear. After the user agrees to the size, VeeCut downloads them from the pinned releases into `~/.veecut/models/` and `~/.veecut/programs/` and checks each file against its size and SHA-256 (`crates/veecut-engine/src/speak/voices.rs`). A video made with them needs no credit.
+
+| What | By | License | Used for |
+| --- | --- | --- | --- |
+| [Phonon 31M English](https://huggingface.co/gradium/phonon-31m-en) and ten of its [voices](https://huggingface.co/gradium/phonon-voices) | Gradium | Apache-2.0 | English |
+| [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) with its built-in voices, in the [GGUF copy by ggml-org](https://huggingface.co/ggml-org/ZONOS3-Mini-GGUF) | Zyphra | Apache-2.0 | Filipino, English and seven more languages |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) release b13368 | The ggml authors | MIT | runs ZONOS3-Mini, as a separate program |
+| The [recording behind the voice Tala](https://huggingface.co/CholoAsis/qnvoice-filipino-voxcpm2-gguf), a synthetic speaker | O. P. Asis | free to use, also commercially, when the app cites the work below | Filipino |
+
+Asis, O. P. (2026). *Offline Filipino Speech on iOS with Quantized VoxCPM2* [Preprint]. Zenodo. https://doi.org/10.5281/zenodo.24022272
+
+The Gemini and ElevenLabs voices run at Google and ElevenLabs with the user's own key and under their terms. ElevenLabs' free plan asks for a credit and allows no commercial use. Higgsfield's voices, songs and sounds are made by its service for the user's own credits under [its terms](https://higgsfield.ai/terms-of-use-agreement). The voices and songs come from ElevenLabs, with [music terms](https://elevenlabs.io/music-terms) of its own, and the sounds from the model `mirelo_text_to_sfx_2`. Nothing of them is bundled.
+
+## Voice clean-up
+
+A clip's clean-up uses [nnnoiseless](https://github.com/jneem/nnnoiseless) by Joe Neeman, a Rust port of [RNNoise](https://github.com/xiph/rnnoise) by Jean-Marc Valin, Mozilla and the Xiph.Org Foundation, with its trained network inside. Both are under the BSD 3-Clause license.
 
 ## Sound effects
 
-The sound kit in `.veecut/sfx/` is synthesized by VeeCut's own code. It contains no recorded or third-party samples.
+The sound kit in `.veecut/sfx/` and the music of `veecut music` are synthesized by VeeCut's own code. They contain no recorded or third-party samples, and the music follows no existing song.
+
+## Logo
+
+The logo is VeeCut's own drawing. Its letters started as [Plus Jakarta Sans](https://github.com/tokotype/PlusJakartaSans) (SIL OFL 1.1), redrawn to match the mark.
 
 ## Sample recording
 
-The voice of the sample recording (`crates/veecut-engine/assets/sample/voice.m4a`) was generated on 2026-12-11 with [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0), voice `af_heart`. The script is VeeCut's own. Its word timings (`transcript.json` beside it) come from whisper.cpp's large-v3-turbo model, with misheard words corrected by hand. VeeCut draws the picture on your computer when it installs the sample.
+The voice of the sample recording (`crates/veecut-engine/assets/sample/voice.m4a`) was generated on 2026-12-11, and its last line on 2026-12-24, with [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0), voice `af_heart`. The script is VeeCut's own. Its word timings (`transcript.json` beside it) come from whisper.cpp's large-v3-turbo model, with misheard words and the times of the last line corrected by hand. VeeCut draws the picture on your computer when it installs the sample.
 
 ## Main libraries
 
@@ -119,26 +158,33 @@ Licenses as reported by `cargo metadata --format-version 1`.
 | tiny-skia | 0.12.0 | BSD-3-Clause | drawing frames, text and captions |
 | whisper-rs and whisper-rs-sys | 0.16.0, 0.15.0 | Unlicense | local transcription |
 | whisper.cpp (bundled in whisper-rs-sys) | | MIT, The ggml authors | the speech recognition engine |
-| rustface | 0.1.7 | BSD-2-Clause | face detection for framing |
+| nnnoiseless | 0.5.2 | BSD-3-Clause | cleaning up voices |
 | fast_image_resize | 6.1.0 | MIT OR Apache-2.0 | scaling video frames |
+| cpal | 0.18.2 | Apache-2.0 | recording voice-overs (and, inside rodio, playback) |
 | ureq | 3.5.0 | MIT OR Apache-2.0 | downloads: models, the catalog, skills, Groq, found footage |
-| tract-onnx | 0.23.9 | MIT OR Apache-2.0 | running the cut-out model in Rust |
+| tract-onnx | 0.23.9 | MIT OR Apache-2.0 | running the cut-out and the face model in Rust |
+| ptts, with xn | 0.10.1, 0.2.16 | MIT OR Apache-2.0 | running the English voices in Rust |
+| zyphra-textnorm | 0.4.3 | MIT AND Apache-2.0 AND Unicode-3.0 | numbers, dates and prices as words for a voice |
+| base64 | 0.23.1 | MIT OR Apache-2.0 | sound to and from the voice programs and services |
 | zip | 2.6.1 | MIT | reading `.zip` skill archives |
+| arboard | 3.7.0 | MIT OR Apache-2.0 | copying a finished video as a file (egui already uses it for text) |
+| objc2 | 0.6.5 | MIT | Quit in the menu of a Mac |
+| objc2-app-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | the same, and the reduce-motion setting of a Mac |
 
 `cargo metadata` lists every other dependency with its license. The macOS and Windows ZIPs carry every license text in `THIRD_PARTY_NOTICES`, written by `scripts/third-party-notices.py`.
 
 ## Not bundled
 
-ffmpeg and ffprobe are separate programs that you install yourself. VeeCut runs them and does not ship them; they come under their own license, which depends on how your build was made. Whisper models are downloaded on first use from the whisper.cpp model repository on Hugging Face into `~/.veecut/models`.
+ffmpeg and ffprobe are separate programs that VeeCut runs and does not ship. You install them yourself, or VeeCut downloads them when you ask it to: for a Mac the builds of [Martin Riedl](https://ffmpeg.martin-riedl.de), for Windows the essentials build of [Gyan Doshi](https://www.gyan.dev/ffmpeg/builds/), both of FFmpeg 9.1 under the GPL, version 3. Their sources are at [ffmpeg.org](https://ffmpeg.org/download.html). Whisper models are downloaded on first use from the whisper.cpp model repository on Hugging Face into `~/.veecut/models`.
 
 ## Found footage
 
-VeeCut bundles no footage. `veecut fetch`, `veecut edit --find` and Studio's Footage tab download files from these providers on request, under each provider's terms:
+VeeCut bundles no footage. `veecut fetch`, `veecut edit --find`, and the searches under **Media > Stock** and **Audio** in the app download files from these providers on request, under each provider's terms:
 
 - NASA Image and Video Library: NASA's media usage guidelines (https://www.nasa.gov/nasa-brand-center/images-and-media/). NASA's own media is public domain; files credited to others are flagged.
 - Wikimedia Commons: each file has its own licence.
 - Internet Archive: each item has its own licence; the Prelinger collection is public domain.
-- Openverse: each picture carries its own Creative Commons licence or public domain mark.
+- Openverse: each picture, track and sound carries its own Creative Commons licence or public domain mark. The music is mostly from Jamendo, the sounds from Freesound.
 - Pexels: the Pexels License (https://www.pexels.com/license/).
 
 Each downloaded file keeps its own licence. VeeCut records it with the source page, author and credit line in the project's `sources` and in a `.source.json` file beside the download.

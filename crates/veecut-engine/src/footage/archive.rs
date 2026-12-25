@@ -26,6 +26,7 @@ struct Doc {
     title: Value,
     licenseurl: Option<String>,
     creator: Value,
+    subject: Value,
     collection: Value,
     mediatype: String,
 }
@@ -80,7 +81,7 @@ pub(super) fn search(query: &str, kind: Option<MediaKind>, count: usize) -> Resu
     let media = match kind {
         None => "(movies OR image)",
         Some(MediaKind::Video) => "movies",
-        Some(MediaKind::Image) => "image",
+        Some(_) => "image",
     };
     // Items with a licence (or Prelinger) only; the rest would all be flagged.
     let q = format!(
@@ -96,6 +97,7 @@ pub(super) fn search(query: &str, kind: Option<MediaKind>, count: usize) -> Resu
             ("fl[]", "title"),
             ("fl[]", "licenseurl"),
             ("fl[]", "creator"),
+            ("fl[]", "subject"),
             ("fl[]", "collection"),
             ("fl[]", "mediatype"),
             ("rows", rows.as_str()),
@@ -120,6 +122,7 @@ fn candidate(d: &Doc) -> Option<Candidate> {
         &plain(&first(&d.title).unwrap_or_else(|| d.identifier.clone())),
         120,
     );
+    c.about = all(&d.subject).join(" ");
     c.page_url = format!("https://archive.org/details/{}", encode(&d.identifier));
     c.thumb_url = format!("https://archive.org/services/img/{}", encode(&d.identifier));
     c.author = first(&d.creator).map(|a| clip_text(&plain(&a), 120));
@@ -197,14 +200,10 @@ fn pick(files: &[File], kind: MediaKind) -> Vec<&File> {
                 || f.format == "Thumbnail"
                 || f.format == "Item Tile";
             !thumb
-                && num(&f.size)
-                    <= match kind {
-                        MediaKind::Video => super::VIDEO_CAP as f64,
-                        MediaKind::Image => super::IMAGE_CAP as f64,
-                    }
+                && num(&f.size) <= kind.cap() as f64
                 && match kind {
                     MediaKind::Video => name.ends_with(".mp4"),
-                    MediaKind::Image => [".jpg", ".jpeg", ".png"].iter().any(|e| name.ends_with(e)),
+                    _ => [".jpg", ".jpeg", ".png"].iter().any(|e| name.ends_with(e)),
                 }
         })
         .collect();
@@ -213,7 +212,7 @@ fn pick(files: &[File], kind: MediaKind) -> Vec<&File> {
             let h = num(&f.height) as i64;
             (!(720..=1080).contains(&h), num(&f.size) as u64, h)
         }),
-        MediaKind::Image => out.sort_by_key(|f| std::cmp::Reverse(num(&f.size) as u64)),
+        _ => out.sort_by_key(|f| std::cmp::Reverse(num(&f.size) as u64)),
     }
     out
 }

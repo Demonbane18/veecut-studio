@@ -7,11 +7,15 @@
 //! Graphics / Motion Graphics V3 skills; code written fresh.
 
 use std::cell::RefCell;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use image::RgbaImage;
 
-use crate::project::{Color, Effect, Fx};
+use crate::project::{Color, Effect, Fx, ParamField};
+
+use super::effects;
+use super::skin::{self, Faces};
 
 /// Frame times drift by a few ulps; the compositor looks this far past them so a frame meant
 /// to land on a cut is on it.
@@ -46,6 +50,29 @@ pub(crate) fn par_rows<T: Send>(buf: &mut [T], row_len: usize, f: impl Fn(usize,
         }
         if let Some((_, band)) = first {
             f(0, band);
+        }
+    });
+}
+
+/// [`par_rows`] over two buffers of the same size at once.
+pub(super) fn par_row_pairs<T: Send>(
+    a: &mut [T],
+    b: &mut [T],
+    row_len: usize,
+    f: impl Fn(usize, &mut [T], &mut [T]) + Sync,
+) {
+    let rows = a.len() / row_len;
+    let per = rows.div_ceil((*THREADS).min(rows / 32).max(1));
+    let f = &f;
+    std::thread::scope(|s| {
+        let size = per * row_len;
+        let mut bands = a.chunks_mut(size).zip(b.chunks_mut(size)).enumerate();
+        let first = bands.next();
+        for (i, (a, b)) in bands {
+            s.spawn(move || f(i * per, a, b));
+        }
+        if let Some((_, (a, b))) = first {
+            f(0, a, b);
         }
     });
 }
@@ -106,14 +133,8 @@ pub(crate) fn apply_effect_at_height(
         return;
     }
     let (w, h) = img.dimensions();
-    let size = |default| {
-        let fraction = if effect.size > 0.0 {
-            effect.size
-        } else {
-            default
-        };
-        fraction.min(1.0) * canvas_h as f32
-    };
+    let size = effects::or_default(effect, ParamField::Size, effect.size).min(1.0);
+    let size = size * canvas_h as f32;
     let random = || {
         let frame = (t * fps).round();
         let tick = if effect.speed > 0.0 {
@@ -125,9 +146,9 @@ pub(crate) fn apply_effect_at_height(
     };
     match effect.fx {
         Fx::Blur => ITEM_WORK.with_borrow_mut(|work| {
-            effect_blur(img, work, size(0.01), a);
+            effect_blur(img, work, size, a);
         }),
-        Fx::Grain => grain(img, a, size(0.0015).round().max(1.0) as usize, random()),
+        Fx::Grain => grain(img, a, size.round().max(1.0) as usize, random()),
         Fx::Tone => {
             let tint = effect.color.unwrap_or(Color::rgb(116, 90, 67));
             let a = a * f32::from(tint.a) / 255.0;
@@ -135,7 +156,7 @@ pub(crate) fn apply_effect_at_height(
         }
         Fx::Shake => ITEM_WORK.with_borrow_mut(|work| {
             let mut rng = Rng::new(random());
-            let r = size(0.025);
+            let r = size;
             let (mut dx, dy) = (
                 rng.range(-r, r).round() as i32,
                 rng.range(-r, r).round() as i32,
@@ -153,10 +174,10 @@ pub(crate) fn apply_effect_at_height(
             map_rgb(img, |_, v| (f32::from(v) * gain).round() as u8);
         }
         Fx::Glow => ITEM_WORK.with_borrow_mut(|work| {
-            glow(img, work, size(0.02), a, effect.color);
+            glow(img, work, size, a, effect.color);
         }),
         Fx::RgbSplit => ITEM_WORK.with_borrow_mut(|work| {
-            let dx = size(0.008).round().max(1.0) as i32;
+            let dx = size.round().max(1.0) as i32;
             sample_effect(img, &mut work.edge, |src, x, y, dst| {
                 if dst[3] == 0 {
                     return;
@@ -167,12 +188,12 @@ pub(crate) fn apply_effect_at_height(
                 dst[2] = mix_byte(dst[2], b[2], a * f32::from(b[3]) / 255.0);
             });
         }),
-        Fx::Scanlines => scanlines(img, a, size(0.006).round().max(2.0) as usize),
+        Fx::Scanlines => scanlines(img, a, size.round().max(2.0) as usize),
         Fx::Sketch => ITEM_WORK.with_borrow_mut(|work| {
             sketch(
                 img,
                 &mut work.edge,
-                size(0.003).round().max(1.0) as i32,
+                size.round().max(1.0) as i32,
                 a,
                 random(),
             );
@@ -184,6 +205,31 @@ pub(crate) fn apply_effect_at_height(
                 ((level * 255 + steps / 2) / steps) as u8
             });
         }
+        Fx::Vhs
+        | Fx::Fisheye
+        | Fx::Mirror
+        | Fx::ZoomBlur
+        | Fx::LightLeak
+        | Fx::Dust
+        | Fx::Duotone
+        | Fx::Halftone
+        | Fx::Bars
+        | Fx::Pulse
+        | Fx::Neon
+        | Fx::Mosaic
+        | Fx::Vignette
+        | Fx::Sharpen => ITEM_WORK.with_borrow_mut(|work| {
+            effects::draw(img, canvas_h, effect, t, fps, seed(item_id), work);
+        }),
+        Fx::SmoothSkin => smooth_skin(img, a, &Faces::default()),
+    }
+}
+
+/// [`Fx::SmoothSkin`] in a picture with `faces` where the project knows of some.
+pub(crate) fn smooth_skin(img: &mut RgbaImage, amount: f32, faces: &Faces) {
+    let amount = amount.clamp(0.0, 1.0);
+    if amount > 0.0 {
+        ITEM_WORK.with_borrow_mut(|work| skin::smooth(img, amount, faces, &mut work.skin));
     }
 }
 
@@ -202,7 +248,7 @@ fn map_rgb(img: &mut RgbaImage, f: impl Fn(usize, u8) -> u8 + Sync) {
 }
 
 #[inline]
-fn mix_byte(a: u8, b: u8, t: f32) -> u8 {
+pub(super) fn mix_byte(a: u8, b: u8, t: f32) -> u8 {
     (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8
 }
 
@@ -373,7 +419,8 @@ fn scanlines(img: &mut RgbaImage, a: f32, pitch: usize) {
     });
 }
 
-fn luma(p: &[u8; 4]) -> u8 {
+#[inline]
+pub(super) fn luma(p: &[u8]) -> u8 {
     ((54 * u16::from(p[0]) + 183 * u16::from(p[1]) + 19 * u16::from(p[2]) + 128) >> 8) as u8
 }
 
@@ -612,19 +659,29 @@ pub(crate) fn apply_mask(layer: &mut [u8], mask: &[u8], w: usize) {
     });
 }
 
+/// Blur radius of a background, as a fraction of the picture's height, for an amount from 0 to 1.
+pub(super) fn softness(amount: f32) -> f32 {
+    0.02 * amount + 0.12 * amount * amount
+}
+
 /// `a * b / 255`, rounded, for a and b in 0..=255.
-fn mul255(a: u32, b: u32) -> u8 {
+#[inline]
+pub(super) fn mul255(a: u32, b: u32) -> u8 {
     let v = a * b + 128;
     ((v + (v >> 8)) >> 8) as u8
 }
 
 /// Buffers the layer effects reuse from frame to frame.
 pub(crate) struct Work {
-    small: Vec<u8>,
-    tmp: Vec<u8>,
+    pub(super) small: Vec<u8>,
+    pub(super) tmp: Vec<u8>,
     grid: Vec<f32>,
     grid_t: Vec<f32>,
-    edge: Vec<u8>,
+    pub(super) edge: Vec<u8>,
+    pub(super) glow: Vec<u8>,
+    back: Vec<u8>,
+    pub(super) light: Vec<[f32; 3]>,
+    skin: skin::Planes,
 }
 
 impl Work {
@@ -635,6 +692,10 @@ impl Work {
             grid: Vec::new(),
             grid_t: Vec::new(),
             edge: Vec::new(),
+            glow: Vec::new(),
+            back: Vec::new(),
+            light: Vec::new(),
+            skin: skin::Planes::default(),
         }
     }
 
@@ -674,6 +735,62 @@ impl Work {
         }
     }
 
+    /// Blurs what `mask` leaves dark in the opaque picture `px`, inside `cols` and `rows`. The
+    /// person's colours stay out of the blur, so no glow of them stands around their edge.
+    pub fn blur_behind(
+        &mut self,
+        px: &mut [u8],
+        mask: &[u8],
+        (w, h): (u32, u32),
+        radius: f32,
+        (cols, rows): (Range<usize>, Range<usize>),
+    ) {
+        let stride = w as usize * 4;
+        // How much of each pixel in one row is background.
+        let behind = |y: usize| {
+            let (inside, cols) = (rows.contains(&y), &cols);
+            let mask = mask[y * stride..][..stride].as_chunks::<4>().0;
+            mask.iter().enumerate().map(move |(x, m)| {
+                if inside && cols.contains(&x) {
+                    255 - mul255(luma(m).into(), m[3].into())
+                } else {
+                    0
+                }
+            })
+        };
+        let mut back = std::mem::take(&mut self.back);
+        back.clear();
+        back.extend_from_slice(px);
+        par_rows(&mut back, stride, |first, band| {
+            for (k, line) in band.chunks_exact_mut(stride).enumerate() {
+                for (p, a) in line
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(behind(first + k))
+                {
+                    p[3] = a;
+                }
+            }
+        });
+        self.blur(&mut back, w, h, radius, true);
+        par_rows(px, stride, |first, band| {
+            for (k, line) in band.chunks_exact_mut(stride).enumerate() {
+                let soft = back[(first + k) * stride..][..stride].as_chunks::<4>().0;
+                let pixels = line.as_chunks_mut::<4>().0.iter_mut().zip(soft);
+                for ((p, soft), a) in pixels.zip(behind(first + k)) {
+                    // With no background near there is no colour to take.
+                    if a > 0 && soft[3] > 0 {
+                        for c in 0..3 {
+                            p[c] = mix_byte(p[c], soft[c], f32::from(a) / 255.0);
+                        }
+                    }
+                }
+            }
+        });
+        self.back = back;
+    }
+
     /// Radial zoom blur toward the centre of `small` (`sw` x `sh`), spread over `amount` of the
     /// distance to it (eight taps from three doubling passes), scaled up into `out` (`w` x `h`).
     pub fn zoom_blur(
@@ -695,6 +812,29 @@ impl Work {
             }
         }
         scale_into(small, sw, sh, out, w as usize, h as usize);
+    }
+
+    /// Smears a picture along a move, like an open shutter: the mean of copies a pixel or two
+    /// apart over `reach` px, made by averaging it with itself a half, a quarter, an eighth of
+    /// the way along. `back(k)` leads to where each pixel was `k` of the way back.
+    pub(super) fn smear(
+        &mut self,
+        px: &mut Vec<u8>,
+        size: (usize, usize),
+        reach: f32,
+        mirror: bool,
+        back: impl Fn(f32) -> Map,
+    ) {
+        let passes = (reach / 1.5).log2().ceil().clamp(1.0, 8.0) as i32;
+        self.tmp.resize(px.len(), 0);
+        for pass in 1..=passes {
+            let src = &*px;
+            let map = back(0.5f32.powi(pass));
+            warp(src, size, &mut self.tmp, size.0, map, mirror, |i, _, v| {
+                ((load(src, i) + v + 0x0001_0001_0001_0001) >> 1) & LANES
+            });
+            std::mem::swap(px, &mut self.tmp);
+        }
     }
 
     /// A white sticker edge `radius` px wide outside the layer's alpha: the alpha is dilated
@@ -913,21 +1053,301 @@ fn box_cols(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
 const LANES: u64 = 0x00FF_00FF_00FF_00FF;
 
 #[inline]
-fn load(buf: &[u8], i: usize) -> u64 {
+pub(super) fn load(buf: &[u8], i: usize) -> u64 {
     let p = u32::from_le_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]) as u64;
     (p & 0xFF) | ((p & 0xFF00) << 8) | ((p & 0xFF_0000) << 16) | ((p & 0xFF00_0000) << 24)
 }
 
 #[inline]
-fn store(buf: &mut [u8], i: usize, v: u64) {
+pub(super) fn store(buf: &mut [u8], i: usize, v: u64) {
     let p = (v & 0xFF) | ((v >> 8) & 0xFF00) | ((v >> 16) & 0xFF_0000) | ((v >> 24) & 0xFF00_0000);
     buf[i..i + 4].copy_from_slice(&(p as u32).to_le_bytes());
 }
 
 /// `a + (b - a) * f / 256` per channel, rounded, `f` in 0..=256.
 #[inline]
-fn lerp(a: u64, b: u64, f: u64) -> u64 {
+pub(super) fn lerp(a: u64, b: u64, f: u64) -> u64 {
     ((a * (256 - f) + b * f + 0x0080_0080_0080_0080) >> 8) & LANES
+}
+
+/// `k` of 256 of the way to white, for premultiplied pixels.
+#[inline]
+pub(super) fn brighten(v: u64, k: u64) -> u64 {
+    lerp(v, (v >> 48) * 0x0001_0001_0001_0001, k)
+}
+
+pub(super) fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A copy of `px` in a buffer that stays from frame to frame.
+pub(super) fn keep(px: &[u8], copy: &mut Vec<u8>) {
+    copy.clear();
+    copy.extend_from_slice(px);
+}
+
+/// Where a pixel of one picture lies in another, in pixels from the top left corner.
+#[derive(Clone, Copy)]
+pub(super) struct Map {
+    pub xx: f64,
+    pub xy: f64,
+    pub x0: f64,
+    pub yx: f64,
+    pub yy: f64,
+    pub y0: f64,
+}
+
+impl Default for Map {
+    fn default() -> Self {
+        Map {
+            xx: 1.0,
+            xy: 0.0,
+            x0: 0.0,
+            yx: 0.0,
+            yy: 1.0,
+            y0: 0.0,
+        }
+    }
+}
+
+impl Map {
+    /// `k` times as far from the middle of a `w` x `h` picture.
+    pub fn zoom(w: usize, h: usize, k: f64) -> Map {
+        Map {
+            xx: k,
+            yy: k,
+            x0: w as f64 * 0.5 * (1.0 - k),
+            y0: h as f64 * 0.5 * (1.0 - k),
+            ..Map::default()
+        }
+    }
+
+    /// The same for a picture `kx` and `ky` times smaller than the one this map starts from.
+    pub fn enlarged(self, kx: f64, ky: f64) -> Map {
+        Map {
+            xx: self.xx * kx,
+            xy: self.xy * ky,
+            yx: self.yx * kx,
+            yy: self.yy * ky,
+            ..self
+        }
+    }
+
+    /// This map, then `next`.
+    pub fn then(self, next: Map) -> Map {
+        Map {
+            xx: next.xx * self.xx + next.xy * self.yx,
+            xy: next.xx * self.xy + next.xy * self.yy,
+            x0: next.xx * self.x0 + next.xy * self.y0 + next.x0,
+            yx: next.yx * self.xx + next.yy * self.yx,
+            yy: next.yx * self.xy + next.yy * self.yy,
+            y0: next.yx * self.x0 + next.yy * self.y0 + next.y0,
+        }
+    }
+
+    /// The way back.
+    pub fn undone(self) -> Map {
+        let k = 1.0 / (self.xx * self.yy - self.xy * self.yx);
+        let (xx, xy, yx, yy) = (self.yy * k, -self.xy * k, -self.yx * k, self.xx * k);
+        Map {
+            xx,
+            xy,
+            yx,
+            yy,
+            x0: -(xx * self.x0 + xy * self.y0),
+            y0: -(yx * self.x0 + yy * self.y0),
+        }
+    }
+}
+
+/// The premultiplied picture at a point in 1/65536 px from the middle of its first pixel. Past
+/// the edge it goes on mirrored, or there is nothing.
+#[inline]
+pub(super) fn tap(src: &[u8], w: usize, h: usize, x: i32, y: i32, mirror: bool) -> u64 {
+    // To the nearest 1/256, so a point a hair before a pixel is that pixel.
+    let (x, y) = (x + 0x80, y + 0x80);
+    let (ix, iy) = (x >> 16, y >> 16);
+    let (fx, fy) = ((x >> 8 & 0xFF) as u64, (y >> 8 & 0xFF) as u64);
+    let (a, b, c, d) =
+        if (ix as u32) < (w as u32).wrapping_sub(1) && (iy as u32) < (h as u32).wrapping_sub(1) {
+            let i = (iy as usize * w + ix as usize) * 4;
+            let below = i + w * 4;
+            (
+                load(src, i),
+                load(src, i + 4),
+                load(src, below),
+                load(src, below + 4),
+            )
+        } else {
+            let at = |x: i32, y: i32| {
+                let (x, y) = if mirror {
+                    (folded(x, w), folded(y, h))
+                } else if (x as u32) < w as u32 && (y as u32) < h as u32 {
+                    (x as usize, y as usize)
+                } else {
+                    return 0;
+                };
+                load(src, (y * w + x) * 4)
+            };
+            (
+                at(ix, iy),
+                at(ix + 1, iy),
+                at(ix, iy + 1),
+                at(ix + 1, iy + 1),
+            )
+        };
+    lerp(lerp(a, b, fx), lerp(c, d, fx), fy)
+}
+
+/// `i` on a picture `n` px long that repeats back and forth.
+fn folded(i: i32, n: usize) -> usize {
+    let n = n as i32;
+    let i = i.rem_euclid(2 * n);
+    (if i < n { i } else { 2 * n - 1 - i }) as usize
+}
+
+/// Draws `src` into `out` (`w` wide), where `map` leads from `out` to `src`. The stored value is
+/// `finish(byte offset, old, sample)`.
+pub(super) fn warp(
+    src: &[u8],
+    (sw, sh): (usize, usize),
+    out: &mut [u8],
+    w: usize,
+    map: Map,
+    mirror: bool,
+    finish: impl Fn(usize, u64, u64) -> u64 + Sync,
+) {
+    const ONE: f64 = 65536.0;
+    let (dx, dy) = ((map.xx * ONE).round() as i32, (map.yx * ONE).round() as i32);
+    par_rows(out, w * 4, |y0, band| {
+        for (k, line) in band.chunks_exact_mut(w * 4).enumerate() {
+            let y = (y0 + k) as f64 + 0.5;
+            let x = map.xx * 0.5 + map.xy * y + map.x0 - 0.5;
+            let y = map.yx * 0.5 + map.yy * y + map.y0 - 0.5;
+            let (mut x, mut y) = ((x * ONE).round() as i32, (y * ONE).round() as i32);
+            let at = (y0 + k) * w * 4;
+            for i in (0..w * 4).step_by(4) {
+                let v = tap(src, sw, sh, x, y, mirror);
+                store(line, i, finish(at + i, load(line, i), v));
+                x += dx;
+                y += dy;
+            }
+        }
+    });
+}
+
+/// Warm light that wanders over the picture, as if the camera's back had come open.
+#[derive(Default)]
+pub(super) struct Leak {
+    /// One round of 0..1 ends where it began.
+    pub phase: f32,
+    pub strength: f32,
+    /// Light that lies evenly over everything on top.
+    pub flood: f32,
+    /// Without it the light runs from red over orange to pale yellow.
+    pub tint: Option<Color>,
+    pub seed: u64,
+    /// Whether the picture is.
+    pub premultiplied: bool,
+}
+
+/// Lets `light` into a `w` x `h` picture. `field` is kept from frame to frame.
+pub(super) fn leak(px: &mut [u8], (w, h): (usize, usize), light: &Leak, field: &mut Vec<[f32; 3]>) {
+    const SPOTS: [[f32; 3]; 5] = [
+        [1.0, 0.36, 0.05],
+        [1.0, 0.16, 0.10],
+        [1.0, 0.66, 0.24],
+        [0.95, 0.20, 0.34],
+        [1.0, 0.50, 0.12],
+    ];
+    let &Leak {
+        phase,
+        strength,
+        flood,
+        tint,
+        seed,
+        premultiplied,
+    } = light;
+    if strength <= 0.0 && flood <= 0.0 {
+        return;
+    }
+    // The light is soft, so a few points are enough; what is between them is mixed.
+    let (nx, ny) = (24, (24 * h / w.max(1)).clamp(8, 64));
+    let mut rng = Rng::new(seed);
+    let long = w.max(h) as f32;
+    let spots: [_; 5] = std::array::from_fn(|i| {
+        let round = (phase + i as f32 * 0.37 + rng.range(0.0, 0.2)).rem_euclid(1.0);
+        let (across, height) = (rng.range(0.8, 1.2), rng.range(0.05, 0.95));
+        let sway = 0.14 * (phase * std::f32::consts::TAU + i as f32 * 2.1).sin();
+        let radius = rng.range(0.22, 0.42) * long;
+        let x = (-0.35 + 1.7 * round) * across * w as f32;
+        let glow = (round * std::f32::consts::PI).sin().powi(2);
+        let color = match tint {
+            // One light is whiter than the others, which gives the color some depth.
+            Some(c) => {
+                [c.r, c.g, c.b].map(|c| c as f32 / 255.0 * 0.85 + if i == 2 { 0.15 } else { 0.0 })
+            }
+            None => SPOTS[i],
+        };
+        (
+            x,
+            (height + sway) * h as f32,
+            radius,
+            color.map(|c| c * glow),
+        )
+    });
+    let base = tint.map_or([1.0, 0.44, 0.16], |c| {
+        [c.r, c.g, c.b].map(|c| c as f32 / 255.0)
+    });
+    field.clear();
+    for gy in 0..=ny {
+        for gx in 0..=nx {
+            let (x, y) = (
+                gx as f32 / nx as f32 * w as f32,
+                gy as f32 / ny as f32 * h as f32,
+            );
+            let mut sum = base.map(|c| c * flood);
+            for (sx, sy, r, color) in &spots {
+                // Taller than wide, like light through a slit.
+                let d = ((x - sx) / r).powi(2) + ((y - sy) / (r * 1.7)).powi(2);
+                let k = (-d * 2.6).exp() * strength;
+                for c in 0..3 {
+                    sum[c] += color[c] * k;
+                }
+            }
+            field.push(sum.map(|v| 1.0 - (-v).exp()));
+        }
+    }
+    let field = &*field;
+    let step = nx as f32 / w as f32;
+    par_rows(px, w * 4, |y0, band| {
+        let mut row = [[0f32; 3]; 25];
+        for (k, line) in band.chunks_exact_mut(w * 4).enumerate() {
+            let y = (y0 + k) as f32 * ny as f32 / h as f32;
+            let (iy, fy) = (y as usize, y.fract());
+            for (gx, out) in row.iter_mut().enumerate() {
+                let (a, b) = (
+                    field[iy * (nx + 1) + gx],
+                    field[(iy + 1).min(ny) * (nx + 1) + gx],
+                );
+                *out = std::array::from_fn(|c| a[c] + (b[c] - a[c]) * fy);
+            }
+            for (x, p) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                if p[3] == 0 {
+                    continue;
+                }
+                let x = x as f32 * step;
+                let (ix, fx) = (x as usize, x.fract());
+                let (a, b) = (&row[ix], &row[(ix + 1).min(nx)]);
+                let top = if premultiplied { p[3] as f32 } else { 255.0 };
+                for c in 0..3 {
+                    let v = p[c] as f32;
+                    p[c] = (v + (top - v) * (a[c] + (b[c] - a[c]) * fx)) as u8;
+                }
+            }
+        }
+    });
 }
 
 /// Bilinear taps (byte offset low, byte offset high, weight of high in 0..256) for each of
@@ -973,16 +1393,29 @@ fn resample(
 }
 
 /// Bilinear resize of `src` (`sw` x `sh`) into `dst` (`dw` x `dh`), pixel centres aligned.
-fn scale_into(src: &[u8], sw: usize, sh: usize, dst: &mut [u8], dw: usize, dh: usize) {
+pub(super) fn scale_into(src: &[u8], sw: usize, sh: usize, dst: &mut [u8], dw: usize, dh: usize) {
+    scale_over(src, sw, sh, dst, dw, dh, |_, _, _, v| v);
+}
+
+/// [`scale_into`], where the stored value is `finish(x, y, old, sample)`.
+pub(super) fn scale_over(
+    src: &[u8],
+    sw: usize,
+    sh: usize,
+    dst: &mut [u8],
+    dw: usize,
+    dh: usize,
+    finish: impl Fn(usize, usize, u64, u64) -> u64 + Sync,
+) {
     let (kx, ky) = (sw as f32 / dw as f32, sh as f32 / dh as f32);
     let cols = taps(dw, sw, |i| (i as f32 + 0.5) * kx - 0.5);
     let rows = taps(dh, sh, |i| (i as f32 + 0.5) * ky - 0.5);
-    resample(src, sw, dst, &cols, &rows, |_, _, _, v| v);
+    resample(src, sw, dst, &cols, &rows, finish);
 }
 
 /// Averages `n` x `n` blocks of `src` (`w` wide) into `dst` (`sw` x `sh`, at most `w / n` by
 /// `h / n`). A leftover strip at the right and bottom edges is left out.
-fn shrink(src: &[u8], w: usize, n: usize, dst: &mut [u8], sw: usize, sh: usize) {
+pub(super) fn shrink(src: &[u8], w: usize, n: usize, dst: &mut [u8], sw: usize, sh: usize) {
     let stride = w * 4;
     let area = (n * n) as u32;
     par_rows(&mut dst[..sw * sh * 4], sw * 4, |y0, band| {

@@ -6,7 +6,7 @@ A skill is a folder containing `SKILL.md` with frontmatter `name` and `descripti
 
 ## Turn any skill into a native look
 
-1. Ask the user to import it through Studio's Manage skills window or `veecut skills add SOURCE`. Sources include a folder, ZIP, tar.gz, GitHub repo, Google Drive file or public folder link (the folder must hold exactly one ZIP or tar.gz) and HTTPS archive. The first-party add-ons are `veecut:archive-cutout` and `veecut:eyeshine`. Installing outside content is a human action; MCP has no add tool.
+1. Ask the user to import it through Studio's Styles window or `veecut skills add SOURCE`. Sources include a folder, ZIP, tar.gz, GitHub repo, Google Drive file or public folder link (the folder must hold exactly one ZIP or tar.gz) and HTTPS archive. The first-party add-ons are `veecut:archive-cutout` and `veecut:eyeshine`. Installing outside content is a human action; MCP has no add tool.
 2. Read the installed `SKILL.md` and relevant reference files. Identify its colours, typography, timing, motion, sound and layout. Check the licence notes before reusing files. Importing a skill grants no rights to its art, code, fonts, music or sound files. When no licence is present, keep it for personal inspection and do not redistribute it.
 3. Map the style to the fields below. Write fresh instructions and look values. Use bundled fonts and synthesized kit sounds where possible. If a skill needs an effect VeeCut does not have, explain that limit; do not invent a field or run the skill's scripts. Import an authorised finished clip through the normal asset flow when needed.
 4. Put `veecut.toml` beside `SKILL.md`. Relative font and audio files must stay inside that folder. Use upstream fonts with their licence files, never fonts taken from an unlicensed pack. VeeCut does not execute shell commands or download media from TOML.
@@ -19,7 +19,7 @@ List local skills with `veecut skills list --installed`. For example, `veecut sk
 
 ## Save this project's look
 
-A reusable mix has `parts_only: true` and lists its `sections`. For a pack marked `needs_check`, run `skills_check` before using it. In Studio, **Saved mixes** filters to mixes and **Parts** compares one part across packs. Studio refreshes after an agent run. Use **Manage skills > Refresh installed** for changes made elsewhere.
+A reusable mix has `parts_only: true` and lists its `sections`. For a pack marked `needs_check`, run `skills_check` before using it. In Studio, **Looks > Mine** shows only mixes and **Parts** compares one part across packs. Studio refreshes after an agent run. For changes made elsewhere, open **Skills** and press **Look again**.
 
 To reuse specific parts without changing the next edit’s other styles, run `veecut skills new my-mix --from-project --only captions,music -p PROJECT` or call `skills_new` with `{"name":"my-mix","project":"PROJECT","from_project":true,"only":["captions","music"]}`. Pick only parts the edit has. `canvas` saves the background, not the frame size. `overlays` includes the words of fixed style overlays, so check them first. Music and sound effects use the original kit rules from the verified source packs, not hand-placed files or later volume edits. If a pack changed or went missing, restore it or leave that sound part out. No footage, sound files, transcript or font files are bundled. `skills_apply` on a saved mix changes just those parts in one undo step. Older editors that lack `parts_only` refuse the mix.
 
@@ -40,7 +40,7 @@ Keys are case sensitive. Unknown top-level fields are errors. All fields except 
 | `aspect` | `9:16`, `16:9`, `4:5` or `1:1`. Omit to keep the canvas size. |
 | `background` | Canvas colour. |
 | `[captions]` | Patch any caption field: `mode`, `font`, `size`, `color`, `highlight`, `stroke`, `shadow`, `boxed`, `ink_on_light`, `uppercase`, `position`, `max_words`, `max_chars`. Unspecified values stay unchanged. |
-| `[look]` | Whole-frame look: `preset`, `brightness`, `contrast`, `saturation`, `temperature`, `vignette`. Fine adjustments are -1..1, vignette 0..1. Presets: `natural`, `warm`, `cool`, `black_white`, `teal_orange`, `vivid`, `matte`. Set on the whole frame, including text; prefer clip grades when accents should keep their colour. |
+| `[look]` | Whole-frame look: `preset`, `brightness`, `contrast`, `saturation`, `temperature`, `vignette`. Fine adjustments are -1..1, vignette 0..1. Presets: `natural`, `warm`, `cool`, `black_white`, `teal_orange`, `vivid`, `matte`. `filter = { look = "golden", amount = 0.6 }` adds a built-in filter. Set on the whole frame, including text; prefer clip grades when accents should keep their colour. |
 | `[text.PRESET]` | Style overrides for every current item of that preset, including static overlays. Fields: `font`, `size`, `color`, `accent`, `background`, `stroke`, `uppercase`, `align`, `tracking`, `weight`. `align` is `left`, `center` or `right`; `tracking` is in em; `stroke` is a fraction of font size. Items added later keep preset defaults until reapply. |
 | `[clips]` | `motion` = `hold`, `push` or `glide`; `fit` = `cover` or `contain`. Affects images and B-roll, not the speaker's own camera. In schema 2, `still_motions = ["hold", "push", "glide"]` cycles moves only on still images. |
 | `[clips.grade]` | `look` = a TreatLook below; `pixelate` = block size as a fraction of canvas height (0 off, 0..1, try 0.012); `halftone` and `vignette` = 0..1; optional `recolor = { from = 0, to = 30, target = 120 }` uses hue degrees, with wrapped ranges allowed. |
@@ -55,15 +55,15 @@ Every TextPreset: `hook`, `title`, `card`, `lower_third`, `callout`, `counter`, 
 
 Every TreatLook: `natural`, `teal`, `mono`, `soft_mono`, `warm`, `cold`, `invert`. `soft_mono` lifts blacks with gentle contrast. These are per-clip treatments, distinct from the whole-frame `[look].preset` list.
 
-Every TransitionKind: `crossfade`, `dip`, `flash`, `negative`, `glitch`, `tiles`, `focus`, `whip`, `pixelate`. Pixelate resolves incoming blocks to sharp in six steps; start with 0.4 s. Whip and pixelate keep hard-cut timing.
+Every TransitionKind: `crossfade`, `dip`, `flash`, `negative`, `glitch`, `tiles`, `focus`, `whip`, `pixelate`, `fade_white`, `blur`, `slide_left`, `slide_right`, `slide_up`, `slide_down`, `wipe`, `circle`, `split`, `zoom_in`, `zoom_out`, `spin`, `shake`, `light_leak`. `veecut list transitions` says what each does and how long it usually takes. Pixelate resolves incoming blocks to sharp in six steps; start with 0.4 s. Whip and pixelate keep hard-cut timing.
 
 Every Anim: `none`, `fade`, `pop`, `slide_up`, `slide_down`, `slide_left`, `slide_right`, `typewriter`, `wipe`. Omitted animations use each preset's defaults: `none` for `shock`, `black_card`, `mega`, `marker`, `meter`; `fade` otherwise.
 
-Every kit slug: `click`, `tick`, `pane_click`, `swish`, `glitch`, `riser`, `sub_tone`, `sub_boom`, `impact`, `hit`, `outro`, `chiptune`, `coin`, `blip`, `tonal_pop`, `shimmer`, `forest_night`, `heart_thud`, `breath_in`, `breath_out`, `twig_snap`. Slugs use underscores, unlike some WAV filenames. See `reference/sound.md` for levels, timing and voice safety. Keep cues sparse when words become hard to hear.
+Every kit slug: `click`, `tick`, `pane_click`, `swish`, `glitch`, `riser`, `sub_tone`, `sub_boom`, `impact`, `hit`, `outro`, `chiptune`, `coin`, `blip`, `tonal_pop`, `shimmer`, `forest_night`, `heart_thud`, `breath_in`, `breath_out`, `twig_snap`, `calm`. Slugs use underscores, unlike some WAV filenames. See `reference/sound.md` for levels, timing and voice safety. Keep cues sparse when words become hard to hear.
 
 ## Schema 2 templates
 
-`[pack]` holds optional `name`, `version`, `author`, `license`, `genre`, `tags`, `preview`, `credits` and `requires`. `requires` lists the capability IDs the pack uses, so an older VeeCut says it needs an update instead of failing to read the pack: `motion`, `shape`, `adjust`, `blend`, `plain_text`, `triggers`, `trigger_timing` (`min_word` or `end_before`), `trigger_phase`, `slots`, `words.content`, `fx.<effect>`, `text.marker`, `text.meter`, `grade.soft_mono`, `grade.pixelate`, `transition.<kind>`, and `kit.<sound>` for `chiptune`, `coin`, `blip`, `tonal_pop`, `shimmer`, `forest_night`, `heart_thud`, `breath_in`, `breath_out` and `twig_snap`. `veecut skills new` writes it, and `skills check` lists any left out.
+`[pack]` holds optional `name`, `version`, `author`, `license`, `genre`, `tags`, `preview`, `credits` and `requires`. `requires` lists the capability IDs the pack uses, so an older VeeCut says it needs an update instead of failing to read the pack: `motion`, `shape`, `adjust`, `blend`, `plain_text`, `triggers`, `trigger_timing` (`min_word` or `end_before`), `trigger_phase`, `slots`, `words.content`, `fx.<effect>`, `text.marker`, `text.meter`, `grade.soft_mono`, `grade.pixelate`, `transition.<kind>`, `filter` (`[look.filter]` with a built-in `look`), `blend.<mode>`, `shape.<kind>` and `anim.<name>` for the ones after `overlay`, `line` and `wipe` in [the Editor API](editor-api.md#add_item), and `kit.<sound>` for `chiptune`, `coin`, `blip`, `tonal_pop`, `shimmer`, `forest_night`, `heart_thud`, `breath_in`, `breath_out` and `twig_snap`. `veecut skills new` writes it, and `skills check` lists any left out.
 
 | Field | Meaning |
 | --- | --- |
@@ -78,9 +78,9 @@ Every kit slug: `click`, `tick`, `pane_click`, `swish`, `glitch`, `riser`, `sub_
 
 Use `{word}`, `{phrase}`, `{sentence}`, `{n}` (1-based firing number), a variable or a slot name inside a layer string. `{word}` strips leading and trailing punctuation but keeps inner apostrophes and hyphens. `{phrase}` (one caption page) and `{sentence}` keep their punctuation. Unknown tokens fail at load. For a clip, `asset = "{pictures}"` reads the selected project picture; other asset strings must resolve to a file inside the pack.
 
-Shape kinds: `rect`, `ellipse`, `line`. A shape can use `fill = "#RRGGBB"` or a `gradient` table under `fill`; `stroke` takes `color` and `width`. An `adjust` layer applies effects to the picture beneath it.
+Shape kinds, blend modes and effect slugs are the ones [`add_item`](editor-api.md#add_item) takes. A shape can use `fill = "#RRGGBB"` or a `gradient` table under `fill`; `stroke` takes `color` and `width`. An `adjust` layer applies effects to the picture beneath it.
 
-Easing: `linear`, `in`, `out`, `in_out`, `back`, `expo`, `step`. Blend modes: `normal`, `multiply`, `screen`, `add`, `overlay`. Effect slugs: `blur`, `grain`, `tone`, `shake`, `flicker`, `glow`, `rgb_split`, `scanlines`, `sketch`, `posterize`. Effect records use `fx`, `amount`, `size`, `speed`, `color` and `seed`; the inspector lists which controls an effect uses.
+Easing: `linear`, `in`, `out`, `in_out`, `back`, `expo`, `step`. Effect records use `fx`, `amount`, `size`, `speed`, `color` and `seed`; the inspector lists which controls an effect uses.
 
 `glow` blooms bright pixels when `color` is omitted. Set `color` to make a halo from the layer's alpha instead, including around dark and saturated shapes or type.
 

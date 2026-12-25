@@ -45,6 +45,7 @@ fn sample(preset: TextPreset, text: &str) -> Item {
             position: None,
             anim_in: Anim::Fade,
             anim_out: Anim::Fade,
+            ..Default::default()
         }),
     )
 }
@@ -81,6 +82,11 @@ fn font_fallback_and_cached_draw_are_deterministic() {
             "missing {family}"
         );
     }
+    // The list to choose from leaves out what the system hides, and names each font once.
+    let listed = g.font_families();
+    assert!(listed.iter().all(|name| !name.starts_with('.')));
+    assert!(listed.len() <= g.fonts.db().len());
+    assert!(g.has_font("montserrat") && !g.has_font("unknown family"));
     assert_eq!(g.family("unknown family"), "Montserrat");
     let mut p = Project::new("test", VideoKind::default(), Canvas::vertical());
     p.tracks[2]
@@ -161,6 +167,91 @@ fn plain_text_draws_only_glyphs() {
             .pixels()
             .all(|p| p[0] == p[3] && p[1] == p[3] && p[2] == p[3])
     );
+}
+
+#[test]
+fn a_box_that_is_taken_away_leaves_nothing_of_itself() {
+    let mut graphics = Graphics::new();
+    let project = Project::new("box", VideoKind::Explainer, Canvas::landscape());
+    // How much of the area around the words is painted: all of it with a box.
+    let mut filled = |preset: TextPreset, style: TextStyle| {
+        let mut item = sample(preset, "Hi there");
+        if let ItemBody::Text(text) = &mut item.body {
+            text.style = style;
+        }
+        let frame = draw_single_text(&mut graphics, &project, &item, 2.0);
+        let (w, h) = ink_size(&frame);
+        frame.pixels().filter(|p| p[3] > 16).count() as f32 / (w * h) as f32
+    };
+    for preset in [
+        TextPreset::Card,
+        TextPreset::Callout,
+        TextPreset::Cta,
+        TextPreset::LowerThird,
+    ] {
+        let (with, without) = (
+            filled(preset, TextStyle::default()),
+            filled(preset, TextStyle::unboxed()),
+        );
+        assert!(without < with * 0.8, "{preset:?}: {with} {without}");
+    }
+}
+
+#[test]
+fn a_shadow_can_be_taken_off_a_title_and_dresses_plain_text() {
+    let mut graphics = Graphics::new();
+    let project = Project::new("shadow", VideoKind::Explainer, Canvas::landscape());
+    let mut dark = |preset, style: TextStyle| {
+        let mut item = sample(preset, "Shade");
+        if let ItemBody::Text(text) = &mut item.body {
+            text.style = style;
+            text.anim_in = Anim::None;
+        }
+        let frame = draw_single_text(&mut graphics, &project, &item, 1.0);
+        let dark = |p: &&image::Rgba<u8>| p[3] > 60 && p[0] < p[3] / 3;
+        frame.pixels().filter(dark).count()
+    };
+    let style = |shadow, stroke| TextStyle {
+        shadow,
+        stroke: Some(stroke),
+        ..TextStyle::default()
+    };
+    let title = dark(TextPreset::Title, style(None, 0.0));
+    assert_eq!(title, dark(TextPreset::Title, style(Some(true), 0.0)));
+    assert!(dark(TextPreset::Title, style(Some(false), 0.0)) < title / 4);
+    assert_eq!(dark(TextPreset::Plain, style(None, 0.1)), 0);
+    assert!(dark(TextPreset::Plain, style(Some(false), 0.1)) > 100);
+    assert!(dark(TextPreset::Plain, style(Some(true), 0.0)) > 100);
+}
+
+#[test]
+fn turned_text_still_comes_in_when_it_says_how_long_that_takes() {
+    use crate::project::{Key, Motion};
+    let mut graphics = Graphics::new();
+    let project = Project::new("turned", VideoKind::Explainer, Canvas::landscape());
+    let mut item = sample(TextPreset::Plain, "Wide line of text");
+    item.motion = Some(Motion {
+        keys: vec![Key {
+            rotate: 90.0,
+            ..Key::default()
+        }],
+        ..Motion::default()
+    });
+    let set = |item: &mut Item, seconds| {
+        if let ItemBody::Text(text) = &mut item.body {
+            (text.anim_in, text.anim_secs) = (Anim::Fade, seconds);
+        }
+    };
+    let ink = |frame: &image::RgbaImage| frame.pixels().map(|p| u64::from(p[3])).sum::<u64>();
+    set(&mut item, None);
+    let whole = draw_single_text(&mut graphics, &project, &item, 0.1);
+    let (w, h) = ink_size(&whole);
+    assert!(h > w);
+    set(&mut item, Some(1.0));
+    let early = draw_single_text(&mut graphics, &project, &item, 0.1);
+    assert!(ink(&early) < ink(&whole) / 2);
+    let late = draw_single_text(&mut graphics, &project, &item, 1.2);
+    assert_eq!(late.as_raw(), whole.as_raw());
 }
 
 #[test]
@@ -292,7 +383,7 @@ fn marker_band_wipes_from_zero_to_padded_text_width_in_035_seconds() {
             safe,
             540,
             960,
-            false,
+            Dress::Own,
         )
         .unwrap();
     let expected = built.width as f32 - graphics.layers[&built.key].size * 0.26;
@@ -841,6 +932,55 @@ fn a_face_filling_both_slots_is_reported_instead_of_covering_the_face() {
 }
 
 #[test]
+fn captions_have_one_height_although_some_shots_are_zoomed_in() {
+    // Hair to chin in the wide shots, and the chin at 0.70 of the height from second 6 on.
+    let mut p = face_project((0.38, 0.12, 0.24, 0.5), 6.0);
+    p.captions.position = 0.25;
+    for (i, start) in [0.5, 2.0, 3.5, 6.5, 8.0].into_iter().enumerate() {
+        p.tracks[3].items.push(page(&format!("cap-{i}"), start));
+    }
+    let mut g = Graphics::new();
+    let pages = g.caption_placements(&p);
+    let alike = |pages: &[CaptionPlacement]| {
+        let same = pages.iter().all(|page| page.size == pages[0].size);
+        placement::in_one_place(pages) && same && pages[0].slot == Slot::Lower
+    };
+    assert!(alike(&pages), "{pages:#?}");
+    assert!(g.caption_reframes(&p, true).is_empty());
+
+    // So close that the chin is where the captions are: the camera gives way, not the captions.
+    let zoom = |p: &mut Project, to: Option<f32>| {
+        let zoom = &mut p.main_mut().items[0].clip_mut().unwrap().zooms[0];
+        zoom.scale = to.unwrap_or(zoom.scale);
+        zoom.scale
+    };
+    zoom(&mut p, Some(1.7));
+    assert!(!alike(&g.caption_placements(&p)));
+    let ops = g.caption_reframes(&p, true);
+    crate::ops::apply_all(&mut p, &ops).unwrap();
+    let pages = g.caption_placements(&p);
+    assert!(alike(&pages), "{pages:#?}");
+    assert!(zoom(&mut p, None) < 1.7);
+}
+
+#[test]
+fn captions_put_somewhere_by_hand_stay_there_and_are_drawn() {
+    // Between the eyes and the chin, where VeeCut would never leave them.
+    let mut project = face_project((0.25, 0.0, 0.50, 0.94), 9.0);
+    project.captions.position = 0.5;
+    project.captions.fixed = true;
+    project.tracks[3].items.push(page("cap-1", 1.0));
+    let mut graphics = Graphics::new();
+    let placed = graphics.caption_placement_at(&project, 1.3).unwrap();
+    let middle = placed.bounds.y + placed.bounds.h / 2.0;
+    assert!((middle - 0.5).abs() < 0.01, "{placed:?}");
+    assert_eq!((placed.face, placed.slot), (FaceFit::Kept, Slot::Requested));
+    let mut frame = Pixmap::new(270, 480).unwrap();
+    graphics.draw(&project, 1.3, &mut frame.as_mut());
+    assert!(painted_rows(&frame).is_some(), "it is hidden");
+}
+
+#[test]
 fn large_face_moves_the_caption_off_mouth_and_chin_in_canvas_space() {
     let face = (0.38, 0.29, 0.24, 0.39);
     let (top, bottom) = punched_in_zone(face);
@@ -876,6 +1016,22 @@ fn large_face_moves_the_caption_off_mouth_and_chin_in_canvas_space() {
         "{first}..{last} vs {placed:?}"
     );
     assert!(last as f32 / 1920.0 <= top || first as f32 / 1920.0 >= bottom);
+}
+
+#[test]
+fn a_face_the_motion_keys_moved_still_pushes_the_caption_away() {
+    let face = (0.40, 0.30, 0.20, 0.14);
+    let mut project = face_project(face, 9.0);
+    // The whole picture sits 0.3 of the canvas lower, where the caption would have been.
+    let keys = serde_json::json!({ "keys": [{ "t": 0, "y": 0.3 }] });
+    project.main_mut().items[0].motion = Some(serde_json::from_value(keys).unwrap());
+    project.tracks[3].items.push(page("cap", 1.0));
+    let b = Graphics::new()
+        .caption_placement_at(&project, 1.5)
+        .unwrap()
+        .bounds;
+    let (top, bottom) = (face.1 + 0.3, face.1 + face.3 + 0.3);
+    assert!(b.y + b.h <= top || b.y >= bottom, "{b:?} covers the face");
 }
 
 #[test]
@@ -991,48 +1147,35 @@ fn an_obstructed_caption_uses_the_middle_free_band_without_shrinking() {
 
 #[test]
 fn caption_face_fitting_stops_at_the_readability_floor() {
+    let mut graphics = Graphics::new();
     for requested in [0.05_f32, 0.02] {
         let mut project = face_project((0.25, 0.0, 0.5, 0.4), 9.0);
-        project.main_mut().items[0]
-            .clip_mut()
-            .unwrap()
-            .zooms
-            .clear();
+        let clip = project.main_mut().items[0].clip_mut().unwrap();
+        clip.zooms.clear();
         project.captions.position = 0.8;
-        project.captions.size = requested.min(0.025);
-        project.tracks[3].items.push(page("floor", 1.0));
-        let mut blind = project.clone();
-        blind.faces.clear();
-        let mut graphics = Graphics::new();
-        let minimum_height = graphics.caption_placement_at(&blind, 1.5).unwrap().bounds.h;
         project.captions.size = requested;
-        for (spare, visible) in [(0.002, true), (-0.002, false)] {
+        project.tracks[3].items.push(page("floor", 1.0));
+        let mut sizes = Vec::new();
+        for band in (2..=24).rev().map(|band| band as f32 * 0.01) {
             // The face visits both edges during the page, leaving only this middle band.
-            let bottom = 0.4 + 2.0 * 0.006 + minimum_height + spare;
-            for s in project
-                .faces
-                .get_mut("a")
-                .unwrap()
-                .iter_mut()
-                .filter(|s| s.t >= 1.75)
-            {
-                s.y = bottom;
-                s.h = 1.0 - bottom;
+            let bottom = 0.4 + band;
+            let samples = project.faces.get_mut("a").unwrap().iter_mut();
+            for s in samples.filter(|s| s.t >= 1.75) {
+                (s.y, s.h) = (bottom, 1.0 - bottom);
             }
             let placed = graphics.caption_placement_at(&project, 1.5).unwrap();
-            assert_eq!(placed.face != FaceFit::Hidden, visible, "{placed:?}");
-            if visible {
-                assert!(placed.size >= requested.min(0.025), "{placed:?}");
-                assert!(
-                    placed.size <= requested.min(0.025) + 1.0 / 1920.0,
-                    "{placed:?}"
-                );
-                assert!(
-                    placed.bounds.y >= 0.406 && placed.bounds.y + placed.bounds.h <= bottom - 0.006,
-                    "{placed:?}"
-                );
+            if placed.face == FaceFit::Hidden {
+                sizes.push(0.0);
+                continue;
             }
+            assert!(placed.size >= requested.min(0.025) - 1e-4, "{placed:?}");
+            let (top, end) = (placed.bounds.y, placed.bounds.y + placed.bounds.h);
+            assert!(top >= 0.406 && end <= bottom - 0.006, "{placed:?}");
+            sizes.push(placed.size);
         }
+        assert_eq!(sizes[0], requested);
+        assert_eq!(sizes[sizes.len() - 1], 0.0);
+        assert!(sizes.is_sorted_by(|a, b| a >= b), "{sizes:?}");
     }
 }
 
@@ -1101,7 +1244,7 @@ fn a_page_with_no_clear_slot_is_not_drawn_and_is_reported() {
         .iter_mut()
         .filter(|s| s.t < 1.75)
     {
-        (s.y, s.h) = (0.0, 0.3);
+        (s.y, s.h) = (0.0, 0.34);
     }
     let mut g = Graphics::new();
     let placed = g.caption_placement_at(&project, 1.3).unwrap();
@@ -1392,6 +1535,7 @@ fn reveal_keeps_words_in_place_and_shares_the_first_baseline() {
     let full = frame(1.2);
     let one_line = frame(2.2);
     let glyph = |px: &[u8]| px[0] >= 240 && px[3] >= 240;
+    // The long word makes the first page smaller, so only the feet of the letters line up.
     let mut first_y = None;
     let mut next_y = None;
     for (i, (a, b)) in first
@@ -1402,10 +1546,10 @@ fn reveal_keeps_words_in_place_and_shares_the_first_baseline() {
     {
         if glyph(a) {
             assert!(glyph(&middle.data()[i * 4..i * 4 + 4]), "first word moved");
-            first_y.get_or_insert(i / 1080);
+            first_y = Some(i / 1080);
         }
         if glyph(b) {
-            next_y.get_or_insert(i / 1080);
+            next_y = Some(i / 1080);
         }
         if glyph(&middle.data()[i * 4..i * 4 + 4]) {
             assert!(glyph(&full.data()[i * 4..i * 4 + 4]), "visible word moved");
@@ -1415,32 +1559,57 @@ fn reveal_keeps_words_in_place_and_shares_the_first_baseline() {
 }
 
 #[test]
-fn caption_font_size_is_identical_across_short_and_wide_pages() {
+fn a_long_word_makes_only_its_own_page_smaller() {
     let mut p = Project::new("size", VideoKind::default(), Canvas::vertical());
-    p.tracks[3]
-        .items
-        .extend([page("short", 0.0), page("wide", 2.0)]);
-    if let ItemBody::Caption(c) = &mut p.tracks[3].items[0].body {
-        c.words.truncate(1);
-    }
-    if let ItemBody::Caption(c) = &mut p.tracks[3].items[1].body {
-        c.words[0].text = "XXXXXXX".into();
-        c.words[1].text = "XXXXXXX".into();
+    let words = |text: &str| -> Vec<Word> {
+        let timed = text.split(' ').enumerate().map(|(i, text)| Word {
+            text: text.into(),
+            start: i as f64 * 0.3,
+            end: i as f64 * 0.3 + 0.3,
+            emphasis: false,
+        });
+        timed.collect()
+    };
+    for (i, text) in ["go", "XXXX XXXX XXXX XXXX", "something"]
+        .iter()
+        .enumerate()
+    {
+        let words = words(text);
+        let body = ItemBody::Caption(Caption { words });
+        let item = Item::new(format!("cap-{i}"), i as f64 * 2.0, 1.5, body);
+        p.tracks[3].items.push(item);
     }
     let mut graphics = Graphics::new();
+    // Words that do not fit on one line take two; nothing gets smaller.
     let placements = graphics.caption_placements(&p);
-    assert_eq!(placements.len(), 2);
-    assert_eq!(placements[0].size, placements[1].size);
-    assert_eq!(placements[1].size, p.captions.size);
+    assert!(placements.iter().all(|page| page.size == p.captions.size));
     assert!(placements[1].bounds.h > placements[0].bounds.h);
+    assert_eq!(caption_report(&mut graphics, &p, 5).smaller, 0);
 
-    // A single word wider than the canvas still picks one fitted size for both pages.
-    if let ItemBody::Caption(c) = &mut p.tracks[3].items[1].body {
-        c.words[0].text = "W".repeat(25);
-    }
+    // Twice as big was asked for, and twice as big it is, but for the word that has no room.
+    let small = placements[0].bounds;
+    p.captions.size *= 2.0;
     let placements = graphics.caption_placements(&p);
-    assert_eq!(placements[0].size, placements[1].size);
-    assert!(placements[1].size < p.captions.size);
+    assert_eq!(placements[0].size, p.captions.size);
+    assert!(placements[0].bounds.w > 1.8 * small.w);
+    assert!(placements[2].size < 0.9 * p.captions.size);
+    assert!(placements[2].bounds.w > 0.9, "it has the width it needs");
+    let report = caption_report(&mut graphics, &p, 5);
+    assert_eq!((report.size, report.smaller), (p.captions.size, 1));
+    assert_eq!(report.examples[0].item, "cap-2");
+
+    // A page keeps one size while its words pop in one after the other.
+    p.captions.mode = CaptionMode::WordPop;
+    p.tracks[3].items[1].body = ItemBody::Caption(Caption {
+        words: words("something so"),
+    });
+    graphics.ensure_caption_plan(&p);
+    let sizes: Vec<f32> = graphics.caption_plan.pages["cap-1"]
+        .units
+        .iter()
+        .map(|unit| unit.layout.geometry.size)
+        .collect();
+    assert!(sizes[0] == sizes[1] && sizes[0] < p.captions.size * 1920.0);
 }
 
 #[test]
@@ -1518,19 +1687,24 @@ fn caption_slot_is_stable_and_clears_the_entire_face_track() {
         .iter_mut()
         .filter(|s| s.t >= 6.0)
     {
-        (s.y, s.h) = (0.39, 0.35);
+        (s.y, s.h) = (0.39, 0.42);
     }
     p.tracks[3].items.push(page("fallback", 7.0));
     let mut g = Graphics::new();
     let after = g.caption_placements(&p);
-    assert_eq!(&after[..2], placed.as_slice());
+    let seen = |page: &CaptionPlacement| {
+        let middle = page.bounds.y + page.bounds.h / 2.0;
+        ((middle * 1920.0).round(), page.size, page.slot)
+    };
+    let before: Vec<_> = placed.iter().map(seen).collect();
+    assert_eq!(after[..2].iter().map(seen).collect::<Vec<_>>(), before);
     assert_eq!(
         (after[2].face, after[2].slot),
         (FaceFit::Moved, Slot::Upper)
     );
     assert_eq!(after[2].size, p.captions.size);
     assert!(after[2].bounds.y + after[2].bounds.h + 0.006 <= 0.39);
-    assert!(g.caption_reframes(&p).is_empty());
+    assert!(g.caption_reframes(&p, false).is_empty());
 }
 
 #[test]
@@ -1597,7 +1771,7 @@ fn light_footage_preserves_reveal_timing_and_guards_colored_captions() {
 }
 
 #[test]
-fn outlined_words_need_no_box_on_a_light_picture() {
+fn words_that_are_hard_to_read_get_an_outline_and_never_a_box() {
     let mut g = Graphics::new();
     let mut project = documentary_caption(Canvas::vertical());
     project.captions = crate::project::CaptionStyle::default();
@@ -1616,15 +1790,165 @@ fn outlined_words_need_no_box_on_a_light_picture() {
     project.captions.stroke = 0.0;
     let bare = changed(&project, tiny_skia::Color::WHITE);
     assert!(
-        0 < outlined && outlined * 2 < bare,
-        "{outlined} dark pixels with an outline, {bare} with a box"
+        0 < bare && bare < outlined,
+        "{bare} dark pixels, {outlined} with an outline"
     );
-    // The outline is dark, so it does not help dark letters: they still get their light box, the
-    // only light thing on a black picture.
+    // The outline is dark, so it does not help dark letters: they get a light one, the only light
+    // thing on a black picture.
     project.captions.stroke = 0.12;
     project.captions.color = Color::rgb(30, 30, 60);
     project.captions.highlight = Color::rgb(30, 30, 60);
-    assert!(changed(&project, tiny_skia::Color::BLACK) > 0);
+    let light = changed(&project, tiny_skia::Color::BLACK);
+    assert!(0 < light && light < 2 * outlined, "{light}");
+}
+
+/// A picture that is white up to `edge` of its width and black from there.
+fn split_picture(edge: f32) -> Pixmap {
+    let mut picture = Pixmap::new(270, 480).unwrap();
+    picture.fill(tiny_skia::Color::WHITE);
+    let rect = tiny_skia::Rect::from_ltrb(270.0 * edge, 0.0, 270.0, 480.0).unwrap();
+    let transform = tiny_skia::Transform::identity();
+    picture.fill_rect(rect, &raster::paint(Color::BLACK), transform, None);
+    picture
+}
+
+#[test]
+fn documentary_words_are_seen_on_both_sides_of_a_dark_edge() {
+    let mut g = Graphics::new();
+    let mut p = documentary_caption(Canvas::vertical());
+    p.captions.ink_on_light = true;
+    let bounds = g.caption_placement_at(&p, 1.1).unwrap().bounds;
+    // Dark trousers in a white room: under the last letters, and under the first.
+    for part in [0.3, 0.7] {
+        let mut frame = split_picture(bounds.x + bounds.w * part);
+        let clean = frame.clone();
+        g.draw(&p, 1.1, &mut frame.as_mut());
+        let edge = (270.0 * (bounds.x + bounds.w * part)) as usize;
+        let changed = |dark_side: bool| {
+            let pairs = frame.pixels().iter().zip(clean.pixels()).enumerate();
+            pairs
+                .filter(|(at, _)| (at % 270 > edge) == dark_side)
+                .filter(|(_, (new, old))| new.red().abs_diff(old.red()) > 180)
+                .count()
+        };
+        assert!(changed(true) > 60, "{part}: lost on black");
+        assert!(changed(false) > 60, "{part}: lost on white");
+    }
+}
+
+#[test]
+fn a_title_looks_the_same_before_and_after_a_cut_to_a_light_shot() {
+    let mut g = Graphics::new();
+    for preset in [
+        TextPreset::Title,
+        TextPreset::Quote,
+        TextPreset::Counter,
+        TextPreset::Kinetic,
+    ] {
+        let mut p = Project::new("cut", VideoKind::default(), Canvas::vertical());
+        p.tracks[2].items.push(sample(preset, "Our trip"));
+        let mut paint = |color: tiny_skia::Color| {
+            let mut frame = Pixmap::new(270, 480).unwrap();
+            frame.fill(color);
+            g.draw(&p, 1.5, &mut frame.as_mut());
+            frame
+        };
+        let light = paint(tiny_skia::Color::WHITE);
+        let dark = paint(tiny_skia::Color::BLACK);
+        // What is solid is the same on both; a box would be there on one of them only.
+        let boxed = light.pixels().iter().zip(dark.pixels());
+        let boxed = boxed.filter(|(on_light, on_dark)| on_light.red() < 60 && on_dark.red() == 0);
+        assert_eq!(boxed.count(), 0, "{preset:?}");
+    }
+}
+
+#[test]
+fn large_numbers_have_no_thin_strokes() {
+    let mut g = Graphics::new();
+    for sign in ["1", "4", "7", "₱", "%"] {
+        let mut p = Project::new("number", VideoKind::default(), Canvas::landscape());
+        p.tracks[2].items.push(sample(TextPreset::Shock, sign));
+        let mut frame = Pixmap::new(960, 540).unwrap();
+        g.draw(&p, 1.5, &mut frame.as_mut());
+        let ink = |x: usize, y: usize| frame.pixels()[y * 960 + x].red() > 120;
+        // What is left when every stroke loses three pixels on each side.
+        let thick = |x: usize, y: usize| (0..7).all(|d| ink(x + d - 3, y) && ink(x, y + d - 3));
+        let wide = |on: &dyn Fn(usize, usize) -> bool| {
+            let columns = (4..956).filter(|&x| (4..536).any(|y| on(x, y)));
+            columns.count() as f32
+        };
+        let (whole, left) = (wide(&ink), wide(&thick));
+        assert!(
+            left > 0.75 * whole,
+            "{sign}: {left} of {whole} columns are left"
+        );
+    }
+}
+
+#[test]
+fn a_web_address_and_a_word_with_a_hyphen_stay_on_one_line() {
+    let mut g = Graphics::new();
+    let canvas = Canvas::vertical();
+    let mut tall = |preset, text: &str| {
+        let place = g.text_box(&canvas, &sample(preset, text), (1080, 1920));
+        place.unwrap().h
+    };
+    for preset in [TextPreset::Card, TextPreset::Title, TextPreset::Cta] {
+        let line = tall(preset, "nasa");
+        assert!(tall(preset, "nasa.gov/artemis") < 1.1 * line, "{preset:?}");
+        let two = tall(preset, "Paano\nipon");
+        assert!(tall(preset, "Paano mag-ipon") <= two, "{preset:?}");
+    }
+}
+
+#[test]
+fn captions_keep_off_people_in_pictures_or_say_that_they_cannot() {
+    let mut p = face_project((0.4, 0.05, 0.2, 0.1), 9.0);
+    p.captions.position = 0.70;
+    p.tracks[3].items.push(page("words", 1.0));
+    let mut photo = p.assets[0].clone();
+    (photo.id, photo.kind) = ("photo".into(), AssetKind::Image);
+    (photo.width, photo.height) = (1080, 1920);
+    p.assets.push(photo);
+    let over = Item::new("photo-1", 0.0, 4.0, ItemBody::Clip(Clip::new("photo", 0.0)));
+    p.tracks[1].items.push(over);
+    let mut g = Graphics::new();
+    let usual = g.caption_placement_at(&p, 1.5).unwrap();
+    let mut with_face = |y: f32, h: f32| {
+        let face = FaceSample {
+            t: 0.0,
+            x: 0.1,
+            y,
+            w: 0.8,
+            h,
+        };
+        p.faces.insert("photo".into(), vec![face]);
+        (g.caption_placement_at(&p, 1.5).unwrap(), y, y + h)
+    };
+    let (placed, top, bottom) = with_face(0.45, 0.35);
+    let (from, to) = (placed.bounds.y, placed.bounds.y + placed.bounds.h);
+    assert!(to < top || from > bottom, "{placed:?}");
+    assert_eq!((placed.size, placed.face), (usual.size, FaceFit::Moved));
+    // Somebody who fills the picture: the line is still there, and as large as the others.
+    let (placed, ..) = with_face(0.05, 0.9);
+    assert_eq!((placed.size, placed.face), (usual.size, FaceFit::Kept));
+}
+
+#[test]
+fn making_room_for_captions_never_pushes_the_face_off_the_picture() {
+    // A close-up from the hair to the chin, with captions that want to be where the mouth is.
+    let mut p = face_project((0.42, 0.28, 0.16, 0.44), 9.0);
+    p.captions.position = 0.62;
+    p.captions.size = 0.1;
+    p.tracks[3].items.push(page("words", 1.0));
+    let mut g = Graphics::new();
+    let face = |p: &Project| faces_between(p, 1.0, 2.0)[0];
+    let was = face(&p);
+    let ops = g.caption_reframes(&p, false);
+    crate::ops::apply_all(&mut p, &ops).unwrap();
+    let is = face(&p);
+    assert!(is.y > 0.0 && is.y + is.h < 1.0, "{was:?} -> {is:?}");
+    assert!(is.h < 1.35 * was.h, "{was:?} -> {is:?}");
 }
 
 #[test]
@@ -1785,6 +2109,15 @@ fn project_font_copy_is_listed_once_and_a_missing_file_is_skipped() {
     g.load_project_fonts(&project, tmp.path());
     assert_eq!(g.loaded_fonts.len(), 1);
     project.fonts.push("fonts/missing.ttf".into());
+    // A pipe or a device in a project from somebody else may never end.
+    #[cfg(unix)]
+    {
+        let pipe = tmp.path().join("fonts/pipe.ttf");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        project.fonts.push("fonts/pipe.ttf".into());
+        std::thread::spawn(move || std::fs::copy(src, pipe));
+    }
     g.load_project_fonts(&project, tmp.path());
     assert_eq!(g.loaded_fonts.len(), 1);
 }

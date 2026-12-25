@@ -1,16 +1,22 @@
 //! The user's editing folder: inbox, outbox, projects, style, rules, skills, history and undo.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
+use crate::agent::{in_agent_run, run_project};
 use crate::fsutil;
 use crate::media;
-use crate::project::{Access, Asset, AssetRole, Canvas, PROJECT_FILE, Project, VideoKind};
+use crate::ops::{self, Op};
+use crate::project::{
+    Access, Asset, AssetKind, AssetRole, Canvas, PROJECT_FILE, Project, VideoKind,
+};
 use crate::style::{RULES_HEADER, Style};
 
 pub mod harness;
@@ -20,13 +26,14 @@ pub mod relink;
 const MARKER: &str = ".veecut/workspace.toml";
 /// Undo snapshots kept per project.
 const HISTORY_KEEP: usize = 50;
+/// In the folder of an edit that is not saved yet. The program that makes it holds its lock.
+const BEGUN: &str = ".begun";
 /// Sidecar file in each project folder whose lock lets one writer at a time touch the project.
 const PROJECT_LOCK: &str = ".project.lock";
-const VIDEO_EXTENSIONS: [&str; 8] = ["mp4", "mov", "m4v", "mkv", "webm", "avi", "mts", "mpg"];
 
-const GITIGNORE: &str = "inbox/\noutbox/\nprojects/*/.cache/\nprojects/*/.project.lock\n.env\nmy-sounds/\nfootage/\n.veecut/find/\n.veecut/skills.lock\n.veecut/agent-config/\n.veecut/higgsfield-jobs.json\n.veecut/higgsfield-jobs.lock\n.veecut/higgsfield-download.lock\n";
+const GITIGNORE: &str = "inbox/\noutbox/\nprojects/*/.cache/\nprojects/*/.project.lock\nprojects/*/media/\n.env\nmy-sounds/\nfootage/\n.veecut/beats/\n.veecut/find/\n.veecut/skills.lock\n.veecut/agent-config/\n.veecut/higgsfield-jobs.json\n.veecut/higgsfield-jobs.lock\n.veecut/higgsfield-download.lock\n";
 
-const ENV_TEMPLATE: &str = "# Optional keys for VeeCut. This file is never committed or shown.\n# Free Groq key for fast transcription: https://console.groq.com/keys\n# GROQ_API_KEY=\n# Raises GitHub's rate limit for skill installs.\n# GITHUB_TOKEN=\n# Free Pexels key: adds Pexels photos and videos to `veecut find`. https://www.pexels.com/api/\n# PEXELS_API_KEY=\n";
+const ENV_TEMPLATE: &str = "# Optional keys for VeeCut. This file is never committed or shown.\n# Free Groq key for fast transcription: https://console.groq.com/keys\n# GROQ_API_KEY=\n# Raises GitHub's rate limit for skill installs.\n# GITHUB_TOKEN=\n# Free Pexels key: adds Pexels photos and videos to `veecut find`. https://www.pexels.com/api/\n# PEXELS_API_KEY=\n# Your own keys for voices that run at Google or ElevenLabs. They get your script and may charge you.\n# GEMINI_VOICE_KEY=\n# ELEVENLABS_API_KEY=\n";
 
 /// A VeeCut workspace folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,7 +47,12 @@ pub enum ExportName {
     Draft(u64),
     Section(u64),
     Final,
+    /// One a person exported under a name of its own, in the order they were made.
+    Named(u64),
 }
+
+/// Where a project notes the [`ExportName::Named`] ones. Copies of the project leave it behind.
+const EXPORTED: &str = ".veecut/exports.json";
 
 impl ExportName {
     /// Parse from the right so a project named `talk-v2` or `talk-final` keeps its full slug.
@@ -186,7 +198,7 @@ impl Workspace {
                 root: root.to_path_buf(),
             }),
             None => bail!(
-                "{} is not inside a VeeCut workspace. Run `veecut init` in your videos folder first.",
+                "{} is not inside a VeeCut workspace. Go to the folder of your videos, or name it with --workspace. `veecut init` makes a new workspace.",
                 start.display()
             ),
         }
@@ -227,11 +239,11 @@ impl Workspace {
 
     /// A place VeeCut may write an output file to (a frame, a contact sheet, a render): refused
     /// when `path` is a folder or a link to nothing; is, or sits inside, `inbox/`, `.veecut/` or a
-    /// skill root; is a project's `project.json` or transcript, or sits in its history; is
-    /// `my-style.toml`, `my-rules.md`, `skills.lock.json`, `.env`, `.gitignore` or a file harness
-    /// wiring writes; or is a file a project in this workspace uses as an asset. Links are
-    /// followed first, and names compare without case, as macOS and Windows treat them. The
-    /// error names the path and why.
+    /// skill root; is a file in `my-sounds/` already; is a project's `project.json` or transcript,
+    /// or sits in its history; is `my-style.toml`, `my-rules.md`, `skills.lock.json`, `.env`,
+    /// `.gitignore` or a file harness wiring writes; or is a file a project in this workspace uses
+    /// as an asset. Links are followed first, and names compare without case, as macOS and Windows
+    /// treat them. The error names the path and why.
     pub fn check_output(&self, path: &Path) -> Result<()> {
         let real = resolve_output(path)?;
         if real.is_dir() {
@@ -272,6 +284,9 @@ impl Workspace {
                 return refuse(why.into());
             }
         }
+        if real.exists() && inside(&self.root.join("my-sounds")) {
+            return refuse("it is one of the sounds in my-sounds/".into());
+        }
         let files = [
             "my-style.toml",
             "my-rules.md",
@@ -309,6 +324,31 @@ impl Workspace {
         Ok(())
     }
 
+    /// Whether words may be read from the text file `path`. They end up on the screen, in what an
+    /// agent reads and at the company whose voice says them. [`read_words`] has the rules for
+    /// everybody; an agent's file also has to be in this workspace.
+    pub fn check_words(&self, path: &Path) -> Result<()> {
+        words_file(path)?;
+        self.check_agent_file(path)
+    }
+
+    /// Refuses a file outside this workspace, links followed, that an agent wants to use. A
+    /// person may use any.
+    pub(crate) fn check_agent_file(&self, path: &Path) -> Result<()> {
+        if in_agent_run()
+            && !path
+                .canonicalize()
+                .with_context(|| format!("reading {}", path.display()))?
+                .starts_with(self.root.canonicalize()?)
+        {
+            bail!(
+                "{} is outside this workspace; agents can only use files inside it",
+                path.display()
+            );
+        }
+        Ok(())
+    }
+
     /// A new, saved project in `projects/<slug>/`. The slug is the name plus today's date, with
     /// `-2`, `-3`... when taken. The workspace style is not applied; see [`Style::apply_to`].
     pub fn create_project(
@@ -317,24 +357,65 @@ impl Workspace {
         kind: VideoKind,
         canvas: Canvas,
     ) -> Result<(PathBuf, Project)> {
-        let name = match name.trim() {
-            "" => "Untitled",
-            n => n,
-        };
-        let dir = self.new_project_dir(name)?;
-        let project = Project::new(name, kind, canvas);
+        let project = Project::new(or_untitled(name), kind, canvas);
+        let dir = self.new_project_dir(&project.name)?;
         self.save_project(&dir, &project)?;
         Ok((dir, project))
+    }
+
+    /// [`Workspace::create_project`] for work that takes a while. The folder is no project until
+    /// somebody saves one in it, and [`Workspace::take_back`] removes it when the program that
+    /// makes it is ended before.
+    pub fn begin_project(
+        &self,
+        name: &str,
+        kind: VideoKind,
+        canvas: Canvas,
+    ) -> Result<(Begun, Project)> {
+        self.take_back();
+        let project = Project::new(or_untitled(name), kind, canvas);
+        loop {
+            let dir = self.new_project_dir(&project.name)?;
+            let file = dir.join(BEGUN);
+            let lock = fsutil::lock(&file)?;
+            // Another program can take the folder for a left one before it is locked.
+            if file.exists() {
+                let lock = lock.map(Arc::new);
+                return Ok((Begun { lock, dir }, project));
+            }
+        }
+    }
+
+    /// Removes the folders of edits whose program was ended in the middle. True while somebody
+    /// still makes one.
+    pub fn take_back(&self) -> bool {
+        let mut busy = false;
+        for entry in read_dir_or_empty(&self.projects()).into_iter().flatten() {
+            let dir = entry.path();
+            let begun = fs::OpenOptions::new().write(true).open(dir.join(BEGUN));
+            let Ok(lock) = begun.map(|file| file.try_lock()) else {
+                continue;
+            };
+            match lock {
+                Ok(()) if !dir.join(PROJECT_FILE).exists() => {
+                    let _ = fs::remove_dir_all(dir);
+                }
+                Err(fs::TryLockError::WouldBlock) => busy = true,
+                _ => {}
+            }
+        }
+        busy
     }
 
     /// A new empty folder in `projects/` named for `name` and today's date, with `-2`, `-3`...
     /// when taken.
     fn new_project_dir(&self, name: &str) -> Result<PathBuf> {
-        let base = format!(
-            "{}-{}",
-            slugify(name),
-            chrono::Local::now().format("%Y-%m-%d")
-        );
+        let today = chrono::Local::now();
+        let slug = slugify(name);
+        // "Vlog, Dec 25" says the day already.
+        let day = slugify(&today.format("-%b-%-d").to_string());
+        let slug = slug.strip_suffix(&format!("-{day}")).unwrap_or(&slug);
+        let base = format!("{slug}-{}", today.format("%Y-%m-%d"));
         let projects = self.projects();
         fs::create_dir_all(&projects)
             .with_context(|| format!("creating {}", projects.display()))?;
@@ -358,8 +439,8 @@ impl Workspace {
     }
 
     /// Copies the project in `dir` to a new folder in `projects/` named `name`: the project file
-    /// and the other files it keeps (transcripts, face data), without its undo history, caches,
-    /// notes or lock. Media stays where it is; asset paths that leave the project folder are
+    /// and the other files it keeps (transcripts, face data), without its undo history, notes or
+    /// lock, and of its caches only the files it shows. Media stays where it is; asset paths that leave the project folder are
     /// rewritten for the new folder. A project this build may not save is copied byte for byte
     /// and keeps its name. Returns the new folder.
     pub fn copy_project(&self, dir: &Path, name: &str) -> Result<PathBuf> {
@@ -423,6 +504,18 @@ impl Workspace {
                 }
                 copy_tree(&entry.path(), &target.join(&file_name))?;
             }
+            // Of the caches only what the edit shows: the shapes of people who were cut out.
+            // A project from somebody else can name any path, and its folders can be links.
+            let cache = real(dir).join(".cache");
+            for asset in &loaded.project.assets {
+                let (from, to) = (dir.join(&asset.path), target.join(&asset.path));
+                let mut parts = asset.path.components();
+                let plain = parts.all(|part| matches!(part, std::path::Component::Normal(_)));
+                if plain && from.is_file() && real(&from).starts_with(&cache) {
+                    fs::create_dir_all(to.parent().unwrap_or(&target))?;
+                    fs::copy(&from, &to).with_context(|| format!("copying {}", from.display()))?;
+                }
+            }
             let file = target.join(PROJECT_FILE);
             match loaded.access {
                 Access::ReadWrite => {
@@ -482,6 +575,40 @@ impl Workspace {
         if let Some(source) = source {
             project.sources.insert(id.clone(), source);
         }
+        Ok(id)
+    }
+
+    /// The asset of `file` in the project, added through the Editor API when it is new.
+    pub(crate) fn asset_for(
+        &self,
+        project: &mut Project,
+        project_dir: &Path,
+        file: &Path,
+        role: AssetRole,
+    ) -> Result<String> {
+        let file = fs::canonicalize(file).with_context(|| format!("reading {}", file.display()))?;
+        let known = project
+            .assets
+            .iter()
+            .find(|a| fs::canonicalize(project_dir.join(&a.path)).ok().as_ref() == Some(&file));
+        if let Some(asset) = known {
+            return Ok(asset.id.clone());
+        }
+        let mut staged = project.clone();
+        let id = self.add_asset(&mut staged, project_dir, &file, role)?;
+        ops::apply_all(
+            project,
+            &[
+                Op::Set {
+                    path: "/assets".into(),
+                    value: serde_json::to_value(&staged.assets)?,
+                },
+                Op::Set {
+                    path: "/sources".into(),
+                    value: serde_json::to_value(&staged.sources)?,
+                },
+            ],
+        )?;
         Ok(id)
     }
 
@@ -579,6 +706,17 @@ impl Workspace {
         step(project_dir, &history, &history.join("redo"), "undo")
     }
 
+    /// How many undos bring back `before`, the bytes of the `project.json` at an earlier time. None
+    /// when that version is no longer among the undo steps.
+    pub fn undos_to(&self, project_dir: &Path, before: &[u8]) -> Result<Option<usize>> {
+        if fs::read(project_dir.join(PROJECT_FILE))? == before {
+            return Ok(Some(0));
+        }
+        let steps = self.snapshots(project_dir)?.into_iter().rev();
+        let mut steps = steps.map(|step| fs::read(step).is_ok_and(|bytes| bytes == before));
+        Ok(steps.position(|same| same).map(|at| at + 1))
+    }
+
     /// Brings back the version the last undo replaced.
     pub fn redo(&self, project_dir: &Path) -> Result<Project> {
         let _lock = lock_project(project_dir)?;
@@ -604,10 +742,60 @@ impl Workspace {
             .collect())
     }
 
+    /// The projects a sentence or an answer names, most recently saved first, and how many more
+    /// there are.
+    pub fn named_projects(&self) -> Result<(Vec<Called>, usize)> {
+        const NAMED: usize = 10;
+        let all = self.list_projects()?;
+        let more = all.len().saturating_sub(NAMED);
+        let named = all.into_iter().take(NAMED).map(Called::read);
+        Ok((named.collect(), more))
+    }
+
+    /// The projects that fit `said`: every word of it is in the slug or in the name, best one after
+    /// another, so "clip 1" fits `talk-clip-1-2026-12-25` and nothing else.
+    fn fitting(&self, said: &str) -> Result<Vec<Called>> {
+        let words = |name: &str| -> Vec<String> {
+            let words = name.split(|c: char| !c.is_alphanumeric());
+            let words = words.filter(|word| !word.is_empty());
+            words.map(str::to_lowercase).collect()
+        };
+        let said = words(undated(said));
+        if said.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (mut in_a_row, mut somewhere) = (Vec::new(), Vec::new());
+        for project in self.list_projects()? {
+            let called = Called::read(project);
+            let names = [words(undated(&called.project)), words(&called.name)];
+            if names
+                .iter()
+                .any(|name| name.windows(said.len()).any(|part| part == said))
+            {
+                in_a_row.push(called);
+            } else if names
+                .iter()
+                .any(|name| said.iter().all(|word| name.contains(word)))
+            {
+                somewhere.push(called);
+            }
+        }
+        Ok(match in_a_row.is_empty() {
+            true => somewhere,
+            false => in_a_row,
+        })
+    }
+
     /// Resolves a slug, project folder or `project.json` path. Relative paths may start at the
-    /// current folder or workspace root. Without a selector, uses the most recently saved project.
+    /// current folder or workspace root. Without a selector, uses the project of the agent run this
+    /// program belongs to, else the most recently saved one.
     pub fn resolve_project(&self, selector: Option<&str>) -> Result<PathBuf> {
         let Some(selector) = selector else {
+            if let Some(dir) = run_project()
+                && let Ok(dir) = self.checked_project_dir(dir)
+            {
+                return Ok(dir);
+            }
             return self
                 .list_projects()?
                 .into_iter()
@@ -641,46 +829,58 @@ impl Workspace {
         let named: Vec<_> = self
             .list_projects()?
             .into_iter()
-            .filter(|(slug, _)| {
-                slug.strip_prefix(selector)
-                    .and_then(|rest| rest.strip_prefix('-'))
-                    .is_some_and(|date| {
-                        date.len() >= 10
-                            && date[..10].bytes().all(|b| b.is_ascii_digit() || b == b'-')
-                    })
-            })
+            .filter(|(slug, _)| undated(slug) == selector)
             .collect();
-        match named.as_slice() {
-            [(_, dir)] => return self.checked_project_dir(dir.clone()),
-            [] => {}
+        if let [(_, dir)] = named.as_slice() {
+            return self.checked_project_dir(dir.clone());
+        }
+        let fitting = self.fitting(selector)?;
+        match fitting.as_slice() {
+            [] => bail!(
+                "there is no project {selector:?}. {}",
+                self.projects_here()?
+            ),
+            [one] => bail!("there is no project {selector:?}. Did you mean {one}?"),
             several => bail!(
-                "more than one project is called {selector:?}: {}; pass the full slug with -p",
-                several
-                    .iter()
-                    .map(|(slug, _)| slug.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                "several projects fit {selector:?}: {}. Say which one.",
+                listed(several, several.len().saturating_sub(10))
             ),
         }
-        bail!(
-            "no project {selector:?}; use a slug, project folder or project.json path, for example `veecut status -p my-edit`, `veecut status -p projects/my-edit` or `veecut status -p projects/my-edit/project.json`. Available projects are in {}",
-            self.projects().display()
-        )
+    }
+
+    /// Which projects there are, as a sentence.
+    fn projects_here(&self) -> Result<String> {
+        let (named, more) = self.named_projects()?;
+        Ok(match named.is_empty() {
+            true => "There are none yet; `veecut edit` makes the first one.".into(),
+            false => format!("There are: {}.", listed(&named, more)),
+        })
     }
 
     fn checked_project_dir(&self, dir: PathBuf) -> Result<PathBuf> {
         let dir = dir
             .canonicalize()
             .with_context(|| format!("resolving project {}", dir.display()))?;
-        let owner = Workspace::open(&dir)?;
-        if owner.root.canonicalize()? != self.root.canonicalize()? {
-            bail!(
+        let owner = Workspace::open(&dir).ok();
+        match owner {
+            Some(owner) if owner.root.canonicalize()? == self.root.canonicalize()? => Ok(dir),
+            // It works in one workspace, and a second one is nothing for it to make.
+            _ if in_agent_run() => bail!(
+                "{} is outside this workspace. {}",
+                dir.display(),
+                self.projects_here()?
+            ),
+            Some(owner) => bail!(
                 "project {} belongs to another workspace ({}); select that workspace with --workspace, or omit --workspace and pass its project.json path with -p",
                 dir.display(),
                 owner.root.display()
-            );
+            ),
+            None => bail!(
+                "{} is in no VeeCut workspace. A project belongs in projects/ of one, for example {}",
+                dir.display(),
+                self.projects().display()
+            ),
         }
-        Ok(dir)
     }
 
     /// The most recently modified video file directly in `inbox/`.
@@ -690,11 +890,7 @@ impl Workspace {
             .into_iter()
             .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
             .map(|e| e.path())
-            .filter(|p| {
-                p.extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| VIDEO_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
-            })
+            .filter(|p| media::kind_by_name(p) == Some(AssetKind::Video))
             .filter_map(|p| {
                 Some((
                     fs::metadata(&p)
@@ -709,6 +905,39 @@ impl Workspace {
             .map(|(_, p)| p)
     }
 
+    /// Videos, pictures and sounds in `inbox/`, and in the folders right in it, that no project
+    /// uses yet, by name.
+    pub fn waiting(&self) -> Result<Vec<PathBuf>> {
+        let mut used = HashSet::new();
+        for (_, dir) in self.list_projects()? {
+            // A project that does not open uses nothing.
+            let Ok(Loaded { project, .. }) = self.load_project(&dir) else {
+                continue;
+            };
+            let files = project.assets.iter().map(|a| project.asset_path(&dir, a));
+            used.extend(files.filter_map(|file| fs::canonicalize(file).ok()));
+        }
+        let mut found = Vec::new();
+        for entry in read_dir_or_empty(&self.inbox())? {
+            let path = entry.path();
+            if path.is_dir() {
+                found.extend(read_dir_or_empty(&path)?.iter().map(fs::DirEntry::path));
+            } else {
+                found.push(path);
+            }
+        }
+        found.retain(|path| {
+            let hidden = path
+                .file_name()
+                .is_none_or(|name| name.to_string_lossy().starts_with('.'));
+            !hidden
+                && media::kind_by_name(path).is_some()
+                && fs::canonicalize(path).is_ok_and(|file| !used.contains(&file))
+        });
+        found.sort();
+        Ok(found)
+    }
+
     /// This project's drafts, section tests and named finals, in numeric order per group.
     pub fn project_exports(&self, slug: &str) -> Result<Vec<(ExportName, PathBuf)>> {
         let mut exports = Vec::new();
@@ -719,8 +948,32 @@ impl Workspace {
                 exports.push((version, entry.path()));
             }
         }
+        let noted = noted_exports(&self.projects().join(slug));
+        // The list comes with the project, so it can name a program. Only a video is one of these.
+        let video = |path: &Path| {
+            let file = fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file());
+            file && path.extension().is_some_and(|end| end == "mp4")
+        };
+        for (n, path) in (1..).zip(noted) {
+            if video(&path) && exports.iter().all(|(_, known)| *known != path) {
+                exports.push((ExportName::Named(n), path));
+            }
+        }
         exports.sort_unstable();
         Ok(exports)
+    }
+
+    /// Notes that `video` was exported from the project in `dir`, for [`Self::project_exports`]:
+    /// a name of its own does not say so.
+    pub fn note_export(&self, dir: &Path, video: &Path) -> Result<()> {
+        let mut noted = noted_exports(dir);
+        noted.retain(|old| old != video);
+        noted.push(video.to_owned());
+        let stored = noted.iter().map(|path| self.stored_path(dir, path));
+        let stored = stored.collect::<Result<Vec<_>>>()?;
+        let file = dir.join(EXPORTED);
+        fs::create_dir_all(file.parent().expect("in a folder"))?;
+        fsutil::write_atomic(&file, &serde_json::to_vec_pretty(&stored)?)
     }
 
     /// All automatically named shapes share one sequence. Even a link or a directory
@@ -740,6 +993,74 @@ impl Workspace {
             .context("No draft number left. Choose a different output name.")?;
         Ok(outbox.join(format!("{slug}-v{next}.mp4")))
     }
+}
+
+/// The videos [`Workspace::note_export`] noted, oldest first. A list nobody can read is an empty one.
+fn noted_exports(dir: &Path) -> Vec<PathBuf> {
+    let noted = fs::read(dir.join(EXPORTED)).unwrap_or_default();
+    let noted: Vec<PathBuf> = serde_json::from_slice(&noted).unwrap_or_default();
+    noted
+        .iter()
+        .map(|path| relink::lexical(&dir.join(path)))
+        .collect()
+}
+
+/// The words in a text file: a script, lines or lyrics. A hidden file is refused, also behind a
+/// link: `.env` has the person's keys. So is a link in a workspace that leads out of it, because a
+/// workspace can come from somebody else.
+pub fn read_words(path: &Path) -> Result<String> {
+    const MOST: u64 = 1 << 20;
+    let bytes = fsutil::read_up_to(&words_file(path)?, MOST)?;
+    let words = String::from_utf8(bytes).ok();
+    let words =
+        words.with_context(|| format!("{} is not a plain text file (UTF-8)", path.display()))?;
+    let lyrics = path.extension().unwrap_or_default();
+    if !lyrics.eq_ignore_ascii_case("lrc") {
+        return Ok(words);
+    }
+    // `[ti:The song]` and the like say what the song is. Nobody sings them.
+    let about = |line: &str| {
+        let tag = line.trim().strip_prefix('[');
+        let tag = tag.and_then(|line| line.strip_suffix(']')?.split_once(':'));
+        tag.is_some_and(|(name, _)| !name.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    let sung = words.split_inclusive('\n').filter(|line| !about(line));
+    Ok(sung.collect())
+}
+
+/// The file behind `path`, once [`read_words`] may read it.
+fn words_file(path: &Path) -> Result<PathBuf> {
+    let reading = || format!("reading {}", path.display());
+    let given = std::path::absolute(path).with_context(reading)?;
+    let real = path.canonicalize().with_context(reading)?;
+    let root = match Workspace::open(path) {
+        Ok(ws) => Some(ws.root.canonicalize()?),
+        Err(_) => None,
+    };
+    let inside = root.as_ref().and_then(|root| real.strip_prefix(root).ok());
+    if let (Some(root), None, Some(folder)) = (&root, inside, given.parent())
+        // A folder may be on another disk: people link those themselves.
+        && folder.canonicalize().with_context(reading)?.starts_with(root)
+    {
+        bail!(
+            "{} is a link that leads out of the workspace; put the file itself there",
+            path.display()
+        );
+    }
+    let hidden = |name: &std::ffi::OsStr| name.to_string_lossy().starts_with('.');
+    let secret = match inside {
+        // `.git` can hold a password.
+        Some(inside) => inside.iter().any(hidden),
+        // A link may lead into such a folder.
+        None => (real.iter()).any(|name| hidden(name) && !given.iter().any(|shown| shown == name)),
+    };
+    if secret || given.file_name().is_some_and(hidden) {
+        bail!(
+            "{} is a hidden file, and those can hold keys. Put the words in a file of their own.",
+            path.display()
+        );
+    }
+    Ok(real)
 }
 
 /// Takes the project's lock (see [`fsutil::lock`]) for one save, edit, undo or redo. A lock that
@@ -1086,8 +1407,91 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The folder of an edit that is being made.
+#[derive(Clone, Debug)]
+pub struct Begun {
+    lock: Option<Arc<fs::File>>,
+    pub dir: PathBuf,
+}
+
+impl Begun {
+    /// The project is saved, so the folder stays.
+    pub fn done(self) {
+        drop(self.lock);
+        let _ = fs::remove_file(self.dir.join(BEGUN));
+    }
+}
+
+fn or_untitled(name: &str) -> &str {
+    match name.trim() {
+        "" => "Untitled",
+        name => name,
+    }
+}
+
+/// A project by its folder in `projects/`, which every command takes, and by the name a person gave
+/// it. That one can change while the folder keeps its own.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Called {
+    pub project: String,
+    pub name: String,
+}
+
+impl Called {
+    fn read((slug, dir): (String, PathBuf)) -> Self {
+        #[derive(serde::Deserialize)]
+        struct Named {
+            name: String,
+        }
+        // One that does not open still has its folder.
+        let text = fs::read(dir.join(PROJECT_FILE)).ok();
+        let named = text.and_then(|text| serde_json::from_slice::<Named>(&text).ok());
+        let name = named.map_or_else(|| slug.clone(), |named| named.name);
+        Self {
+            project: slug,
+            name,
+        }
+    }
+}
+
+/// The folder, and the name when that says something else.
+impl fmt::Display for Called {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.project)?;
+        match self.project.starts_with(&slugify(&self.name)) {
+            true => Ok(()),
+            false => write!(f, " ({:?})", self.name),
+        }
+    }
+}
+
+/// "a, b and 14 more", where `more` of them are not in the list or at its end.
+fn listed(projects: &[Called], more: usize) -> String {
+    let shown: Vec<String> = projects.iter().take(10).map(Called::to_string).collect();
+    match more {
+        0 => shown.join(", "),
+        more => format!("{} and {more} more", shown.join(", ")),
+    }
+}
+
+/// A slug without the day it ends with, `talk` of `talk-2026-12-25` and of `talk-2026-12-25-2`.
+fn undated(slug: &str) -> &str {
+    let is_day = |at: &usize| {
+        let day = slug[*at..].as_bytes();
+        let digits = |part: &[u8]| part.iter().all(u8::is_ascii_digit);
+        day.len() >= 11
+            && day[5] == b'-'
+            && day[8] == b'-'
+            && digits(&day[1..5])
+            && digits(&day[6..8])
+            && digits(&day[9..11])
+    };
+    let mut dashes = slug.match_indices('-').map(|(at, _)| at);
+    dashes.find(is_day).map_or(slug, |at| &slug[..at])
+}
+
 /// Lowercase ASCII words joined by dashes, at most 40 characters; `video` when nothing is left.
-fn slugify(name: &str) -> String {
+pub fn slugify(name: &str) -> String {
     let mut slug = String::new();
     for c in name.chars() {
         if c.is_ascii_alphanumeric() {
@@ -1121,7 +1525,40 @@ pub(crate) fn relative(from: &Path, to: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::AssetKind;
+    #[test]
+    fn an_export_with_a_name_of_its_own_belongs_to_its_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(&tmp.path().join("videos")).unwrap();
+        let kind = VideoKind::default();
+        let make = |name| ws.create_project(name, kind, Canvas::vertical()).unwrap().0;
+        let (one, other) = (make("Trip"), make("Trip"));
+        let slug = |dir: &Path| dir.file_name().unwrap().to_str().unwrap().to_owned();
+        let outbox = ws.outbox();
+        for name in ["Trip.mp4", "Trip 2.mp4", "Trip 3.mp4"] {
+            fs::write(outbox.join(name), b"x").unwrap();
+        }
+        ws.note_export(&one, &outbox.join("Trip 2.mp4")).unwrap();
+        ws.note_export(&one, &outbox.join("Trip.mp4")).unwrap();
+        ws.note_export(&other, &outbox.join("Trip 3.mp4")).unwrap();
+        let named = |ws: &Workspace, dir: &Path| -> Vec<String> {
+            let exports = ws.project_exports(&slug(dir)).unwrap();
+            let names = exports.iter().map(|(_, path)| path.file_stem().unwrap());
+            names
+                .map(|name| name.to_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(named(&ws, &one), ["Trip 2", "Trip"]);
+        assert_eq!(named(&ws, &other), ["Trip 3"]);
+        // A copy made nothing yet, and a file that is gone is no export.
+        let copy = ws.copy_project(&one, "Trip again").unwrap();
+        assert!(named(&ws, &copy).is_empty());
+        fs::remove_file(outbox.join("Trip.mp4")).unwrap();
+        // The workspace can move.
+        let moved = tmp.path().join("moved");
+        fs::rename(&ws.root, &moved).unwrap();
+        let ws = Workspace { root: moved };
+        assert_eq!(named(&ws, &one), ["Trip 2"]);
+    }
 
     #[test]
     fn project_selectors_accept_slugs_folders_and_project_files() {
@@ -1157,11 +1594,48 @@ mod tests {
         fs::write(dir.join("other.json"), "{}").unwrap();
         for selector in ["", "missing", "projects/my-edit/other.json"] {
             let error = ws.resolve_project(Some(selector)).unwrap_err().to_string();
-            assert!(
-                error.contains("veecut status -p projects/my-edit/project.json"),
-                "{error}"
-            );
+            assert!(error.contains("There are: my-edit."), "{error}");
         }
+    }
+
+    #[test]
+    fn a_project_that_is_not_found_is_answered_with_those_that_fit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let refused = |said: &str| ws.resolve_project(Some(said)).unwrap_err().to_string();
+        assert!(refused("talk").contains("none yet"), "{}", refused("talk"));
+        let save = |slug: &str, name: &str| {
+            Project::new(name, VideoKind::default(), Canvas::new(1080, 1920))
+                .save(&ws.projects().join(slug).join(PROJECT_FILE))
+                .unwrap();
+        };
+        for n in 1..=3 {
+            let name = format!("talk clip {n}");
+            save(&format!("talk-clip-{n}-2026-12-25"), &name);
+        }
+        save("img-0130-2026-12-25", "Our Trip");
+        for (said, one) in [
+            ("clip 1", "talk-clip-1-2026-12-25"),
+            ("Talk Clip 3", "talk-clip-3-2026-12-25"),
+            ("talk-clip-2-2026-12-24", "talk-clip-2-2026-12-25"),
+            ("clip 2 talk", "talk-clip-2-2026-12-25"),
+            ("our trip", "img-0130-2026-12-25 (\"Our Trip\")"),
+        ] {
+            let error = refused(said);
+            assert!(error.contains(&format!("Did you mean {one}?")), "{error}");
+        }
+        // Three fit, and a day is no clip number.
+        let error = refused("talk");
+        assert!(
+            error.starts_with("several") && error.contains("clip-3"),
+            "{error}"
+        );
+        for n in 4..=20 {
+            save(&format!("other-{n}-2026-12-25"), &format!("Other {n}"));
+        }
+        let error = refused("clip 25");
+        assert!(error.ends_with(" and 11 more."), "{error}");
+        assert_eq!(error.matches("2026-12-25").count(), 10, "{error}");
     }
 
     #[test]
@@ -1406,6 +1880,52 @@ mod tests {
     }
 
     #[test]
+    fn a_project_from_somebody_else_reaches_no_file_outside_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(&tmp.path().join("videos")).unwrap();
+        let thesis = tmp.path().join("thesis.docx");
+        fs::write(&thesis, b"mine").unwrap();
+        let asset = |id: &str, path: &str| Asset {
+            id: id.into(),
+            path: path.into(),
+            kind: crate::project::AssetKind::Image,
+            role: AssetRole::Mask,
+            duration: 0.0,
+            width: 64,
+            height: 64,
+            fps: 0.0,
+            has_audio: false,
+        };
+        let (dir, mut project) = ws
+            .create_project("Theirs", VideoKind::Vlog, Canvas::vertical())
+            .unwrap();
+        // Copied onto itself, a file is empty.
+        project.assets = vec![asset("asset-1", ".cache/../../../../thesis.docx")];
+        ws.save_project(&dir, &project).unwrap();
+        fs::create_dir_all(dir.join(".cache")).unwrap();
+        ws.copy_project(&dir, "").unwrap();
+        assert_eq!(fs::read(&thesis).unwrap(), b"mine");
+        // Files are named after an id.
+        let ours = project.clone();
+        project.assets = vec![asset("x/../../../thesis", "a.png")];
+        project.save(&dir.join(PROJECT_FILE)).unwrap();
+        assert!(ws.load_project(&dir).is_err());
+        ours.save(&dir.join(PROJECT_FILE)).unwrap();
+        // The list of exports can name a program, or a link that leads to one.
+        let program = ws.outbox().join("Final cut.command");
+        fs::write(&program, b"#!/bin/sh\n").unwrap();
+        ws.note_export(&dir, &program).unwrap();
+        #[cfg(unix)]
+        {
+            let link = ws.outbox().join("Final.mp4");
+            std::os::unix::fs::symlink(&program, &link).unwrap();
+            ws.note_export(&dir, &link).unwrap();
+        }
+        let slug = dir.file_name().unwrap().to_str().unwrap();
+        assert!(ws.project_exports(slug).unwrap().is_empty());
+    }
+
+    #[test]
     fn a_copied_project_keeps_its_media_and_files_but_not_its_history() {
         let tmp = tempfile::tempdir().unwrap();
         let ws = Workspace::init(tmp.path()).unwrap();
@@ -1428,12 +1948,24 @@ mod tests {
         ws.save_project(&dir, &project).unwrap();
         fs::write(dir.join("transcript.json"), b"{}").unwrap();
         assert!(dir.join(".history").is_dir());
+        // A blurred background is a mask among the caches, and the edit cannot do without it.
+        let mask = Path::new(".cache/masks/who.mov");
+        fs::create_dir_all(dir.join(".cache/masks")).unwrap();
+        fs::write(dir.join(mask), b"shape").unwrap();
+        fs::write(dir.join(".cache/loudness.json"), b"{}").unwrap();
+        let mut person = asset(".cache/masks/who.mov");
+        person.id = "asset-2".into();
+        person.role = AssetRole::Mask;
+        project.assets.push(person);
+        ws.save_project(&dir, &project).unwrap();
 
         let copy = ws.copy_project(&dir, "").unwrap();
         assert_ne!(copy, dir);
         let copied = Project::load(&copy.join(PROJECT_FILE)).unwrap();
         assert_eq!(copied.name, "Talk copy");
         assert!(copied.asset_path(&copy, &copied.assets[0]).is_file());
+        assert_eq!(fs::read(copy.join(mask)).unwrap(), b"shape");
+        assert!(!copy.join(".cache/loudness.json").exists());
         assert!(copy.join("transcript.json").is_file());
         assert!(!copy.join(".history").exists());
         assert_eq!(Project::load(&dir.join(PROJECT_FILE)).unwrap().name, "Talk");
@@ -1475,6 +2007,7 @@ mod tests {
                 h: 0.4,
             }),
             items: vec![],
+            words: Vec::new(),
         });
         project.style_parts.insert(
             "captions".into(),
@@ -1911,10 +2444,12 @@ mod tests {
             ws.root.join(".veecut/workspace.toml"),
             ws.root.join(".claude/skills/frame.png"),
             ws.root.join("AGENTS.md"),
+            ws.root.join("my-sounds/music/song.mp3"),
             source,
             broll,
             shouted,
         ];
+        fs::write(ws.root.join("my-sounds/music/song.mp3"), "mine").unwrap();
         (ws, dir, places)
     }
 
@@ -1931,6 +2466,7 @@ mod tests {
         for allowed in [
             ws.outbox().join("x.png"),
             dir.join(".cache/frame.png"),
+            ws.root.join("my-sounds/music/new song.mp3"),
             tmp.path().join("elsewhere.png"),
         ] {
             ws.check_output(&allowed).unwrap();
@@ -1954,6 +2490,64 @@ mod tests {
         assert!(error.contains(&dangling.display().to_string()), "{error}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn what_an_lrc_file_says_about_the_song_is_no_lyric() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("song.lrc");
+        let text = "[ti:Moon River]\n[ar: Audrey]\n[re:x]\n[00:01.5] Moon river\n[00:04.0]\n";
+        fs::write(&file, text).unwrap();
+        let sung = "[00:01.5] Moon river\n[00:04.0]\n";
+        assert_eq!(read_words(&file).unwrap(), sung);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn words_never_come_from_a_hidden_file_or_through_a_link_out_of_the_workspace() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(&tmp.path().join("ws")).unwrap();
+        let at = |name: &str| ws.root.join(name);
+        let outside = tmp.path().join("outside.txt");
+        for file in [&at(".env"), &at("inbox/lines.txt"), &outside] {
+            fs::write(file, "KEY=1234").unwrap();
+        }
+        fs::create_dir(at(".git")).unwrap();
+        fs::write(at(".git/config"), "password").unwrap();
+        for (link, to) in [
+            ("inbox/keys.txt", at(".env")),
+            ("inbox/leaves.txt", outside.clone()),
+            ("inbox/stays.txt", at("inbox/lines.txt")),
+        ] {
+            symlink(to, at(link)).unwrap();
+        }
+        // A person may keep recordings on another disk.
+        let disk = tmp.path().join("disk");
+        fs::create_dir(&disk).unwrap();
+        fs::write(disk.join("lines.txt"), "KEY=1234").unwrap();
+        symlink(&disk, at("inbox/disk")).unwrap();
+        fs::create_dir(tmp.path().join(".ssh")).unwrap();
+        fs::write(tmp.path().join(".ssh/config"), "KEY=1234").unwrap();
+        symlink(tmp.path().join(".ssh"), at("inbox/shoot")).unwrap();
+
+        for refused in [
+            ".env",
+            "inbox/../.env",
+            ".git/config",
+            "inbox/keys.txt",
+            "inbox/leaves.txt",
+            "inbox/shoot/config",
+        ] {
+            let error = read_words(&at(refused)).unwrap_err().to_string();
+            assert!(error.contains(refused), "{refused}: {error}");
+            assert!(ws.check_words(&at(refused)).is_err(), "{refused}");
+        }
+        for fine in ["inbox/lines.txt", "inbox/stays.txt", "inbox/disk/lines.txt"] {
+            assert_eq!(read_words(&at(fine)).unwrap(), "KEY=1234", "{fine}");
+        }
+        assert_eq!(read_words(&outside).unwrap(), "KEY=1234");
+    }
+
     /// Damaged project files (cut short, a value swapped for another type or an extreme number)
     /// load with an error or as a project that validates; reading one never panics.
     #[test]
@@ -1965,6 +2559,7 @@ mod tests {
             done: false,
             region: None,
             items: Vec::new(),
+            words: Vec::new(),
         });
         let good = project.to_json().unwrap();
         let file = Path::new("project.json");

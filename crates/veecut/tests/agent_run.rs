@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
-use veecut_engine::agent::AGENT_RUN_ENV;
+use veecut_engine::agent::{AGENT_PROJECT_ENV, AGENT_RUN_ENV};
 use veecut_engine::ops::{self, Op};
 use veecut_engine::project::{Canvas, PROJECT_FILE, Project, VideoKind};
 
@@ -33,7 +33,8 @@ fn command(root: &Path) -> Command {
         .env("VEECUT_HOME", root.with_file_name("home"))
         // Never the real one, which spends money. A test that needs a CLI writes a fake here.
         .env("VEECUT_HIGGSFIELD", root.with_file_name("higgsfield"))
-        .env_remove(AGENT_RUN_ENV);
+        .env_remove(AGENT_RUN_ENV)
+        .env_remove(AGENT_PROJECT_ENV);
     command
 }
 
@@ -49,7 +50,12 @@ fn veecut(root: &Path, agent: bool, args: &[&str]) -> Output {
 
 /// The result of one tool call to `veecut mcp`, started like the agents that pass no environment.
 fn mcp(root: &Path, tool: &str, arguments: &Value) -> Value {
-    let mut server = command(root)
+    call(command(root), tool, arguments)
+}
+
+/// One tool call to the server that `veecut` starts.
+fn call(mut veecut: Command, tool: &str, arguments: &Value) -> Value {
+    let mut server = veecut
         .arg("mcp")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -62,6 +68,30 @@ fn mcp(root: &Path, tool: &str, arguments: &Value) -> Value {
     writeln!(server.stdin.take().unwrap(), "{request}").unwrap();
     let reply: Value = serde_json::from_slice(&server.wait_with_output().unwrap().stdout).unwrap();
     reply["result"].clone()
+}
+
+/// An edit with one title in it.
+fn titles(root: &Path) {
+    let mut project = Project::new("Titles", VideoKind::default(), Canvas::new(90, 160));
+    let title = json!({"op": "add_text", "text": "Hello", "start": 0.0, "duration": 1.0});
+    ops::apply(&mut project, &serde_json::from_value::<Op>(title).unwrap()).unwrap();
+    project
+        .save(&root.join("projects/titles").join(PROJECT_FILE))
+        .unwrap();
+}
+
+/// What a tool call answered.
+fn answer(result: &Value) -> &str {
+    result["content"][0]["text"].as_str().unwrap()
+}
+
+/// Sends every request of `veecut` to a place where nobody listens.
+fn offline(mut veecut: Command) -> Command {
+    veecut
+        .env("ALL_PROXY", "http://127.0.0.1:9")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy");
+    veecut
 }
 
 fn refused(out: &Output, why: &str) {
@@ -128,10 +158,15 @@ esac
     assert!(text(&result).contains(why), "{result}");
     assert_eq!(calls(), "");
 
-    // Prices stay open to agents. This one also shows that `veecut mcp` counts as an agent.
+    // Prices stay open to agents. This one also shows that `veecut mcp` counts as an agent, one
+    // that VeeCut did not start.
     let quote = mcp(&root, "generate_quote", &job);
     assert!(text(&quote).starts_with("0.75 credits. Agents may not spend"));
-    assert!(calls().ends_with("generate cost agent=1\n"), "{}", calls());
+    assert!(
+        calls().ends_with("generate cost agent=mcp\n"),
+        "{}",
+        calls()
+    );
     let mut elsewhere = price.to_vec();
     let private = temp.path().join("private.png");
     std::fs::write(&private, b"\x89PNG\r\n\x1a\n0000000000").unwrap();
@@ -156,18 +191,130 @@ esac
     refused(&veecut(&root, true, &price), "Higgsfield is not connected");
 }
 
+/// A voice, a song and a sound cost credits however they are asked for, and typed words cost none.
+#[cfg(unix)]
+#[test]
+fn a_voice_or_a_song_for_credits_says_its_price_and_waits_for_a_yes() {
+    use std::os::unix::fs::PermissionsExt;
+    let (temp, root) = setup();
+    titles(&root);
+    let fake = temp.path().join("higgsfield");
+    std::fs::write(
+        &fake,
+        r#"#!/bin/sh
+printf '%s %s\n' "$1" "$2" >> "${0%/*}/calls"
+case "$1 $2" in
+  'voices list') echo '{"items":[{"id":"v-1","name":"Grady","voice_type":"preset"}]}' ;;
+  'model list') echo '[{"job_type":"elevenlabs_music_v2_5","display_name":"Music"}]' ;;
+  'model get')
+    case "$3" in
+      *music*) echo '{"display_name":"Music","type":"audio","params":[{"name":"prompt","type":"string"},{"name":"duration","type":"number"},{"name":"force_instrumental","type":"boolean"}]}' ;;
+      *) echo '{"display_name":"Speech","type":"audio","params":[{"name":"prompt","type":"string"},{"name":"variant","type":"string"},{"name":"voice_id","type":"string"},{"name":"voice_type","type":"string"}]}' ;;
+    esac ;;
+  'generate cost') echo '{"credits":0.3}' ;;
+  'generate create') echo '["job-1"]' ;;
+  'generate wait') echo '{"status":"running"}' ;;
+  *) exit 91 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = temp.path().join("home/config.toml");
+    let connected = "[skills]\nauto_sync_hours = 0\n[higgsfield]\nconnected = true\n";
+    std::fs::write(&config, connected).unwrap();
+    let calls = || std::fs::read_to_string(temp.path().join("calls")).unwrap_or_default();
+    let created = || calls().matches("generate create").count();
+    let voice = "higgsfield:Grady";
+    let read = json!({ "text": "Hello there", "voice": voice });
+
+    // Typed words name the command or the tool, with what was asked for in it.
+    let song = "make a song about my cat";
+    refused(
+        &veecut(&root, false, &["do", song]),
+        "veecut generate song --prompt 'song about my cat' --add",
+    );
+    let result = mcp(&root, "do", &json!({ "request": song }));
+    assert!(answer(&result).contains("generate_quote"), "{result}");
+    assert_eq!(calls(), "");
+
+    // An agent gets the price. It hears that only the person can pay, or how to after a yes.
+    let say = |arguments: &Value| mcp(&root, "say", arguments);
+    let mut agreed = read.clone();
+    agreed["credits"] = 0.3.into();
+    let result = say(&read);
+    for part in ["Grady reads this for 0.3", "agents may not spend"] {
+        assert!(answer(&result).contains(part), "{result}");
+    }
+    let why = "agents_may_spend = true under [higgsfield]";
+    assert!(answer(&say(&agreed)).contains(why));
+    let edit = json!({ "script": "Hello there", "voice": voice, "credits": 0.3 });
+    assert!(answer(&mcp(&root, "edit", &edit)).contains(why));
+    let paid = ["say", "Hello there", "--voice", voice, "--yes"];
+    refused(&veecut(&root, true, &paid), "Agents may not spend");
+    assert_eq!(created(), 0);
+
+    // A person sees it as well, and says yes.
+    let cost = veecut(
+        &root,
+        false,
+        &["say", "Hello there", "--voice", voice, "--cost"],
+    );
+    assert!(String::from_utf8_lossy(&cost.stdout).starts_with("0.3 Higgsfield credits"));
+    refused(
+        &veecut(&root, false, &paid[..4]),
+        "--yes to accept 0.3 credits",
+    );
+    let script = ["edit", "--script", "Hello there", "--voice", voice];
+    refused(
+        &veecut(&root, false, &script),
+        "--yes to accept 0.3 credits",
+    );
+    refused(
+        &veecut(
+            &root,
+            false,
+            &["do", "read \"Hello there\" in Grady's voice"],
+        ),
+        "veecut say 'Hello there' --voice higgsfield:grady",
+    );
+    let by_name = ["do", "voice_over", "text=Hello there", "voice=Grady"];
+    refused(&veecut(&root, false, &by_name), "a request never does that");
+    assert_eq!(created(), 0);
+    refused(&veecut(&root, false, &paid), "still reading this");
+    refused(&veecut(&root, false, &paid), "still reading this");
+    assert_eq!(created(), 1, "the same words are paid once");
+
+    std::fs::write(&config, format!("{connected}agents_may_spend = true\n")).unwrap();
+    let other = json!({ "text": "Good night", "voice": voice });
+    assert!(answer(&say(&other)).contains("credits=0.3"));
+    assert_eq!(created(), 1);
+
+    // A song is as long as the edit it is for, and nobody sings.
+    let quote = mcp(
+        &root,
+        "generate_quote",
+        &json!({ "media": "song", "prompt": "rain" }),
+    );
+    let params = &quote["structuredContent"]["params"];
+    assert_eq!(params["duration"], "3", "{quote}");
+    assert_eq!(params["force_instrumental"], "true", "{quote}");
+}
+
 #[test]
 fn check_frames_are_png_and_agents_name_files_inside_the_workspace() {
     let (temp, root) = setup();
-    let mut project = Project::new("Titles", VideoKind::default(), Canvas::new(90, 160));
-    let title = json!({"op": "add_text", "text": "Hello", "start": 0.0, "duration": 1.0});
-    ops::apply(&mut project, &serde_json::from_value::<Op>(title).unwrap()).unwrap();
-    project
-        .save(&root.join("projects/titles").join(PROJECT_FILE))
-        .unwrap();
+    titles(&root);
     let path = |name: &str| temp.path().join(name).to_str().unwrap().to_string();
     let (notes, picture, video) = (path("notes.txt"), path("frame.png"), path("cut.mp4"));
     std::fs::write(&notes, "mine").unwrap();
+    let (photo, words) = (path("photo.png"), path("words.srt"));
+    std::fs::write(&photo, "a picture").unwrap();
+    std::fs::write(&words, "1\n00:00:00,000 --> 00:00:01,000\nmine\n").unwrap();
+    let asset = format!(
+        r#"{{"op":"set","path":"/assets","value":[{{"id":"asset-1","path":{photo:?},"kind":"image","role":"broll"}}]}}"#
+    );
+    let named = format!("file={photo}");
 
     for command in ["frame", "frames"] {
         refused(
@@ -181,6 +328,11 @@ fn check_frames_are_png_and_agents_name_files_inside_the_workspace() {
         &["frames", "--out", &picture],
         &["render", "--out", &video],
         &["edit", "--kind", "promo", "--copy", &notes],
+        &["edit", "--kind", "vlog", &photo],
+        &["add", &photo],
+        &["captions", "--import", &words],
+        &["ops", &asset],
+        &["do", "corner_picture", &named],
     ] {
         refused(&veecut(&root, true, args), "outside this workspace");
     }
@@ -197,6 +349,79 @@ fn check_frames_are_png_and_agents_name_files_inside_the_workspace() {
         );
         assert!(Path::new(&out).is_file());
     }
+}
+
+#[test]
+fn a_command_of_a_run_that_names_no_project_works_on_the_one_of_the_run() {
+    let (_temp, root) = setup();
+    titles(&root);
+    let titles = root.join("projects/titles");
+    let other = root.join("projects/other");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::copy(titles.join(PROJECT_FILE), other.join(PROJECT_FILE)).unwrap();
+    let texts = |dir: &Path| Project::load(&dir.join(PROJECT_FILE)).unwrap().tracks.len();
+    let track = json!({"op": "add_track", "kind": "text"});
+    // The other one was changed last.
+    let touch = veecut(&root, false, &["ops", "-p", "other", &track.to_string()]);
+    assert!(touch.status.success());
+    let before = (texts(&titles), texts(&other));
+
+    let of_the_run = || {
+        let mut command = command(&root);
+        command
+            .env(AGENT_RUN_ENV, "1")
+            .env(AGENT_PROJECT_ENV, &titles);
+        command
+    };
+    let shell = of_the_run()
+        .args(["ops", &track.to_string()])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&shell.stdout);
+    assert!(
+        said.contains("This was titles, the project this request"),
+        "{said}"
+    );
+    let tool = call(of_the_run(), "ops", &json!({"ops": [track]}));
+    assert!(answer(&tool).contains("This was titles"), "{tool}");
+    assert_eq!((texts(&titles), texts(&other)), (before.0 + 2, before.1));
+    // One that is named still goes first, and an agent of somebody else's has no such project.
+    let named = call(
+        of_the_run(),
+        "ops",
+        &json!({"ops": [track], "project": "other"}),
+    );
+    assert!(!answer(&named).contains("This was"), "{named}");
+    let mut elsewhere = command(&root);
+    elsewhere.env(AGENT_PROJECT_ENV, &titles);
+    let status = call(elsewhere, "status", &json!({}));
+    assert_eq!(status["structuredContent"]["project"], "projects/other");
+    let projects = &status["structuredContent"]["projects"];
+    assert_eq!(projects[1]["project"], "titles", "{projects}");
+}
+
+#[test]
+fn a_server_that_was_started_elsewhere_works_in_its_workspace_or_says_what_is_missing() {
+    let (temp, root) = setup();
+    titles(&root);
+    let elsewhere = temp.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let mut server = command(&root);
+    server.current_dir(&elsewhere);
+    let frame = call(server, "frame", &json!({"at": 0.2, "out": "mine.png"}));
+    assert_eq!(frame["isError"], false, "{frame}");
+    assert!(root.join("mine.png").is_file());
+
+    let mut lost = Command::new(env!("CARGO_BIN_EXE_veecut"));
+    lost.current_dir(&elsewhere)
+        .env("VEECUT_HOME", root.with_file_name("home"))
+        .env_remove(AGENT_RUN_ENV);
+    let status = call(lost, "status", &json!({}));
+    let said = answer(&status);
+    assert!(
+        said.contains("\"--workspace\"") && !said.contains("init"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -233,4 +458,204 @@ fn an_agent_cannot_change_the_installed_skills() {
             .success()
     );
     assert!(installed.join("community/SKILL.md").is_file());
+}
+
+#[test]
+fn the_child_that_cleans_voices_writes_nothing_else() {
+    let (temp, root) = setup();
+    let mine = temp.path().join("thesis.docx");
+    std::fs::write(&mine, "mine").unwrap();
+    let cache = root.join("projects/talk/.cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let cleaned = cache.join("clean-00000000000000ff-0-1.pcm");
+    let sample = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../veecut-engine/assets/sample/voice.m4a"
+    );
+    let clean = |agent: bool, path: &Path| {
+        let job = json!([{ "source": sample, "from": 0, "to": 1, "path": path }]);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_veecut"));
+        child.args(["__clean-voice", &job.to_string()]);
+        child.env_remove(AGENT_RUN_ENV);
+        if agent {
+            child.env(AGENT_RUN_ENV, "1");
+        }
+        child.output().unwrap()
+    };
+    refused(&clean(false, &mine), "thesis.docx");
+    refused(&clean(true, &mine), "agents");
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), "mine");
+    refused(&clean(true, &cleaned), "agents");
+    assert!(!cleaned.exists());
+    if veecut_engine::media::ffmpeg().is_ok() {
+        let made = clean(false, &cleaned);
+        assert!(made.status.success() && cleaned.is_file(), "{made:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn keys_do_not_become_words_of_a_video() {
+    let (_temp, root) = setup();
+    titles(&root);
+    std::fs::write(root.join(".env"), "GROQ_API_KEY=gsk_1234\n").unwrap();
+    std::fs::create_dir(root.join("inbox")).unwrap();
+    std::os::unix::fs::symlink(root.join(".env"), root.join("inbox/lines.txt")).unwrap();
+    let why = "is a hidden file";
+    for file in [".env", "inbox/lines.txt"] {
+        for args in [
+            &["say", file][..],
+            &["edit", "--script", file],
+            &["edit", "--kind", "promo", "--copy", file],
+        ] {
+            for agent in [true, false] {
+                let out = veecut(&root, agent, args);
+                refused(&out, why);
+                assert!(!String::from_utf8_lossy(&out.stderr).contains("gsk_1234"));
+            }
+        }
+        for (tool, arguments) in [
+            ("say", json!({ "text": file, "captions": true })),
+            ("edit", json!({ "script": file })),
+            ("edit", json!({ "kind": "promo", "copy": file })),
+        ] {
+            let result = mcp(&root, tool, &arguments);
+            assert_eq!(result["isError"], true, "{result}");
+            assert!(answer(&result).contains(why), "{result}");
+        }
+    }
+}
+
+#[test]
+fn an_agent_uses_a_voice_that_costs_money_only_when_the_user_lets_it() {
+    let (temp, root) = setup();
+    titles(&root);
+    std::fs::write(root.join(".env"), "ELEVENLABS_API_KEY=1234\n").unwrap();
+    let say = |agent: bool| {
+        let mut say = offline(command(&root));
+        say.args(["say", "Hello there", "--voice", "Sarah"]);
+        say.args(["--out", "outbox/hello.wav"]).stdin(Stdio::null());
+        if agent {
+            say.env(AGENT_RUN_ENV, "1");
+        }
+        say.output().unwrap()
+    };
+    let sends = "asking ElevenLabs for the voice";
+    // A person who names it has chosen it.
+    refused(&say(false), sends);
+
+    let why = "agents_may_pay = true under [voices]";
+    let out = say(true);
+    refused(&out, why);
+    refused(&out, "Harper, which is free");
+    for (tool, arguments) in [
+        ("say", json!({ "text": "Hello there", "voice": "Sarah" })),
+        ("edit", json!({ "script": "Hello there", "voice": "Sarah" })),
+    ] {
+        let result = call(offline(command(&root)), tool, &arguments);
+        assert_eq!(result["isError"], true, "{result}");
+        assert!(answer(&result).contains(why), "{result}");
+    }
+    // Saved for every script, it still is the person's to pay.
+    let config = temp.path().join("home/config.toml");
+    std::fs::write(&config, "[speak]\nvoice = \"Sarah\"\n").unwrap();
+    let result = call(
+        offline(command(&root)),
+        "say",
+        &json!({ "text": "Hello there" }),
+    );
+    assert!(answer(&result).contains(why), "{result}");
+
+    std::fs::write(&config, "[voices]\nagents_may_pay = true\n").unwrap();
+    refused(&say(true), sends);
+}
+
+#[test]
+fn only_a_person_or_an_agent_that_can_ask_one_starts_a_download() {
+    let (_temp, root) = setup();
+    titles(&root);
+    let words = json!({ "text": "Hello there", "voice": "Harper", "download": true });
+    let why = "Nothing was downloaded, and you cannot agree to it";
+    let mut say = offline(command(&root));
+    say.args(["say", "Hello there", "--voice", "Harper", "--download"]);
+    let out = say.env(AGENT_RUN_ENV, "1").stdin(Stdio::null()).output();
+    refused(&out.unwrap(), why);
+    let mut inside = offline(command(&root));
+    inside.env(AGENT_RUN_ENV, "1");
+    let result = call(inside, "say", &words);
+    assert!(answer(&result).contains(why), "{result}");
+    // This one gets as far as the network, which is not there.
+    let result = call(offline(command(&root)), "say", &words);
+    assert_eq!(result["isError"], true, "{result}");
+    assert!(
+        !answer(&result).contains("Nothing was downloaded"),
+        "{result}"
+    );
+    assert!(answer(&result).contains("internet connection"), "{result}");
+}
+
+#[test]
+fn a_sound_never_replaces_a_recording_or_a_song() {
+    let (temp, root) = setup();
+    titles(&root);
+    let outside = temp.path().join("calm.wav");
+    let kept = ["inbox/interview.wav", "my-sounds/music/song.wav"];
+    for file in kept {
+        std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+        std::fs::write(root.join(file), "mine").unwrap();
+    }
+    for (file, why) in kept.into_iter().zip(["inside inbox/", "in my-sounds/"]) {
+        for args in [
+            &["music", "pads", "--seconds", "3", "--out", file][..],
+            // Not even the voice is looked for.
+            &["say", "Hello there", "--voice", "Harper", "--out", file],
+            &["render", "--audio", file],
+        ] {
+            for agent in [true, false] {
+                refused(&veecut(&root, agent, args), why);
+            }
+        }
+        assert_eq!(std::fs::read_to_string(root.join(file)).unwrap(), "mine");
+    }
+    let outside = outside.to_str().unwrap();
+    let calm = ["music", "pads", "--seconds", "3", "--out", outside];
+    refused(&veecut(&root, true, &calm), "outside this workspace");
+    let hello = ["say", "Hello there", "--voice", "Harper", "--out", outside];
+    refused(&veecut(&root, true, &hello), "outside this workspace");
+    let made = veecut(&root, false, &calm);
+    assert!(made.status.success(), "{made:?}");
+    assert!(Path::new(outside).is_file());
+}
+
+/// There is no project, so that this opens no microphone whatever happens.
+#[cfg(feature = "studio")]
+#[test]
+fn nobody_records_without_a_terminal() {
+    let (_temp, root) = setup();
+    let record = ["record", "--seconds", "1"];
+    refused(&veecut(&root, false, &record), "only in a terminal");
+    refused(&veecut(&root, true, &record), "inside an agent run");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_command_for_a_recording_runs_nothing_in_its_name() {
+    let (temp, root) = setup();
+    std::fs::create_dir(root.join("inbox")).unwrap();
+    let name = "take $(touch ran) `touch ran` it's.mp4";
+    std::fs::write(root.join("inbox").join(name), "x").unwrap();
+    let status = veecut(&root, false, &["--json", "status"]);
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    let next = status["next"].as_str().unwrap();
+    let pasted = Command::new("sh")
+        .args([
+            "-c",
+            &format!("veecut() {{ printf '%s|' \"$@\"; }}; {next}"),
+        ])
+        .current_dir(temp.path())
+        .output()
+        .unwrap();
+    let words = String::from_utf8_lossy(&pasted.stdout);
+    assert_eq!(words, format!("edit|inbox/{name}|"), "{next}");
+    assert!(!temp.path().join("ran").exists());
 }

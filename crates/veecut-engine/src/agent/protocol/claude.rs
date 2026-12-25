@@ -95,6 +95,11 @@ impl State {
         match json["type"].as_str().unwrap_or("") {
             "assistant" if !self.done => {
                 let message = &json["message"];
+                if json["parent_tool_use_id"].is_null()
+                    && let Some(model) = message["model"].as_str()
+                {
+                    usage.model = Some(model.to_owned());
+                }
                 let Some(id) = message["id"]
                     .as_str()
                     .filter(|_| message["usage"].is_object())
@@ -368,12 +373,12 @@ mod tests {
             (AgentKind::Claude, FailureKind::SignedOut)
         );
         assert!(signed_out.message.starts_with(
-            "Claude Code is not signed in, or its saved sign-in was rejected. Run `veecut connect claude --login`. VeeCut runs Claude without your user settings"
+            "Claude is not signed in, or its saved sign-in was rejected. Run `veecut connect claude --login`. VeeCut runs Claude without your user settings"
         ));
         assert!(
             signed_out
                 .message
-                .ends_with("Claude Code said: Not logged in · Please run /login")
+                .ends_with("Claude said: Not logged in · Please run /login")
         );
 
         // A limit by its code or by the result's own words; any other error stays ordinary.
@@ -389,9 +394,6 @@ mod tests {
         assert_eq!(kind(&failed(&[credit])), Some(FailureKind::Limit));
         let other = failed(&[r#"{"type":"result","is_error":true,"result":"Prompt is too long"}"#]);
         assert_eq!(kind(&other), None);
-        assert_eq!(
-            other.error.to_string(),
-            "Claude Code said: Prompt is too long"
-        );
+        assert_eq!(other.error.to_string(), "Claude said: Prompt is too long");
     }
 }

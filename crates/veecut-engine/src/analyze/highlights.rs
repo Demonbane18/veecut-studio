@@ -5,8 +5,9 @@ use std::collections::HashMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{clean_token, ends_sentence};
-use crate::transcript::Transcript;
+use super::clean_token;
+use super::lines::{Line, Talk, begins_unsure, ended, headline, stands_alone, untied};
+use crate::transcript::{Sentence, Transcript, TranscriptWord};
 
 /// A candidate clip, in source seconds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -21,10 +22,6 @@ pub struct Highlight {
     pub reason: String,
 }
 
-const CONNECTORS: &[&str] = &[
-    "and", "but", "so", "because", "also", "then", "or", "um", "uh", "like", "which", "it", "that",
-    "this", "they", "he", "she", "those", "these",
-];
 const CLAIMS: &[&str] = &[
     "never", "always", "best", "worst", "secret", "mistake", "mistakes", "biggest", "nobody",
     "everyone", "stop", "truth", "why", "how", "here's", "most", "only", "every", "wrong", "need",
@@ -34,101 +31,147 @@ const NUMBER_WORDS: &[&str] = &[
     "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "hundred",
     "thousand", "million", "billion", "half", "double",
 ];
-const STOP: &[&str] = &[
-    "the", "and", "that", "this", "with", "have", "from", "they", "were", "what", "when", "your",
-    "just", "like", "about", "there", "their", "then", "than", "into", "some", "because", "really",
-    "going", "know", "it's", "that's", "don't",
-];
 
-/// The best `count` clips between `min_len` and `max_len` seconds, best first, not overlapping.
+/// Slivers shorter than one 30 fps frame are dropped by the clip laydown.
+const FRAME: f64 = 1.0 / 30.0;
+
+/// The best clips between `min_len` and `max_len` seconds, best first, not overlapping: `count`
+/// of them, or fewer when no more make sense by themselves. Length is the source time inside
+/// `keep` (a `plan_cuts` keep list), not the raw span.
 ///
-/// Windows start and end on sentence boundaries. They score for a strong first sentence (a
-/// question, a number, a bold claim, talking to "you"; not opening on "and" or "it"), density of
-/// the video's topic words (content words said more than once), lively delivery (words per second
-/// against the video's average, exclamations, no long dead air) and ending on a full sentence.
+/// A clip opens with a whole sentence that needs nothing before it: not the answer to a question
+/// that is left out, no "Did it?", nothing that points back. A question may lead in. It ends with
+/// a sentence, best where the thought ends: before a silence, a new question or somebody's "yeah".
+/// Beside that a strong first sentence counts (a question, a number, a bold claim, talking to
+/// "you"), the video's topic words, lively delivery, one topic and a length around 40 seconds. A
+/// story told twice is in one clip, once.
+///
+/// `said` are the moments a clip has to have one of (see [`Transcript::about`]); without any, every
+/// part may become a clip.
 pub fn highlights(
     transcript: &Transcript,
+    keep: &[(f64, f64)],
     min_len: f64,
     max_len: f64,
     count: usize,
+    said: &[(f64, f64)],
 ) -> Vec<Highlight> {
-    let sentences = transcript.sentences();
+    /// What each time the topic comes up adds to a score, for as many as [`OFTEN`].
+    const TOPIC: f64 = 0.1;
+    const OFTEN: usize = 4;
+    let talk = Talk::new(transcript);
+    let lines = &talk.lines;
     let words = &transcript.words;
-    if sentences.is_empty() || count == 0 {
+    if lines.is_empty() || count == 0 {
         return Vec::new();
-    }
-    let mut freq: HashMap<String, usize> = HashMap::new();
-    for w in words {
-        let t = clean_token(&w.text);
-        if is_content(&t) {
-            *freq.entry(t).or_default() += 1;
-        }
     }
     let span = (words[words.len() - 1].end - words[0].start).max(1e-6);
     let mean_rate = words.len() as f64 / span;
+    let told = talk.told_twice();
+    let breaks = talk.breaks();
+    let holds = |clip: &Highlight, part: (f64, f64)| clip.start < part.1 && clip.end > part.0;
 
     let mut candidates = Vec::new();
-    for (i, first) in sentences.iter().enumerate() {
-        let hook = hook(&first.text);
-        for last in &sentences[i..] {
-            let len = last.end - first.start;
-            if len > max_len {
-                break;
-            }
-            if len < min_len {
+    // Without a single line that stands alone, any whole one has to do.
+    for strict in [true, false] {
+        for (i, first) in lines.iter().enumerate() {
+            let alone = stands_alone(&first.sentence.text);
+            let whole = i == 0 || lines[i - 1].ends();
+            if !whole
+                || strict && (alone == 0.0 || talk.answers(i))
+                || aborted_restart(
+                    words,
+                    lines.get(i + 1).map(|l| &l.sentence),
+                    &first.sentence,
+                )
+            {
                 continue;
             }
-            let window = &words[first.first..last.end_word];
-            let content: Vec<String> = window
-                .iter()
-                .map(|w| clean_token(&w.text))
-                .filter(|t| is_content(t))
-                .collect();
-            let mut topics: Vec<&str> = content
-                .iter()
-                .filter(|t| freq[*t] >= 2)
-                .map(String::as_str)
-                .collect();
-            let density = topics.len() as f64 / content.len().max(1) as f64;
-            let dead_air: f64 = window
-                .windows(2)
-                .map(|p| (p[1].start - p[0].end - 1.0).max(0.0))
-                .sum();
-            let rate = window.len() as f64 / len.max(1e-6);
-            let shouts = window.iter().filter(|w| w.text.ends_with('!')).count() as f64;
-            let energy =
-                ((rate / mean_rate - 0.7) / 0.6 + 0.1 * shouts - dead_air / len).clamp(0.0, 1.0);
-            let complete = if ends_sentence(&last.text) { 1.0 } else { 0.0 };
-            let score = 0.45 * hook.0 + 0.25 * density.min(1.0) + 0.2 * energy + 0.1 * complete;
-
-            let mut reason = hook.1.clone();
-            topics.sort_unstable();
-            topics.dedup();
-            if !topics.is_empty() {
-                reason.push(format!(
-                    "topic words: {}",
-                    topics
-                        .iter()
-                        .take(4)
-                        .copied()
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
-            }
-            if energy >= 0.6 {
-                reason.push("lively delivery".into());
-            }
-            candidates.push(Highlight {
-                start: first.start,
-                end: last.end,
-                score: score as f32,
-                title: title(&first.text),
-                reason: if reason.is_empty() {
-                    "steady section".into()
+            let hook = hook(&first.sentence.text);
+            let start = first.sentence.start;
+            let mut apart: f64 = 0.0;
+            for (k, last) in lines.iter().enumerate().skip(i) {
+                // A second question right after the first asks the same.
+                if k > i + 1 || k == i + 1 && !last.asks() {
+                    apart = apart.max(breaks[k]);
+                }
+                let end = last.sentence.end;
+                let kept = kept_len(keep, start, end);
+                if kept > max_len {
+                    break;
+                }
+                if kept + 1e-6 < min_len
+                    || strict && (!last.ends() || last.begins_to_ask() || last.reacts())
+                {
+                    continue;
+                }
+                let heard = |&&(from, to): &&(f64, f64)| {
+                    from >= start && to <= end && kept_len(keep, from, to) > (to - from) / 2.0
+                };
+                let topical = said.iter().filter(heard).count();
+                if topical == 0 && !said.is_empty() {
+                    continue;
+                }
+                let inside = &lines[i..=k];
+                let topics = || inside.iter().flat_map(|line| &line.topics);
+                let known = topics()
+                    .filter(|topic| talk.lines_with[**topic] >= 2)
+                    .count();
+                let density = known as f64 / topics().count().max(1) as f64;
+                let window = &words[first.sentence.first..last.sentence.end_word];
+                let rate = window.len() as f64 / kept.max(1e-6);
+                let shouts = window.iter().filter(|w| w.text.ends_with('!')).count() as f64;
+                let energy = ((rate / mean_rate - 0.7) / 0.6 + 0.1 * shouts).clamp(0.0, 1.0);
+                let mut score = 0.2 * hook.0
+                    + 0.24 * alone
+                    + 0.24 * talk.begins(k + 1)
+                    + 0.22 * talk.begins(i)
+                    + 0.12 * density
+                    + TOPIC * topical.min(OFTEN) as f64
+                    + 0.05 * energy
+                    - 0.004 * (kept - 38.0).abs()
+                    - 0.3 * apart;
+                let mut clip = Highlight {
+                    start,
+                    end,
+                    score: 0.0,
+                    title: headline(&first.sentence.text, 60),
+                    reason: String::new(),
+                };
+                if told
+                    .iter()
+                    .any(|t| holds(&clip, t.first) && holds(&clip, t.again))
+                {
+                    score -= 0.4;
+                }
+                if inside.iter().any(|line| line.says_goodbye()) {
+                    score -= 0.3;
+                }
+                if last.turns() {
+                    score -= 0.08;
+                }
+                // "The room is different." is only how the answer begins.
+                if k > i + 1 && talk.answers(k) && end - last.sentence.start < 5.0 {
+                    score -= 0.15;
+                }
+                let mut reason = hook.1.clone();
+                if density >= 0.5 {
+                    reason.push("about the topic");
+                }
+                if energy >= 0.6 {
+                    reason.push("lively delivery");
+                }
+                clip.score = score.clamp(0.0, 1.0) as f32;
+                clip.reason = if reason.is_empty() {
+                    "makes sense alone".into()
                 } else {
                     reason.join("; ")
-                },
-            });
+                };
+                candidates.push(clip);
+            }
+        }
+        if !candidates.is_empty() {
+            break;
         }
     }
     candidates.sort_by(|a, b| {
@@ -141,241 +184,143 @@ pub fn highlights(
         if out.len() == count {
             break;
         }
-        if out.iter().all(|h| c.end <= h.start || c.start >= h.end) {
+        let same = |h: &Highlight| {
+            holds(&c, (h.start, h.end))
+                || told.iter().any(|t| {
+                    holds(&c, t.first) && holds(h, t.again)
+                        || holds(&c, t.again) && holds(h, t.first)
+                })
+        };
+        if !out.iter().any(same) {
             out.push(c);
         }
     }
     out
 }
 
-fn is_content(token: &str) -> bool {
-    token.chars().count() > 3 && !STOP.contains(&token)
+/// What one sentence is worth on its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Strength {
+    /// 0 to 1; higher is better.
+    pub score: f64,
+    /// How much happens in it, 0 to 1: a step to do, or what comes of one.
+    pub step: f64,
+    /// It points at what was said before it ("That is why..."), so it needs the sentence before it.
+    pub follows: bool,
+    /// It makes sense without the sentence before it, and more with it: "And we click Save."
+    pub joins: bool,
+    /// "I am..." and then something else.
+    pub breaks_off: bool,
+    /// It asks something, also when the speech model missed that.
+    pub asks: bool,
+    /// It asks something, leads up to a question or announces what comes, so it needs the sentence
+    /// after it.
+    pub leads: bool,
+    /// How much something new begins with it, 0 to 1. A cut hurts little there.
+    pub begins: f64,
+    /// It only tries the line: "How do you hear me?"
+    pub calls: bool,
+    /// It only reacts: "Yeah, absolutely."
+    pub reacts: bool,
+    /// The first word of the last sentence before it that names what it points at ("that map").
+    pub names: Option<usize>,
+}
+
+/// How much each of `sentences`, the whole ones of `transcript`, gives a viewer, by the same signs
+/// [`highlights`] looks for: a strong opening and the video's topic words.
+pub fn strengths(transcript: &Transcript, sentences: &[Sentence]) -> Vec<Strength> {
+    let talk = Talk::new(transcript);
+    let mut named: HashMap<String, usize> = HashMap::new();
+    let mut at = 0;
+    sentences
+        .iter()
+        .map(|sentence| {
+            while at + 1 < talk.lines.len() && talk.lines[at].sentence.end_word <= sentence.first {
+                at += 1;
+            }
+            let line = &talk.lines[at];
+            let known = |topic: &&usize| talk.lines_with[**topic] >= 2;
+            let topical = line.topics.iter().filter(known).count();
+            let density = topical as f64 / line.topics.len().max(1) as f64;
+            let next = talk.lines.get(at + 1);
+            let leads_up = || line.speaks_to_you() && next.is_some_and(Line::begins_to_ask);
+            let names = line.points_at().filter_map(|word| named.get(&word)).max();
+            let names = names.copied();
+            named.extend(line.stems().map(|word| (word, sentence.first)));
+            // Where VeeCut had to find the sentences itself, this may be the middle of one.
+            let before = sentence.first.checked_sub(1);
+            let unsure = before.is_some_and(|word| !ended(&transcript.words[word].text));
+            Strength {
+                score: (0.6 * hook(&sentence.text).0 + 0.4 * density) * (1.0 - line.wavers()),
+                step: line.step().min(1.0),
+                follows: stands_alone(&untied(&sentence.text)) == 0.0
+                    || line.asks_about_that()
+                    || line.asks_or()
+                    || line.is_one_of_them(),
+                joins: line.goes_on() || line.is_brief() || unsure && begins_unsure(&sentence.text),
+                breaks_off: line.breaks_off(),
+                asks: line.begins_to_ask(),
+                leads: line.asks() || line.announces() || leads_up(),
+                begins: talk.begins(at),
+                calls: line.calls(),
+                reacts: line.reacts(),
+                names,
+            }
+        })
+        .collect()
 }
 
 /// How well a first sentence works as a hook, 0 to 1, with the reasons.
-fn hook(sentence: &str) -> (f64, Vec<String>) {
+fn hook(sentence: &str) -> (f64, Vec<&'static str>) {
     let tokens: Vec<String> = sentence.split_whitespace().map(clean_token).collect();
     let has = |list: &[&str]| tokens.iter().any(|t| list.contains(&t.as_str()));
     let mut score = 0.0;
     let mut why = Vec::new();
     if sentence.trim_end().ends_with('?') {
         score += 0.35;
-        why.push("opens with a question".to_string());
+        why.push("opens with a question");
     }
     if tokens.iter().any(|t| t.chars().any(|c| c.is_ascii_digit())) || has(NUMBER_WORDS) {
         score += 0.25;
-        why.push("opens with a number".into());
+        why.push("opens with a number");
     }
     if has(&["you", "your", "you're", "you'll", "ikaw", "kayo", "mo"]) {
         score += 0.2;
-        why.push("talks to the viewer".into());
+        why.push("talks to the viewer");
     }
     if has(CLAIMS) {
         score += 0.25;
-        why.push("bold claim".into());
+        why.push("bold claim");
     }
-    if tokens
-        .first()
-        .is_some_and(|t| CONNECTORS.contains(&t.as_str()))
-    {
-        score -= 0.4;
-        why.push("opens mid-thought".into());
-    }
-    (f64::clamp(score, 0.0, 1.0), why)
-}
-
-fn title(sentence: &str) -> String {
-    const MAX: usize = 60;
-    let text = sentence.trim();
-    if text.chars().count() <= MAX {
-        return text.to_string();
-    }
-    let mut out = String::new();
-    for word in text.split_whitespace() {
-        if out.chars().count() + word.chars().count() + 1 > MAX {
-            break;
-        }
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(word);
-    }
-    out + "…"
-}
-
-/// Slivers shorter than one 30 fps frame are dropped by the clip laydown.
-const FRAME: f64 = 1.0 / 30.0;
-
-/// Like [`highlights`], but length is kept source time inside `keep` (a
-/// `plan_cuts` keep list), not the raw span.
-///
-/// A window starts at a real sentence start (after punctuation, or the first
-/// word), not at a pause split and not mid-sentence. A short sentence is
-/// skipped only when the next one restarts it with the same opening words.
-/// It grows by later sentences until kept time is at least `min_len`, and is
-/// dropped if that would pass `max_len`.
-pub fn highlights_with_cuts(
-    transcript: &Transcript,
-    keep: &[(f64, f64)],
-    min_len: f64,
-    max_len: f64,
-    count: usize,
-) -> Vec<Highlight> {
-    let sentences = transcript.sentences();
-    let words = &transcript.words;
-    if sentences.is_empty() || count == 0 || max_len <= 0.0 {
-        return Vec::new();
-    }
-    let mut freq: HashMap<String, usize> = HashMap::new();
-    for w in words {
-        let t = clean_token(&w.text);
-        if is_content(&t) {
-            *freq.entry(t).or_default() += 1;
-        }
-    }
-    let span = (words[words.len() - 1].end - words[0].start).max(1e-6);
-    let mean_rate = words.len() as f64 / span;
-
-    let mut candidates = Vec::new();
-    for (i, first) in sentences.iter().enumerate() {
-        // A pause without punctuation is not a sentence start. "was | around 100 grams"
-        // must not open a clip, and "And ..." is not a false start.
-        if first.first > 0 && !ends_sentence(&words[first.first - 1].text) {
-            continue;
-        }
-        if aborted_restart(words, &sentences, i) {
-            continue;
-        }
-        let start = first.start;
-        let opening = first.text.clone();
-        let hook = hook(&opening);
-        let mut chosen = None;
-        for (k, last) in sentences.iter().enumerate().skip(i) {
-            if !ends_sentence(&last.text) && k + 1 != sentences.len() {
-                continue;
-            }
-            let kept = kept_len(keep, start, last.end);
-            if kept > max_len {
-                break;
-            }
-            if kept + 1e-6 >= min_len {
-                chosen = Some((last.end, last.end_word, kept));
-                break;
-            }
-        }
-        let Some((end, end_word, kept)) = chosen else {
-            continue;
-        };
-        let window = &words[first.first..end_word];
-        let content: Vec<String> = window
-            .iter()
-            .map(|w| clean_token(&w.text))
-            .filter(|t| is_content(t))
-            .collect();
-        let mut topics: Vec<&str> = content
-            .iter()
-            .filter(|t| freq.get(*t).copied().unwrap_or(0) >= 2)
-            .map(String::as_str)
-            .collect();
-        let density = topics.len() as f64 / content.len().max(1) as f64;
-        let dead_air: f64 = window
-            .windows(2)
-            .map(|p| (p[1].start - p[0].end - 1.0).max(0.0))
-            .sum();
-        let rate = window.len() as f64 / kept.max(1e-6);
-        let shouts = window.iter().filter(|w| w.text.ends_with('!')).count() as f64;
-        let energy = ((rate / mean_rate - 0.7) / 0.6 + 0.1 * shouts - dead_air / kept.max(1e-6))
-            .clamp(0.0, 1.0);
-        let score = 0.45 * hook.0 + 0.25 * density.min(1.0) + 0.2 * energy + 0.1;
-        let mut reason = hook.1.clone();
-        topics.sort_unstable();
-        topics.dedup();
-        if !topics.is_empty() {
-            reason.push(format!(
-                "topic words: {}",
-                topics
-                    .iter()
-                    .take(4)
-                    .copied()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
-        if energy >= 0.6 {
-            reason.push("lively delivery".into());
-        }
-        candidates.push(Highlight {
-            start,
-            end,
-            score: score as f32,
-            title: title(&opening),
-            reason: if reason.is_empty() {
-                "steady section".into()
-            } else {
-                reason.join("; ")
-            },
-        });
-    }
-    candidates.sort_by(|a, b| {
-        b.score
-            .total_cmp(&a.score)
-            .then(a.start.total_cmp(&b.start))
-    });
-    let mut out: Vec<Highlight> = Vec::new();
-    for c in candidates {
-        if out.len() == count {
-            break;
-        }
-        if out.iter().all(|h| c.end <= h.start || c.start >= h.end) {
-            out.push(c);
-        }
-    }
-    out
+    (f64::min(score, 1.0), why)
 }
 
 fn kept_len(keep: &[(f64, f64)], start: f64, end: f64) -> f64 {
-    keep.iter()
-        .map(|(a, b)| {
-            let d = b.min(end) - a.max(start);
-            if d > FRAME { d } else { 0.0 }
-        })
+    keep[keep.partition_point(|(_, b)| *b <= start)..]
+        .iter()
+        .take_while(|(a, _)| *a < end)
+        .map(|(a, b)| b.min(end) - a.max(start))
+        .filter(|kept| *kept > FRAME)
         .sum()
 }
 
 /// A short sentence the speaker immediately restarts with the same opening words, in a longer
 /// take. A clause that merely starts with "And", a pause split, or a repeated line is not one.
-fn aborted_restart(
-    words: &[crate::transcript::TranscriptWord],
-    sentences: &[crate::transcript::Sentence],
-    i: usize,
-) -> bool {
-    let s = &sentences[i];
-    if s.end_word - s.first > 6 || s.end - s.start > 6.0 {
-        return false;
-    }
-    let Some(next) = sentences.get(i + 1) else {
+fn aborted_restart(words: &[TranscriptWord], next: Option<&Sentence>, s: &Sentence) -> bool {
+    let Some(next) = next else {
         return false;
     };
-    if next.start - s.end > 3.0 {
+    if s.end_word - s.first > 6 || s.end - s.start > 6.0 || next.start - s.end > 3.0 {
         return false;
     }
-    let a = opening_words(words, s.first, s.end_word);
-    let b = opening_words(words, next.first, next.end_word);
+    let opening = |s: &Sentence| -> Vec<String> {
+        let words = words[s.first..s.end_word].iter();
+        let words = words.map(|w| clean_token(&w.text));
+        words.filter(|t| !t.is_empty()).take(2).collect()
+    };
+    let a = opening(s);
     // The aborted take is shorter than the restart; equal lines are repetition, not a false start.
-    a.len() == 2 && a == b && next.end_word - next.first > s.end_word - s.first
-}
-
-fn opening_words(
-    words: &[crate::transcript::TranscriptWord],
-    from: usize,
-    to: usize,
-) -> Vec<String> {
-    words[from..to]
-        .iter()
-        .map(|w| clean_token(&w.text))
-        .filter(|t| !t.is_empty())
-        .take(2)
-        .collect()
+    a.len() == 2 && a == opening(next) && next.end_word - next.first > s.end_word - s.first
 }
 
 #[cfg(test)]
@@ -405,7 +350,7 @@ mod tests {
             duration: 20.0,
             words,
         };
-        let found = highlights(&t, 3.0, 8.0, 2);
+        let found = highlights(&t, &[(0.0, 20.0)], 3.0, 8.0, 2, &[]);
         assert_eq!(found.len(), 2);
         assert!(found[0].title.starts_with("Why do 90%"), "{found:?}");
         assert!(found[0].end <= found[1].start || found[1].end <= found[0].start);
@@ -432,6 +377,60 @@ mod tests {
         }
     }
 
+    /// Two people in a control room, as a speech model wrote it down.
+    const FIRESIDE: &str = "The feeling of being in a launch control center is the same for me \
+        every single time. I wonder if they are going to vibrate when you do Artemis. Did it? \
+        They did. Yeah, absolutely. Well, that was one of the exciting things for me, because I \
+        wanted to feel that floor shake. You know, one of the things here in the firing room that \
+        some folks don't know is that when the vehicle lifts off the windows will rattle. And \
+        during Artemis I was standing here and I was watching the ascent profile and the \
+        milestones. And you hear the windows start to shake and then the floor began to vibrate \
+        beneath my feet. It was something incredible, something incredible. Yeah, it's a great \
+        experience to have. How did you decide to become an engineer and to be in this firing \
+        room? No, I was definitely an oddity. I saw a rocket launch because I went to school here \
+        and my dad worked for the Army. After reading about that my interest was there for good.";
+
+    #[test]
+    fn a_clip_makes_sense_to_somebody_who_saw_nothing_else() {
+        let t = words_of(FIRESIDE);
+        let found = highlights(&t, &[(0.0, t.duration)], 8.0, 32.0, 9, &[]);
+        assert!(found.len() >= 2, "{found:?}");
+        let said = |clip: &Highlight| -> String {
+            let words = t.words.iter();
+            let words = words.filter(|w| w.start >= clip.start && w.end <= clip.end);
+            words.map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+        };
+        for clip in &found {
+            let said = said(clip);
+            for lost in [
+                "Did it?",
+                "They did.",
+                "Yeah",
+                "Well, that",
+                "And",
+                "It was",
+                "No,",
+                "I saw",
+            ] {
+                assert!(!said.starts_with(lost), "opens on {lost}: {said}");
+            }
+            for open in ["?", "They did.", "absolutely.", "milestones."] {
+                assert!(!said.ends_with(open), "stops before the point: {said}");
+            }
+        }
+        // The story of the floor goes on to what it was like, and a question comes with its answer.
+        let said: Vec<String> = found.iter().map(said).collect();
+        let ends = |start: &str, end: &str| {
+            said.iter()
+                .any(|s| s.starts_with(start) && s.ends_with(end))
+        };
+        assert!(
+            ends("You know, one of the things", "something incredible."),
+            "{said:#?}"
+        );
+        assert!(ends("How did you decide", "for good."), "{said:#?}");
+    }
+
     #[test]
     fn window_starts_at_the_sentence_not_inside_a_false_start() {
         let t = words_of(
@@ -440,7 +439,7 @@ mod tests {
              We repeat that measurement before we go down.",
         );
         let keep = vec![(0.0, t.duration)];
-        let found = highlights_with_cuts(&t, &keep, 1.0, 30.0, 1);
+        let found = highlights(&t, &keep, 1.0, 30.0, 1, &[]);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(
             found[0].title.starts_with("We have done"),
@@ -450,10 +449,37 @@ mod tests {
     }
 
     #[test]
+    fn clips_about_a_topic_are_those_in_which_it_is_said() {
+        let talk = "Why do 90% of you never stop here? Creators always win big. \
+                    We looked at the map. Navigation takes us down slowly. \
+                    The food was good. We ate dinner late. \
+                    Then came the descents. They were long and dark.";
+        let t = words_of(talk);
+        let keep = [(0.0, t.duration)];
+        let titles = |topic: Option<&str>| -> Vec<String> {
+            let said = topic.map_or(Vec::new(), |topic| t.about(topic).unwrap());
+            let found = highlights(&t, &keep, 2.0, 5.0, 3, &said);
+            found.into_iter().map(|clip| clip.title).collect()
+        };
+        assert!(titles(None)[0].starts_with("Why do 90%"));
+        let clips = titles(Some("navigation and descent"));
+        assert_eq!(clips.len(), 2, "{clips:?}");
+        assert!(
+            clips.iter().all(|clip| !clip.starts_with("Why")),
+            "{clips:?}"
+        );
+        // A word that was cut out is in no clip.
+        let map = t.about("Navigation").unwrap();
+        let without = [(0.0, map[0].0), (map[0].1, t.duration)];
+        assert!(highlights(&t, &without, 2.0, 5.0, 3, &map).is_empty());
+        assert!(t.about("rockets").is_err() && t.about(" , ").is_err());
+    }
+
+    #[test]
     fn window_extends_until_kept_time_meets_the_floor() {
         let t = words_of(&"Creators can learn. ".repeat(50));
         let keep: Vec<_> = t.words.iter().map(|w| (w.start, w.end)).collect();
-        let found = highlights_with_cuts(&t, &keep, 20.0, 60.0, 1);
+        let found = highlights(&t, &keep, 20.0, 60.0, 1, &[]);
         assert_eq!(found.len(), 1, "{found:?}");
         let kept: f64 = keep
             .iter()
@@ -507,7 +533,7 @@ mod tests {
             duration: 380.38,
             words,
         };
-        let found = highlights_with_cuts(&t, &[(371.92, 380.38)], 1.0, 30.0, 1);
+        let found = highlights(&t, &[(371.92, 380.38)], 1.0, 30.0, 1, &[]);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(
             found[0].title.starts_with("And"),

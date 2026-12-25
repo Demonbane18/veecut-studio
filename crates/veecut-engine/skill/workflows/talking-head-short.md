@@ -95,19 +95,22 @@ Checks before you show the draft:
 
 ## Common notes
 
+Try `veecut do "THE NOTE"` first, in the user's own words. The rows below are what it understands, or what to do when it says it cannot.
+
 | Note | Fix |
 | --- | --- |
-| "Faster", "bilisan mo" | `cut_range` on the pauses they mean. For every video: a rule plus `veecut style set pace tight`. |
-| "Change the hook" | `patch` the text item with preset `hook`: `{"op":"patch","item":"text-1","patch":{"text":"New *hook*"}}` |
+| "Faster", "bilisan mo" | `veecut do cut_pauses pace=tight`. For every video: a rule plus `veecut style set pace tight`. |
+| "Change the hook" | `veecut do add_hook text="New hook"` |
 | "No hook" | `delete` the hook item; if lasting, `veecut style set hook false` |
 | "Captions cover my face" | `{"op":"set","path":"/captions/position","value":0.75}` (or 0.25 if the face is low) |
-| "Bigger captions" | `{"op":"set","path":"/captions/size","value":0.06}` |
+| "Bigger captions" | `veecut do "make the captions bigger"`; for a size they name, `{"op":"set","path":"/captions/size","value":0.06}` |
 | "Too much zooming" | `patch` the clips with `{"zooms":[]}`, or keep one zoom per key line |
 | "Zoom in here" | `{"op":"add_zoom","at":12.0,"duration":1.5,"scale":1.15}` |
+| "Blur my background", "Smooth my skin", "Remove my background" | `veecut do "blur the background"`, `veecut do "smooth my skin"`, `veecut do remove_background file=PICTURE` or `color=#FFFFFF`. `strength=off` takes the first two off; `from=0:05 to=0:10` keeps them to a part. |
 | "You cut my word" | `trim` the clip before the cut outward by about 0.1 s |
 | "Keep the first take" | Put it back with `add_clip` from the source time, then run `veecut transcript-search "TAKE WORDS" --json` and remove the later match with `veecut cut-phrase "TAKE WORDS" --occurrence N` using its 1-based occurrence. |
-| "Add B-roll here" | `veecut add FILE`, then `{"op":"add_clip","asset":"ID","track":"broll","start":12.0,"duration":2.0}` |
-| "Music too loud" | `patch` each music item, for example `{"volume":0.18}` |
+| "Add B-roll here" | `veecut do picture_here file=inbox/desk.mp4 at=0:12 seconds=2 side=full`, or `phrase="WORDS"` for when they are said |
+| "Music too loud" | `veecut do "make the music quieter"` |
 | "Horizontal version too" | `veecut render --aspect 16:9` |
 
 More in `reference/editor-api.md`, relative to the loaded `SKILL.md` directory, never the workspace root.

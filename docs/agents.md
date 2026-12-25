@@ -6,7 +6,7 @@ VeeCut makes the first cut and lets you edit by hand without any agent. Connect 
 
 Nothing is connected until you choose it. Until then VeeCut starts no agent, not even to check it.
 
-In Studio, open **Connections** in the status bar or on the welcome screen. Press **Connect** on a card, read what the agent gets, what it may do and what it costs, then agree. If something is missing or signed out, the card says what to do.
+In Studio, open **Connections** in Settings, the gear at the top right. Press **Connect** on a card, read what the agent gets, what it may do and what it costs, then agree. If something is missing or signed out, the card says what to do.
 
 In a terminal:
 
@@ -18,7 +18,7 @@ veecut disconnect claude   # stop using one; its own sign-in stays
 
 `veecut connect NAME` checks that agent and runs its own sign-in in your terminal when it is signed out. `--login` runs the sign-in again. VeeCut never runs an installer.
 
-Your notes go to the first agent you connected, until you choose another in the Agent tab or on its card.
+Your notes go to the first agent you connected, until you choose another in the prompt box or on its card.
 
 ## What an agent gets and may do
 
@@ -31,9 +31,15 @@ It may change the project through VeeCut, and you can undo that. What else it ca
 
 An agent that VeeCut starts, or that works through VeeCut's MCP tools, also cannot:
 
-- spend Higgsfield credits, until you turn on **Agents may spend credits** on the Higgsfield card (or set `agents_may_spend = true`)
+- spend Higgsfield credits, for pictures, video, voices, songs or sounds, until you turn on **Agents may spend credits** on the Higgsfield card (or set `agents_may_spend = true`)
+- use a Gemini or ElevenLabs voice, which gets your script and may charge you, until you set `agents_may_pay = true` under `[voices]` in `~/.veecut/config.toml`
+- download a voice, when VeeCut started it: it has nobody to ask. Your own agent asks you first
+- record from your microphone
 - install, add, update or remove skills
-- write files outside the workspace through VeeCut
+- use a file from outside the workspace through VeeCut: a video, a picture, a sound, subtitles, a text, or a link that leads out. Put what it should use in `inbox/`
+- open a project outside the workspace
+- take the words of a video from a hidden file such as `.env`
+- write files outside the workspace through VeeCut, or over your recordings and your own sounds
 - approve the rights of found footage
 
 **These limits stop a mistaken or misled agent, not a hostile one.** If you start an agent yourself and it runs `veecut` in its own shell, VeeCut cannot tell its commands from yours, and that agent's own permission settings decide.
@@ -44,7 +50,7 @@ An agent that VeeCut starts, or that works through VeeCut's MCP tools, also cann
 
 VeeCut owns one block or one entry in each of these files and keeps everything else you wrote. Your agent still asks you to trust the folder or approve the server; VeeCut never answers that for you. `veecut connect` shows the state of these files, and [Coding agents in a VeeCut workspace](harnesses.md) lists which agent reads which file and what was checked against the real program. Workflow and reference paths are relative to the loaded `SKILL.md` directory, never the workspace root.
 
-To use VeeCut from an agent in **any folder**, connect it in Studio, open **Use VeeCut in any folder** on its card. Studio shows the entry first, then adds or removes it with the agent's own command, or lets you copy it. This works for Claude Code, Codex, OpenCode, Antigravity and Hermes.
+To use VeeCut from an agent in **any folder**, connect it in Studio, choose **Use in any folder** in the menu (three dots) of its card. Studio shows the entry first, then adds or removes it with the agent's own command, or lets you copy it. This works for Claude Code, Codex, OpenCode, Antigravity and Hermes.
 
 ## Edit for $0
 
@@ -99,11 +105,15 @@ acp = ["opencode", "acp"]
 
 The reply prints as it arrives, and each step the agent takes (reading the project, running `veecut ops`, rendering) prints as one line on stderr. Add `--log` to see everything the agent prints. When an agent cannot work, the error says why and what to do: not installed, not signed in, at a usage limit, or without its model.
 
-Ctrl+C stops the agent and its inherited helpers. No project change is rolled back; saved edits remain undoable.
+Ctrl+C stops the agent and everything it started, such as a first cut or a shell that waits for one. A first cut that was not finished leaves no project behind. No project change is rolled back; saved edits remain undoable.
+
+At the end VeeCut says which model answered, when the agent tells, and how many changes there were. `veecut undo --times 3 -p SLUG` takes back three at once.
+
+With `-p`, the request is about that project. A command of the agent that names no project works on it, as it does for a note from Studio.
 
 ### A second agent when the first can't run
 
-List fallback agents in `~/.veecut/config.toml`, or tick connected ones under "If it can't run" in Studio's Agent tab:
+List fallback agents in `~/.veecut/config.toml`, or tick connected ones under "If it can't run" behind the agent's name in Studio's prompt box:
 
 ```toml
 [agent]
@@ -167,13 +177,27 @@ When OpenCode reports an exhausted free allowance or an unavailable model, VeeCu
 
 </details>
 
+## Simple edits without an agent
+
+`veecut do` makes common changes by itself, in English or Taglish, with no agent, sign-in or internet:
+
+```sh
+veecut do                                  # what would help this edit most
+veecut do "cut the pauses and make it 30 seconds"
+veecut do "lagyan ng music tapos lakihan ang captions"
+veecut do cut_pauses pace=tight            # the same by name; veecut do --list shows them all
+veecut do "blur the background" from=0:16 to=0:26    # inputs go with both
+```
+
+Each request is one step to undo. When it does not understand all of a request it changes nothing and says what is wrong with it, such as a file that is not there, or names the closest actions; `veecut agent` can try the rest. Agents reach the same through the MCP tools `do` and `actions`.
+
 ## Cutting a phrase
 
-In Studio, open **Captions > Find speech** (Cmd+Shift+F on a Mac, Ctrl+Shift+F elsewhere). Browse the lines left in the edit, or search for whole words. For multiple recordings, pick one above the search field. Select a line or press Enter to go through matches; Shift+Enter goes back. The blue band on the timeline shows the exact part you chose.
+In Studio, open **Captions > Words** (Cmd+Shift+F on a Mac, Ctrl+Shift+F elsewhere). It shows everything that is said in the edit as text. Search for words and press Enter to go through the matches, Shift+Enter to go back, or drag over words to select them. The blue band on the timeline shows the exact part you chose.
 
-- **Play line** includes a little sound on either side and stops automatically.
-- **Cut** shows the time you'll remove from every track. Confirm with **Cut this part**. Undo brings it back. To change only the lettering, use **Caption settings** instead.
-- **Ask agent** pins the recording and quotes that line at its timeline time. Type your request and check it before sending. Nothing is sent when you select the line.
+- **Play** includes a little sound on either side and stops automatically.
+- **Cut** takes the words out of every track, and the message says how much shorter the edit is. Undo brings them back. To change only the lettering, use **Fix** instead.
+- **Ask** quotes the words and their time in the prompt box. Type your request and check it before sending. Nothing is sent when you select words.
 
 From the terminal, search the project's first transcript:
 
@@ -182,12 +206,14 @@ veecut transcript-search "the words to remove" -p SLUG --json
 veecut cut-phrase "the words to remove" -p SLUG
 ```
 
-Search matches whole spoken words, ignoring case and punctuation. It reports source and timeline start and end times to millisecond precision; `veecut transcript` also reports sentence ranges. If the wording occurs more than once, choose the 1-based `--occurrence N`. Without it, an ambiguous cut refuses to change the project. Cuts use the transcript's word timings and can be undone with `veecut undo`.
+Search matches whole spoken words, ignoring case and punctuation, and lists the nearest words when nobody says exactly that. A clip made from a long recording plays only a part of it: `--source` searches all of the recording, and `veecut transcript --source` prints it. It reports source and timeline start and end times to millisecond precision; `veecut transcript` also reports sentence ranges. If the wording occurs more than once, choose the 1-based `--occurrence N`. Without it, an ambiguous cut refuses to change the project. Cuts use the transcript's word timings and can be undone with `veecut undo`.
 
 If the edit has no transcript yet, press **Add captions** first, or run `veecut captions --rebuild`.
 
 ## Choose a project
 
-CLI `-p` and MCP `project` accept a slug, project folder or `project.json` path. The name alone (`-p my-edit` for `my-edit-2026-12-11`) works when only one project carries it. Leave it out to use the most recently changed project.
+CLI `-p` and MCP `project` accept a slug, project folder or `project.json` path. The name alone (`-p my-edit` for `my-edit-2026-12-11`) works when only one project carries it. When nothing is called that, VeeCut names the projects that fit, or those there are; `veecut status` lists them too. Without `-p`, VeeCut uses the most recently changed project.
 
-CLI `-p` works before or after the subcommand, and an existing project path can find its workspace from outside it. An explicit `--workspace` takes precedence, and MCP stays in its server workspace. Paths cannot escape the selected workspace. MCP exposes `transcript_search` and `cut_phrase` with `phrase`, plus optional `occurrence` for the cut. The [command line reference](architecture.md#command-line-veecut) lists every command and MCP tool.
+`veecut status` leaves out the words of the captions, so that an agent can read it for a long video. `--captions` adds them.
+
+CLI `-p` works before or after the subcommand, and an existing project path can find its workspace from outside it. An explicit `--workspace` takes precedence, and MCP stays in its server workspace. Paths cannot escape the selected workspace. MCP exposes `transcript_search` and `cut_phrase` with `phrase`, plus optional `occurrence` for the cut. With `voices` and `say` an agent adds a voice-over; a voice that still needs a download makes it ask you first. The [command line reference](architecture.md#command-line-veecut) lists every command and MCP tool.

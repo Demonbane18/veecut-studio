@@ -42,6 +42,8 @@ struct Data {
     #[serde(default)]
     media_type: String,
     description: Option<String>,
+    #[serde(default)]
+    keywords: Vec<String>,
     photographer: Option<String>,
     secondary_creator: Option<String>,
 }
@@ -55,8 +57,8 @@ struct Link {
 pub(super) fn search(query: &str, kind: Option<MediaKind>, count: usize) -> Result<Vec<Candidate>> {
     let media = match kind {
         None => "image,video",
-        Some(MediaKind::Image) => "image",
         Some(MediaKind::Video) => "video",
+        Some(_) => "image",
     };
     let size = count.to_string();
     let answer: Search = get_json(
@@ -86,6 +88,8 @@ fn parse(answer: Search) -> Vec<(Candidate, String)> {
             } else {
                 d.title.trim().to_string()
             };
+            c.about = plain(d.description.as_deref().unwrap_or_default());
+            c.about = [c.about.as_str(), &d.keywords.join(" ")].join(" | ");
             c.page_url = format!(
                 "https://images.nasa.gov/details/{}",
                 super::encode(&d.nasa_id)
@@ -135,7 +139,7 @@ fn pick(files: &[String], kind: MediaKind) -> Vec<String> {
             "~orig.mp4",
             "~orig.mov",
         ],
-        MediaKind::Image => &[
+        _ => &[
             "~large.jpg",
             "~orig.jpg",
             "~orig.jpeg",
@@ -155,8 +159,8 @@ fn pick(files: &[String], kind: MediaKind) -> Vec<String> {
     out
 }
 
-/// The library lists `http://` links that redirect to `https://`.
-fn https(url: &str) -> String {
+/// The library lists `http://` links that redirect to `https://`, and so do other providers.
+pub(super) fn https(url: &str) -> String {
     match url.strip_prefix("http://") {
         Some(rest) => format!("https://{rest}"),
         None => url.to_string(),
@@ -359,6 +363,7 @@ mod tests {
         let d = Data {
             nasa_id: "a".into(),
             title: String::new(),
+            keywords: Vec::new(),
             media_type: "image".into(),
             description: Some("Image copyright Jane Doe, used with permission.".into()),
             photographer: None,
@@ -379,6 +384,7 @@ mod tests {
         let d = Data {
             nasa_id: "a".into(),
             title: String::new(),
+            keywords: Vec::new(),
             media_type: "video".into(),
             description: Some("Artemis I launches.".into()),
             photographer: Some("NASA/Sam Lott".into()),

@@ -8,10 +8,14 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::analyze;
 use crate::generate::Stop;
-use crate::project::{Project, TrackKind};
+use crate::media;
+use crate::project::{HeardWord, Project, TrackKind};
+use crate::recipes;
 use crate::transcribe::{self, TranscribeOptions};
-use crate::transcript::Transcript;
+use crate::transcript::PlacedWord;
+use crate::voices::{self, Voice};
 
 /// A main-track cut this close to a word may have clipped it (seconds).
 const NEAR_CUT: f64 = 0.25;
@@ -35,6 +39,13 @@ pub struct WordIssue {
     pub near_cut: bool,
     /// Item id of a sound effect or music clip that starts within 0.15 s of the word.
     pub near_sound: Option<String>,
+    /// The edit cuts into the word, or into the sound right beside it, or there is no sound where it
+    /// should be heard. A missing word that is not cut is a word the transcriber did not catch.
+    #[serde(default)]
+    pub cut: bool,
+    /// Where the recording says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<HeardWord>,
 }
 
 /// What `check_words` found.
@@ -55,12 +66,64 @@ pub struct WordsReport {
     pub verdict: String,
 }
 
+impl WordsReport {
+    fn new(expected: usize, issues: Vec<WordIssue>, provider: String) -> Self {
+        let missing = issues.iter().filter(|i| i.missing).count();
+        WordsReport {
+            expected,
+            matched: expected - issues.len(),
+            missing,
+            changed: issues.len() - missing,
+            verdict: verdict(expected, &issues),
+            issues,
+            provider,
+        }
+    }
+
+    /// The words the edit may have cut into, or put a sound over, for a person to listen to. Any
+    /// other word lies whole in the edit with sound under it: then the speech model missed it.
+    /// Nobody listens for an "um" or an "a".
+    pub(crate) fn cut_off(&self) -> Vec<HeardWord> {
+        /// Letters of a word that somebody would miss.
+        const LEAST: usize = 4;
+        let mut places: Vec<(f64, HeardWord)> = Vec::new();
+        let lost = |issue: &&WordIssue| issue.missing && (issue.cut || issue.near_sound.is_some());
+        for issue in self.issues.iter().filter(lost) {
+            let Some(said) = &issue.said else { continue };
+            let text = said.text.trim_matches(|c: char| !c.is_alphanumeric());
+            match places.last_mut() {
+                // Neighbours: people look for a sentence, not for each of its words.
+                Some((last, place)) if place.asset == said.asset && issue.at - *last < 1.0 => {
+                    *last = issue.at;
+                    place.text += &format!(" {text}");
+                }
+                _ => places.push((
+                    issue.at,
+                    HeardWord {
+                        text: text.into(),
+                        ..said.clone()
+                    },
+                )),
+            }
+        }
+        let missed = |place: &HeardWord| {
+            let mut words = place.text.split_whitespace();
+            words.any(|word| word.chars().filter(|c| c.is_alphanumeric()).count() >= LEAST)
+        };
+        let places = places.into_iter().map(|(_, place)| place);
+        places.filter(missed).collect()
+    }
+}
+
 /// A word with timeline times.
 #[derive(Clone)]
 struct Spoken {
     text: String,
     start: f64,
     end: f64,
+    /// See [`WordIssue::cut`].
+    cut: bool,
+    said: Option<HeardWord>,
 }
 
 /// One normalized piece of a word ("25" is two tokens: "twenty", "five").
@@ -70,17 +133,18 @@ struct Token {
     at: f64,
 }
 
-/// Transcribes `render` and compares it with every transcript word kept on the timeline.
+/// Transcribes `render` and compares it with every transcript word heard on the timeline.
 ///
-/// Expected words come from `transcript.json` and every `transcript-*.json` in `project_dir`,
-/// mapped through the cuts the way captions and phrase search map them. Without a language in
-/// `opts`, the main transcript's language is used.
+/// Expected words are those of [`recipes::heard`], mapped through the cuts the way captions and
+/// phrase search map them. Without a language in
+/// `opts`, the main transcript's language is used. `render` can also be just the edit's sound.
 pub fn check_words(
     project: &Project,
     project_dir: &Path,
     render: &Path,
     opts: &TranscribeOptions,
     progress: &mut dyn FnMut(&str),
+    cancel: &Stop,
 ) -> Result<WordsReport> {
     if !render.is_file() {
         bail!(
@@ -88,28 +152,39 @@ pub fn check_words(
             render.display()
         );
     }
-    let transcripts = transcripts(project_dir)?;
-    let mut expected: Vec<Spoken> = transcripts
-        .iter()
-        .flat_map(|t| t.placed_words(project))
-        .map(|w| Spoken {
-            text: w.text,
-            start: w.timeline_start,
-            end: w.timeline_end,
-        })
-        .collect();
+    let transcripts = recipes::heard(project_dir, project)?;
+    if transcripts.is_empty() {
+        bail!("VeeCut has not listened to this edit yet, so it has no words to compare");
+    }
+    let sound = media::pcm_mono(render, recipes::SAMPLE_RATE, None)?;
+    let threshold = analyze::quiet_threshold(&sound, recipes::SAMPLE_RATE);
+    let quiet = analyze::silences(&sound, recipes::SAMPLE_RATE, threshold, 0.04);
+    let mut expected: Vec<Spoken> = Vec::new();
+    for transcript in &transcripts {
+        let voices = voices::of(project, &transcript.asset);
+        let words = transcript.placed_words(project).into_iter();
+        expected.extend(words.map(|word| Spoken {
+            cut: is_cut(&word, &voices, &quiet),
+            said: Some(HeardWord {
+                asset: transcript.asset.clone(),
+                at: word.source_start,
+                text: word.text.clone(),
+            }),
+            text: word.text,
+            start: word.timeline_start,
+            end: word.timeline_end,
+        }));
+    }
     expected.sort_by(|a, b| a.start.total_cmp(&b.start));
     if expected.is_empty() {
-        bail!(
-            "no transcript words play on this project's timeline; the words check needs the transcript.json that `veecut edit` writes"
-        );
+        bail!("none of the words VeeCut knows play in this edit");
     }
     let mut opts = opts.clone();
     if opts.language.is_none() {
         opts.language = transcripts[0].language.clone();
     }
     progress("Transcribing the render to check its words");
-    let heard = transcribe::transcribe(render, "render", &opts, progress, &Stop::default())
+    let heard = transcribe::transcribe(render, "render", &opts, progress, cancel)
         .with_context(|| format!("transcribing {}", render.display()))?;
     let heard_words: Vec<Spoken> = heard
         .words
@@ -118,6 +193,8 @@ pub fn check_words(
             text: w.text.clone(),
             start: w.start,
             end: w.end,
+            cut: false,
+            said: None,
         })
         .collect();
     let voices: Vec<&str> = transcripts.iter().map(|t| t.asset.as_str()).collect();
@@ -129,28 +206,40 @@ pub fn check_words(
         .map(|i| i.start)
         .collect();
     let issues = compare(&expected, &heard_words, &cuts, &sounds(project, &voices));
-    let missing = issues.iter().filter(|i| i.missing).count();
-    Ok(WordsReport {
-        expected: expected.len(),
-        matched: expected.len() - issues.len(),
-        missing,
-        changed: issues.len() - missing,
-        verdict: verdict(expected.len(), &issues),
-        issues,
-        provider: heard.provider,
-    })
+    Ok(WordsReport::new(expected.len(), issues, heard.provider))
 }
 
-/// `transcript.json` first, then every `transcript-*.json`, sorted by name.
-fn transcripts(dir: &Path) -> Result<Vec<Transcript>> {
-    let paths = Transcript::paths(dir)?;
-    if paths.is_empty() {
-        bail!(
-            "{} has no transcript.json; the words check compares the render with the transcript `veecut edit` writes",
-            dir.display()
-        );
+/// Whether the edit may have taken a part of `word`: it ends inside it or in the middle of the
+/// sound beside it, or nothing sounds where it should. `quiet` is where the render is.
+fn is_cut(word: &PlacedWord, voices: &[Voice], quiet: &[(f64, f64)]) -> bool {
+    /// Word times are this exact, in seconds.
+    const EXACT: f64 = 0.03;
+    /// A cut this close to a word may have taken its first or last sound.
+    const BESIDE: f64 = 0.1;
+    /// A cut fades the sound for a moment.
+    const FADE: f64 = 0.02;
+    let is_quiet = |from: f64, to: f64| quiet.iter().any(|q| q.0 <= from && q.1 >= to);
+    let (start, end) = (word.timeline_start, word.timeline_end);
+    if is_quiet(start + EXACT, end - EXACT) {
+        return true;
     }
-    paths.iter().map(|p| Transcript::load(p)).collect()
+    let middle = (word.source_start + word.source_end) / 2.0;
+    let plays = |voice: &&Voice| {
+        (voice.src_in..voice.src_out).contains(&middle) && voice.start <= end && voice.end >= start
+    };
+    let Some(voice) = voices.iter().find(plays) else {
+        return true;
+    };
+    let before = voices.iter().any(|other| other.goes_on_in(voice));
+    let after = voices.iter().any(|other| voice.goes_on_in(other));
+    let begins = !before
+        && (word.source_start < voice.src_in - EXACT
+            || start - voice.start < BESIDE
+                && !is_quiet(voice.start + FADE, voice.start + 2.0 * FADE));
+    let ends = !after
+        && (word.source_end > voice.src_out + EXACT
+            || voice.end - end < BESIDE && !is_quiet(voice.end - 2.0 * FADE, voice.end - FADE));
+    begins || ends
 }
 
 /// (start, item id) of every clip the render mixes in on top of the voices: music, sound effects
@@ -224,6 +313,8 @@ fn compare(
                 heard: heard_text,
                 near_cut: cuts.iter().any(|&c| distance(w, c) <= NEAR_CUT),
                 near_sound,
+                cut: w.cut,
+                said: w.said.clone(),
             }
         })
         .collect()
@@ -245,8 +336,9 @@ fn tokens(words: &[Spoken]) -> Vec<Token> {
 }
 
 /// Lowercase letters and digits; numbers written in digits become spelled words, so "25",
-/// "twenty-five" and "Twenty five" all read `twenty five`. "50%" adds `percent`.
-fn norm(text: &str) -> Vec<String> {
+/// "twenty-five" and "Twenty five" all read `twenty five`. "50%" adds `percent`, and a web address
+/// reads the way it is said: "veecut.app" is `veecut dot app`.
+pub(crate) fn norm(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let dash = |c: char| matches!(c, '-' | '\u{2010}' | '\u{2011}' | '–' | '—' | '/');
     for piece in text.split(|c: char| c.is_whitespace() || dash(c)) {
@@ -271,13 +363,21 @@ fn norm(text: &str) -> Vec<String> {
                 digits(frac, &mut out);
             }
         } else {
-            let word: String = core
-                .chars()
-                .filter(|c| c.is_alphanumeric())
-                .flat_map(char::to_lowercase)
-                .collect();
-            if !word.is_empty() {
-                out.push(word);
+            // Initials such as "U.S." are one word; the parts of an address are longer.
+            let address =
+                core.contains('.') && core.split('.').all(|part| part.chars().count() > 1);
+            for (i, part) in core.split(|c| address && c == '.').enumerate() {
+                if i > 0 {
+                    out.push("dot".into());
+                }
+                let word: String = part
+                    .chars()
+                    .filter(|c| c.is_alphanumeric())
+                    .flat_map(char::to_lowercase)
+                    .collect();
+                if !word.is_empty() {
+                    out.push(word);
+                }
             }
         }
         if piece.contains('%') {
@@ -515,6 +615,8 @@ mod tests {
                 text: w.into(),
                 start: t0 + i as f64 / 3.0,
                 end: t0 + i as f64 / 3.0 + 0.25,
+                cut: false,
+                said: None,
             })
             .collect()
     }
@@ -544,6 +646,71 @@ mod tests {
         );
         assert_eq!(i.at, 3.0);
         assert!(!i.near_cut && i.near_sound.is_none());
+    }
+
+    #[test]
+    fn only_words_the_edit_cut_into_are_named() {
+        let mut said = words(
+            "next you create an account on this page and then you um confirm it",
+            60.0,
+        );
+        for word in &mut said {
+            word.said = Some(HeardWord {
+                asset: "talk".into(),
+                at: word.start + 100.0,
+                text: word.text.clone(),
+            });
+        }
+        // Nothing is heard of these, and the edit cuts into some of them.
+        let gone = [2, 3, 4, 7, 11];
+        for at in [2, 3, 4, 11] {
+            said[at].cut = true;
+        }
+        let heard = said.iter().enumerate();
+        let heard = heard.filter(|(at, _)| !gone.contains(at));
+        let heard: Vec<Spoken> = heard.map(|(_, word)| word.clone()).collect();
+        let issues = compare(&said, &heard, &[], &[]);
+        let report = WordsReport::new(said.len(), issues, "test".into());
+        assert_eq!(report.missing, 5);
+        let named = report.cut_off();
+        assert_eq!(named.len(), 1, "{named:?}");
+        assert_eq!(named[0].text, "create an account");
+        assert!((named[0].at - 160.667).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_word_is_cut_where_the_sound_goes_on_at_the_edge() {
+        let voice = Voice {
+            asset: "talk".into(),
+            track: 0,
+            start: 0.0,
+            end: 2.0,
+            src_in: 10.0,
+            src_out: 12.0,
+            speed: 1.0,
+            volume: 1.0,
+        };
+        let word = |from: f64, to: f64| PlacedWord {
+            id: "w1".into(),
+            text: "akong".into(),
+            source_start: from,
+            source_end: to,
+            timeline_start: (from - 10.0).max(0.0),
+            timeline_end: (to - 10.0).min(2.0),
+        };
+        let voices = [voice];
+        let cut = |from, to, quiet: &[(f64, f64)]| is_cut(&word(from, to), &voices, quiet);
+        assert!(!cut(11.0, 11.4, &[]), "in the middle of the clip");
+        assert!(cut(11.7, 12.2, &[]), "its end is gone");
+        assert!(
+            cut(11.6, 11.95, &[]),
+            "the sound goes on where the clip ends"
+        );
+        assert!(
+            !cut(11.6, 11.93, &[(1.94, 2.0)]),
+            "it dies away before that"
+        );
+        assert!(cut(11.0, 11.4, &[(0.9, 1.5)]), "nothing sounds there");
     }
 
     #[test]
@@ -607,6 +774,14 @@ mod tests {
         let issues = compare(&words("about 25 people", 0.0), &heard, &[], &[]);
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].heard.as_deref(), Some("26"));
+    }
+
+    #[test]
+    fn a_web_address_matches_how_it_is_said() {
+        let said = words("type commons dot wikimedia dot org in the U.S. now", 0.0);
+        let heard = words("type commons.wikimedia.org in the US now", 0.0);
+        assert!(compare(&said, &heard, &[], &[]).is_empty());
+        assert!(compare(&heard, &said, &[], &[]).is_empty());
     }
 
     #[test]

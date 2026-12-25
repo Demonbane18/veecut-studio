@@ -2,13 +2,20 @@
 //! transitions and the color look, draws graphics, mixes audio and encodes through ffmpeg.
 
 mod audio;
+mod backdrop;
 mod compose;
 mod decode;
-mod fx;
+mod effects;
+pub(crate) mod fx;
+mod gallery;
 mod grade;
+mod grade_key;
+pub(crate) mod grade_lut;
 pub(crate) mod hdr;
 pub(crate) mod layer;
 pub mod math;
+mod skin;
+mod transitions;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -23,13 +30,18 @@ use tempfile::{PathPersistError, TempPath};
 use crate::fsutil::{self, untouched};
 use crate::graphics::Graphics;
 use crate::media::{self, ffmpeg};
-use crate::project::{Canvas, Project};
+use crate::project::{Canvas, Filter, Project};
 
+pub(crate) use compose::frame_px;
 use compose::{Grade, Scratch};
 use decode::DecoderPool;
 pub use decode::canvas_rect;
+pub(crate) use decode::{source_crop, source_window};
+pub(crate) use gallery::person;
+pub use gallery::{Gallery, Sample};
 
 pub use audio::{PreviewMix, mix_audio, preview_mix};
+pub(crate) use audio::{ducked_by, overlaps};
 
 /// Encode speed. Draft is a fast preview file; Final is the delivered file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,48 +112,36 @@ pub fn export(
     opts: &RenderOptions,
     progress: &mut dyn FnMut(&Progress) -> bool,
 ) -> Result<ExportReport> {
+    export_shown(project, project_dir, out, opts, progress, &mut |_| {})
+}
+
+/// [`export`] that also gives `show` the frame it is on, twice a second.
+pub fn export_shown(
+    project: &Project,
+    project_dir: &Path,
+    out: &Path,
+    opts: &RenderOptions,
+    progress: &mut dyn FnMut(&Progress) -> bool,
+    show: &mut dyn FnMut(&tiny_skia::Pixmap),
+) -> Result<ExportReport> {
     let started = Instant::now();
     refuse_asset_overwrite(project, project_dir, out)?;
-    let (start, end) = timeline_range(project, opts.range)?;
+    let (start, frames, duration) = span(project, opts.range)?;
     let fps = project.canvas.fps;
-    if !(1.0..=120.0).contains(&fps) {
-        bail!("canvas fps {fps} must be between 1 and 120");
-    }
     let width = math::round_even(opts.width);
     let height = math::round_even(opts.height);
-    let frames = ((end - start) * fps).round().max(1.0) as u64;
-    let duration = frames as f64 / fps;
 
     // The sound mixes on its own thread while the frames render, then joins the finished video
     // without re-encoding it, so its loudness passes no longer wait in front of the frames.
-    let mut sound = opts.audio.then(|| {
-        let (project, dir) = (project.clone(), project_dir.to_path_buf());
-        Sound::Mixing(std::thread::spawn(move || {
-            let began = Instant::now();
-            let wav =
-                tempfile::NamedTempFile::new().context("creating a temp wav for the export")?;
-            mix_audio(
-                &project,
-                &dir,
-                wav.path(),
-                Some((start, start + duration)),
-                true,
-            )
-            .context("mixing audio for the export")?;
-            Ok((wav, began.elapsed()))
-        }))
-    });
+    let mut sound = opts
+        .audio
+        .then(|| Sound::mix(project, project_dir, start, duration));
 
-    if let Some(parent) = out.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
-    }
     let unfinished = Unfinished::beside(out)?;
-    let tmp = unfinished.file("video", out);
+    let tmp = unfinished.file("video", out)?;
     // With sound, the frames are encoded to a file of their own first.
     let silent = sound.as_ref().map(|_| unfinished.file("silent", out));
+    let silent = silent.transpose()?;
     let frames_out: &Path = silent.as_deref().unwrap_or(&tmp);
     let mut enc = spawn_encoder(
         frames_out,
@@ -169,12 +169,16 @@ pub fn export(
         };
         let composed = Instant::now();
         composing += composed - frame_start;
+        let tick = last_tick.elapsed() >= Duration::from_millis(500) || i + 1 == frames;
+        if tick {
+            show(&pixmap);
+        }
         if let Err(e) = enc.write_frame(pixmap) {
             let detail = enc.fail(frames_out).unwrap_or_default();
             bail!("encoder stopped near frame {i}: {e}{detail}");
         }
         waiting += composed.elapsed();
-        if last_tick.elapsed() >= Duration::from_millis(500) || i + 1 == frames {
+        if tick {
             last_tick = Instant::now();
             // A sound mix that failed stops the export now, not after the last frame.
             if let Some(Err(e)) = sound.as_mut().map(Sound::poll) {
@@ -203,8 +207,10 @@ pub fn export(
         None => (None, Duration::ZERO),
     };
     let loudness = match &wav {
-        Some(wav) => audio::fit_true_peak(&tmp, wav.path(), project.audio.true_peak_db)
-            .context("bringing the exported audio under its true-peak ceiling")?,
+        Some(wav) => audio::fit_true_peak(&tmp, project.audio.true_peak_db, |limit, lift| {
+            audio::remux_limited(&tmp, wav.path(), limit, lift)
+        })
+        .context("bringing the exported audio under its true-peak ceiling")?,
         None => None,
     };
     // Cancel can arrive while the encoder flushes, the sound is joined or AAC peaks are checked.
@@ -242,6 +248,66 @@ pub fn export(
     })
 }
 
+/// The files [`export_sound`] writes, by their extension.
+pub const SOUND_FILES: [&str; 3] = ["mp3", "m4a", "wav"];
+
+/// Writes the project's sound alone: the very mix a video of the same `range` gets, at the same
+/// loudness, as `.mp3` or `.m4a` (192 kbit/s) or as `.wav`. Refuses, replaces and publishes files
+/// like [`export`]. The report has no picture size and no frames.
+pub fn export_sound(
+    project: &Project,
+    project_dir: &Path,
+    out: &Path,
+    range: Option<(f64, f64)>,
+    replace_existing: bool,
+    progress: &mut dyn FnMut(&Progress) -> bool,
+) -> Result<ExportReport> {
+    let started = Instant::now();
+    let extension = out.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let extension = extension.to_ascii_lowercase();
+    if !SOUND_FILES.contains(&extension.as_str()) {
+        bail!(
+            "cannot save sound as {}; choose a file name ending in .mp3, .m4a or .wav",
+            out.display()
+        );
+    }
+    refuse_asset_overwrite(project, project_dir, out)?;
+    let (start, _, duration) = span(project, range)?;
+    let unfinished = Unfinished::beside(out)?;
+    let tmp = unfinished.file("sound", out)?;
+    let (wav, _) = Sound::mix(project, project_dir, start, duration).wait(progress)?;
+    let ceiling = project.audio.true_peak_db;
+    let loudness = audio::write_sound(wav.path(), &tmp, &extension, ceiling)?;
+    if !progress(&Progress {
+        stage: "publish",
+        done: 1.0,
+        total: 1.0,
+    }) {
+        bail!("export cancelled");
+    }
+    publish(tmp, out, replace_existing)?;
+    Ok(ExportReport {
+        path: out.to_path_buf(),
+        duration,
+        width: 0,
+        height: 0,
+        frames: 0,
+        seconds_taken: started.elapsed().as_secs_f64(),
+        loudness,
+    })
+}
+
+/// Where a render of `range` starts, how many frames it has and how long those are.
+fn span(project: &Project, range: Option<(f64, f64)>) -> Result<(f64, u64, f64)> {
+    let (start, end) = timeline_range(project, range)?;
+    let fps = project.canvas.fps;
+    if !(1.0..=120.0).contains(&fps) {
+        bail!("canvas fps {fps} must be between 1 and 120");
+    }
+    let frames = ((end - start) * fps).round().max(1.0) as u64;
+    Ok((start, frames, frames as f64 / fps))
+}
+
 /// One fully composited frame at timeline time `t`. The last decoder is kept so a nearby
 /// scrub does not start ffmpeg again.
 pub fn render_frame(
@@ -252,6 +318,27 @@ pub fn render_frame(
     height: u32,
 ) -> Result<tiny_skia::Pixmap> {
     scrub_frame(project, project_dir, t, width, height, false, false).map(|(frame, _)| frame)
+}
+
+/// Colours an RGBA picture `width` pixels wide as `filter` colours the video, for small previews
+/// of the filters. `cube` is the `.cube` file of a LUT filter. Alpha is left alone.
+pub fn filter_rgba(
+    rgba: &mut [u8],
+    width: u32,
+    filter: &Filter,
+    cube: Option<&Path>,
+) -> Result<()> {
+    let width = width as usize;
+    if width == 0 || !rgba.len().is_multiple_of(width * 4) {
+        bail!(
+            "a picture {width} pixels wide cannot be {} bytes",
+            rgba.len()
+        );
+    }
+    if let Some(lut) = grade_lut::Luts::default().get(None, Some(filter), cube)? {
+        lut.apply(rgba, width, (0..width, 0..rgba.len() / (width * 4)));
+    }
+    Ok(())
 }
 
 /// Where each item is on a frame, in canvas fractions, back to front.
@@ -483,6 +570,8 @@ impl Unfinished {
             Some(p) if !p.as_os_str().is_empty() => p,
             _ => Path::new("."),
         };
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
         sweep(parent);
         loop {
             let dir = tempfile::Builder::new()
@@ -499,9 +588,10 @@ impl Unfinished {
     }
 
     /// Where to write a file with `out`'s extension; it goes on drop unless [`publish`]ed.
-    fn file(&self, name: &str, out: &Path) -> TempPath {
+    fn file(&self, name: &str, out: &Path) -> Result<TempPath> {
         let extension = out.extension().unwrap_or("mp4".as_ref());
-        TempPath::from_path(self.dir.path().join(name).with_extension(extension))
+        let path = self.dir.path().join(name).with_extension(extension);
+        TempPath::try_from_path(&path).with_context(|| format!("naming {}", path.display()))
     }
 }
 
@@ -668,6 +758,19 @@ enum Sound {
 }
 
 impl Sound {
+    fn mix(project: &Project, project_dir: &Path, start: f64, duration: f64) -> Self {
+        let (project, dir) = (project.clone(), project_dir.to_path_buf());
+        Sound::Mixing(std::thread::spawn(move || {
+            let began = Instant::now();
+            let wav =
+                tempfile::NamedTempFile::new().context("creating a temp wav for the export")?;
+            let range = Some((start, start + duration));
+            mix_audio(&project, &dir, wav.path(), range, true)
+                .context("mixing audio for the export")?;
+            Ok((wav, began.elapsed()))
+        }))
+    }
+
     /// Takes a finished mix; its error, if it failed.
     fn poll(&mut self) -> Result<()> {
         if matches!(self, Sound::Mixing(handle) if handle.is_finished()) {
@@ -791,6 +894,29 @@ fn encoder_args(quality: Quality) -> Result<&'static [&'static str]> {
         (_, Quality::Draft) => &["-c:v", "mpeg4", "-q:v", "7"],
         (_, Quality::Final) => &["-c:v", "mpeg4", "-q:v", "3"],
     })
+}
+
+/// About how many bytes an export of ordinary footage takes with `encoder`, its sound included. x264 keeps
+/// the quality and not the size: a drawn picture takes a fifth of this, a busy one twice as much. `None`
+/// for an encoder nobody measured.
+pub fn estimated_bytes(
+    encoder: &str,
+    [width, height]: [u32; 2],
+    fps: f64,
+    seconds: f64,
+    quality: Quality,
+) -> Option<u64> {
+    // Bits a second. Measured on talking heads at 1080p and in 4K, 30 fps.
+    let more = f64::from(width) * f64::from(height) * fps / (1920.0 * 1080.0 * 30.0);
+    let picture = match (encoder, quality) {
+        ("libx264", Quality::Draft) => 1.8e6 * more.powf(0.9),
+        ("libx264", Quality::Final) => 4.2e6 * more.powf(0.9),
+        ("h264_videotoolbox", Quality::Draft) => 4e6,
+        ("h264_videotoolbox", Quality::Final) => 12e6,
+        _ => return None,
+    };
+    const SOUND: f64 = 192e3;
+    Some(((picture + SOUND) * seconds / 8.0) as u64)
 }
 
 /// The encoder exports use: the first of these three that ffmpeg has.
@@ -1347,7 +1473,7 @@ mod smoke {
         let out = at("edit-v1.mp4");
         std::fs::write(&out, b"finished").unwrap();
         let running = Unfinished::beside(&out).unwrap();
-        let frames = running.file("silent", &out);
+        let frames = running.file("silent", &out).unwrap();
         std::fs::write(&frames, b"frames").unwrap();
         // Killed a moment ago: its lock is free.
         let killed = at(".veecut-export-killed");
@@ -1435,12 +1561,17 @@ mod smoke {
             })
             .collect();
         assert!(stray.is_empty(), "temp file left behind: {stray:?}");
-        // A successful export replaces it and reports the requested path.
+        // A successful export replaces it and reports the requested path. Its last frame is shown
+        // however short it was.
         opts.replace_existing = true;
         let mut go = |_: &Progress| true;
-        let report = export(&project, dir.path(), &out, &opts, &mut go).unwrap();
+        let mut last = None;
+        let mut show = |frame: &tiny_skia::Pixmap| last = Some(frame.clone());
+        let report = export_shown(&project, dir.path(), &out, &opts, &mut go, &mut show).unwrap();
         assert_eq!(report.path, out);
         assert!(media::probe(&out).is_ok());
+        let last = last.expect("no frame was shown");
+        assert_eq!((last.width(), last.height()), (opts.width, opts.height));
     }
 
     fn export_bed(dir: &Path, picture: &Path, audio: &Path, out: &Path, seconds: f64) {

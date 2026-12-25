@@ -1,6 +1,6 @@
 //! Zoom, crop, transition, loudness-chain and look math. No ffmpeg here.
 
-use crate::project::{Clip, Ease, Item, Key, Look, LookPreset, Point, Zoom};
+use crate::project::{Clip, Ease, Item, Key, Look, LookPreset, Point, Rect, Zoom};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
@@ -186,6 +186,45 @@ pub(crate) fn decode_size(clip: &Clip, dest_w: u32, dest_h: u32) -> (u32, u32) {
         round_even((dest_w as f32 * scale).round() as u32),
         round_even((dest_h as f32 * scale).round() as u32),
     )
+}
+
+/// Where a part of a picture is once the picture is turned `turn` quarters to the right, both in
+/// fractions of the picture.
+pub(crate) fn turned(r: Rect, turn: u8) -> Rect {
+    match turn % 4 {
+        0 => r,
+        1 => Rect {
+            x: 1.0 - r.y - r.h,
+            y: r.x,
+            w: r.h,
+            h: r.w,
+        },
+        2 => Rect {
+            x: 1.0 - r.x - r.w,
+            y: 1.0 - r.y - r.h,
+            ..r
+        },
+        _ => Rect {
+            x: r.y,
+            y: 1.0 - r.x - r.w,
+            w: r.h,
+            h: r.w,
+        },
+    }
+}
+
+/// Where a part of a clip's picture is once it is mirrored as the clip says.
+pub(crate) fn mirrored(r: Rect, clip: &Clip) -> Rect {
+    Rect {
+        x: if clip.flip_x { 1.0 - r.x - r.w } else { r.x },
+        y: if clip.flip_y { 1.0 - r.y - r.h } else { r.y },
+        ..r
+    }
+}
+
+/// The size of a clip's box as its picture lies in it before it is turned.
+pub(crate) fn lying(clip: &Clip, (w, h): (u32, u32)) -> (u32, u32) {
+    if clip.turn % 2 == 1 { (h, w) } else { (w, h) }
 }
 
 /// Cover crop of a source picture into an output aspect, centered on `focus` and clamped

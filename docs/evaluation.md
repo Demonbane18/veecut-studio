@@ -72,7 +72,7 @@ Private task expectations, logs, answers and frozen check inputs live under
 `results/artifacts/<run-id>/`, outside the agent workspace. Tasks start from a state
 that fails their check, so doing nothing cannot pass. A run that accessed private
 check expectations is marked invalid and needs a fresh live trial; recheck cannot
-make that run valid.
+make that run valid. A run answered by another model than the one asked for is invalid too.
 
 ## Reports
 

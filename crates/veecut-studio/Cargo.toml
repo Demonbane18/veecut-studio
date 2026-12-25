@@ -15,6 +15,10 @@ whisper = ["veecut-engine/whisper"]
 
 [dependencies]
 anyhow.workspace = true
+# Copies a finished video as a file, to paste in a chat. egui already brings it in for text.
+arboard = { version = "3.7", default-features = false }
+# The days beside projects. Already in the lock file.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # `experimental` makes egui's style providers public: `theme.rs` sets button states in one place.
 eframe = { version = "0.37", features = ["experimental"] }
 hound = "3.5"
@@ -24,13 +28,19 @@ rfd = "0.17"
 rodio = { version = "0.23", default-features = false, features = ["playback"] }
 serde.workspace = true
 serde_json.workspace = true
+# A private folder for what the microphone records.
+tempfile = "3"
 tiny-skia = "0.12"
+# A deleted project goes to the system's bin, where a person can bring it back from.
+# The last release there will be; docs/architecture.md says why it stays.
+trash = "=5.4.2"
 ureq = "3"
-veecut-engine = { path = "../veecut-engine", default-features = false }
+veecut-engine = { path = "../veecut-engine", default-features = false, features = ["microphone"] }
 
-# The system's reduce-motion setting. All three were already in the lock file.
+# The system's reduce-motion setting, and Quit in the menu of a Mac. All were already in the lock file.
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSWorkspace"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
@@ -39,4 +49,5 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Wind
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [dev-dependencies]
-tempfile = "3"
+# Packs a skill to add. The engine already brings it in to unpack one.
+zip = { version = "2", default-features = false, features = ["deflate"] }

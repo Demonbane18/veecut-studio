@@ -3,12 +3,15 @@
 //! to bring back when it is opened again.
 
 use super::*;
+use crate::kit;
 
 /// Why the window stayed open when it was asked to close.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Closing {
     /// The save failed with this error.
     Unsaved(String),
+    /// So did the copy that was to be kept instead.
+    Lost(String),
     /// Work that ends with the app is still running.
     Working(Work),
 }
@@ -18,28 +21,37 @@ pub(super) enum Work {
     Export,
     AutoEdit,
     Listening,
+    Recording,
+    /// A song, a sound or a voice is on its way into the edit.
+    Sound,
     Agent,
+    /// A request that VeeCut does itself.
+    Request,
+    /// A clip is being stabilized, reversed, cut out.
+    Clip,
+    /// Stock footage is on its way into the edit.
+    Download,
+    /// Files are being looked at and added.
+    Files,
 }
 
 impl Work {
+    /// The question, and what is lost or kept by saying yes when the question does not say it.
     fn question(self) -> [&'static str; 2] {
         match self {
-            Self::Export => [
-                "An export is still running",
-                "If you quit now it stops and no video is saved.",
+            Self::Export => ["Stop the export and quit?", ""],
+            Self::AutoEdit => ["Stop the first cut and quit?", ""],
+            Self::Listening => ["Stop adding captions and quit?", ""],
+            Self::Recording => [
+                "Stop recording and quit?",
+                "What you said so far is a take when you open the project again.",
             ],
-            Self::AutoEdit => [
-                "An Auto-edit is still running",
-                "If you quit now it stops and you start it again next time.",
-            ],
-            Self::Listening => [
-                "VeeCut is still listening for captions",
-                "If you quit now it stops and you add the captions again next time.",
-            ],
-            Self::Agent => [
-                "An agent is still working",
-                "If you quit now it stops. What it changed so far stays, and Undo takes it back.",
-            ],
+            Self::Sound => ["Stop adding the sound and quit?", ""],
+            Self::Agent => ["Stop the agent and quit?", "What it changed so far stays."],
+            Self::Request => ["Stop the request and quit?", "Your edit stays as it is."],
+            Self::Clip => ["Stop the work on this clip and quit?", ""],
+            Self::Download => ["Stop the download and quit?", ""],
+            Self::Files => ["Stop adding the files and quit?", ""],
         }
     }
 }
@@ -110,12 +122,24 @@ impl Studio {
     fn unfinished(&self) -> Option<Work> {
         if self.export.running {
             Some(Work::Export)
-        } else if self.auto.is_some() {
+        } else if self.start.working() {
             Some(Work::AutoEdit)
-        } else if self.listening.is_some() {
+        } else if self.browse.captions.listening.is_some() {
             Some(Work::Listening)
+        } else if self.browse.audio.record.running() {
+            Some(Work::Recording)
+        } else if self.browse.audio.making() {
+            Some(Work::Sound)
         } else if self.services.agent_busy {
             Some(Work::Agent)
+        } else if self.ask.run.is_some() {
+            Some(Work::Request)
+        } else if self.clip_tools.busy() {
+            Some(Work::Clip)
+        } else if self.doc_work.is_some() {
+            Some(Work::Download)
+        } else if self.drops.importing() || self.browse.job.is_some() {
+            Some(Work::Files)
         } else {
             None
         }
@@ -123,10 +147,10 @@ impl Studio {
 
     /// Answers the window's close request: saves and lets it close, or keeps it open and says why.
     pub(super) fn close_requested(&mut self, ctx: &egui::Context) {
-        self.apply(inspector::take_draft(ctx));
+        self.finish_typing();
         // A capture or a scripted first edit has nobody to ask.
         let ask = !self.quit_anyway && self.capture.is_none() && self.flow.is_none();
-        self.closing = match self.save() {
+        self.closing = match self.save_to_leave() {
             Err(error) => Some(Closing::Unsaved(format!("{error:#}"))),
             Ok(()) if ask => self.unfinished().map(Closing::Working),
             Ok(()) => None,
@@ -139,52 +163,70 @@ impl Studio {
         }
     }
 
+    /// Saves before the project is left. Without an unsaved edit nobody is kept in a project
+    /// whose folder is in the Trash or on a disk that was unplugged.
+    pub(super) fn save_to_leave(&mut self) -> Result<()> {
+        let saved = self.save();
+        let unsaved = |doc: &Document| doc.dirty.is_some();
+        if self.document.as_ref().is_some_and(unsaved) {
+            saved
+        } else {
+            Ok(())
+        }
+    }
+
     pub(super) fn closing_dialog(&mut self, ctx: &egui::Context) {
         let Some(closing) = self.closing.clone() else {
             return;
-        };
-        let [title, text] = match &closing {
-            Closing::Unsaved(error) => ["The project was not saved", error],
-            Closing::Working(work) => work.question(),
         };
         // The work can end while the question is up.
         if matches!(closing, Closing::Working(_)) && self.unfinished().is_none() {
             self.closing = None;
             return;
         }
+        let ([title, text], keep, go) = match &closing {
+            Closing::Unsaved(error) => {
+                let title = "Keep a copy and quit?";
+                ([title, error.as_str()], "Keep editing", "Quit")
+            }
+            Closing::Lost(error) => {
+                let title = "Quit without your last changes?";
+                ([title, error.as_str()], "Keep editing", "Quit anyway")
+            }
+            Closing::Working(work) => (work.question(), "Keep going", "Quit"),
+        };
         let (mut stay, mut quit) = (false, false);
-        egui::Modal::new(egui::Id::unique("closing")).show(ctx, |ui| {
-            ui.set_max_width(420.0);
-            ui.label(egui::RichText::new(title).text_style(theme::title()));
-            ui.label(text);
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let (keep, go) = match closing {
-                    Closing::Unsaved(_) => ("Keep editing", "Keep a copy and quit"),
-                    Closing::Working(_) => ("Keep it running", "Stop it and quit"),
-                };
-                stay = ui.add(theme::primary(keep)).clicked();
+        let dialog = kit::dialog(ctx, title, 380.0, |ui| {
+            match closing {
+                Closing::Unsaved(_) => drop(ui.label("The project could not be saved.")),
+                Closing::Lost(_) => drop(ui.label("A copy could not be saved either.")),
+                Closing::Working(_) => {}
+            }
+            if !text.is_empty() {
+                ui.add(egui::Label::new(egui::RichText::new(text).color(theme::TEXT_MUTED)).wrap());
+            }
+            kit::buttons(ui, |ui| {
+                stay = ui.add(kit::filled(keep)).clicked();
                 quit = ui.button(go).clicked();
             });
-            stay |= ui.input(|input| input.key_pressed(egui::Key::Escape));
         });
+        stay |= dialog.close;
         if stay {
             self.closing = None;
         } else if quit {
-            self.quit_anyway = true;
-            if matches!(closing, Closing::Unsaved(_))
+            if !matches!(closing, Closing::Working(_))
                 && let Some(doc) = &mut self.document
             {
-                if let Err(error) = doc.keep_unsaved() {
-                    self.quit_anyway = false;
-                    self.closing = Some(Closing::Unsaved(format!(
-                        "A copy could not be saved either: {error:#}"
-                    )));
+                if matches!(closing, Closing::Unsaved(_))
+                    && let Err(error) = doc.keep_unsaved()
+                {
+                    self.closing = Some(Closing::Lost(format!("{error:#}")));
                     return;
                 }
-                // The copy holds the edit, so the next close finds nothing left to save.
+                // The copy holds the edit, or it was given up. The next close finds nothing to save.
                 doc.dirty = None;
             }
+            self.quit_anyway = true;
             self.closing = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -192,9 +234,7 @@ impl Studio {
 
     /// The last save. Quit in the menu or the Dock ends the app without a close request.
     pub(super) fn save_at_exit(&mut self) {
-        if let Some(ctx) = self.context.take() {
-            self.apply(inspector::take_draft(&ctx));
-        }
+        self.finish_typing();
         if self.save().is_err()
             && let Some(doc) = &self.document
             && doc.dirty.is_some()
@@ -204,42 +244,23 @@ impl Studio {
         }
     }
 
-    /// Offers an edit that was put aside the last time this project was open.
-    pub(super) fn unsaved_banner(&mut self, ui: &mut egui::Ui) {
-        if self.unsaved.is_none() {
+    /// Brings back the edit that was put aside the last time this project was open, or leaves it
+    /// in its file.
+    pub(super) fn settle_unsaved(&mut self, bring_back: bool) {
+        let Some(unsaved) = self.unsaved.take() else {
+            return;
+        };
+        if bring_back
+            && !self.apply(vec![Op::Set {
+                path: "/".into(),
+                value: json!(unsaved.project),
+            }])
+        {
+            // The error says why; the edit stays on offer.
+            self.unsaved = Some(unsaved);
             return;
         }
-        let (mut bring_back, mut dismiss) = (false, false);
-        egui::Panel::bottom("unsaved_edit")
-            .frame(
-                panel_frame(ui)
-                    .fill(theme::BG_RAISED)
-                    .inner_margin(egui::Margin::symmetric(theme::PANEL_MARGIN, 8)),
-            )
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        "An edit to this project could not be saved last time. VeeCut kept it.",
-                    );
-                    bring_back = ui.button("Bring it back").clicked();
-                    dismiss = ui.button("Leave it out").clicked();
-                });
-            });
-        if (bring_back || dismiss)
-            && let Some(unsaved) = self.unsaved.take()
-        {
-            if bring_back
-                && !self.apply(vec![Op::Set {
-                    path: "/".into(),
-                    value: json!(unsaved.project),
-                }])
-            {
-                // The reason is in the error banner; the edit stays on offer.
-                self.unsaved = Some(unsaved);
-                return;
-            }
-            unsaved.settle();
-        }
+        unsaved.settle();
     }
 }
 
@@ -318,6 +339,7 @@ mod tests {
     struct Rig {
         studio: Studio,
         ctx: egui::Context,
+        parts: Vec<crate::testing::Part>,
         _dir: tempfile::TempDir,
     }
 
@@ -338,16 +360,39 @@ mod tests {
             Self {
                 studio,
                 ctx,
+                parts: Vec::new(),
                 _dir: dir,
             }
         }
 
         fn frame(&mut self, events: Vec<egui::ViewportEvent>) -> Vec<egui::ViewportCommand> {
+            self.frame_with(events, vec![])
+        }
+
+        /// Clicks the button called `name`.
+        fn press(&mut self, name: &str) -> Vec<egui::ViewportCommand> {
+            self.ctx.enable_accesskit();
+            self.frame(vec![]);
+            self.frame(vec![]);
+            let at = crate::testing::find(&self.parts, name).unwrap().rect;
+            let mut sent = Vec::new();
+            for event in crate::testing::click_at(at.center()) {
+                sent.extend(self.frame_with(vec![], vec![event]));
+            }
+            sent
+        }
+
+        fn frame_with(
+            &mut self,
+            events: Vec<egui::ViewportEvent>,
+            input: Vec<egui::Event>,
+        ) -> Vec<egui::ViewportCommand> {
             let mut raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
                     egui::vec2(1440.0, 900.0),
                 )),
+                events: input,
                 ..Default::default()
             };
             raw.viewports
@@ -358,6 +403,7 @@ mod tests {
             let mut output = self
                 .ctx
                 .run_ui(raw, |ui| eframe::App::ui(&mut self.studio, ui, &mut native));
+            self.parts = crate::testing::parts(&output);
             let commands = output
                 .viewport_output
                 .remove(&egui::ViewportId::ROOT)
@@ -378,6 +424,81 @@ mod tests {
             let doc = self.studio.document.as_ref().unwrap();
             Project::load(&doc.path).unwrap().name
         }
+    }
+
+    #[test]
+    fn a_reload_that_finds_nothing_new_keeps_the_edit_made_meanwhile() {
+        let name = "a_reload_that_finds_nothing_new_keeps_the_edit_made_meanwhile";
+        if !crate::services::isolated(module_path!(), name) {
+            return;
+        }
+        let mut rig = Rig::new();
+        let now = |rig: &Rig| rig.studio.document.as_ref().unwrap().project.name.clone();
+        rig.rename("Edited");
+        // As when an agent's run ends without a change.
+        rig.studio.reload_external(true).unwrap();
+        assert_eq!(now(&rig), "Edited");
+        rig.studio.save().unwrap();
+        assert_eq!(rig.saved_name(), "Edited");
+
+        // Somebody else's edit is taken, and the one that was not saved is kept beside it. While
+        // that fails nothing is written over theirs.
+        let file = rig.studio.document.as_ref().unwrap().path.clone();
+        let history = file.with_file_name(".history");
+        let away = file.with_file_name("history-away");
+        std::fs::rename(&history, &away).unwrap();
+        std::fs::write(&history, "").unwrap();
+        rig.rename("Mine");
+        let mut theirs = rig.studio.document.as_ref().unwrap().project.clone();
+        theirs.name = "Theirs".into();
+        theirs.save(&file).unwrap();
+        for _ in 0..2 {
+            assert!(rig.studio.save().is_err());
+            assert_eq!(
+                (now(&rig), rig.saved_name()),
+                ("Mine".into(), "Theirs".into())
+            );
+        }
+        std::fs::rename(&history, file.with_file_name("no-folder")).unwrap();
+        std::fs::rename(&away, &history).unwrap();
+        rig.studio.save().unwrap();
+        assert_eq!(now(&rig), "Theirs");
+        let kept = Unsaved::find(&file, &theirs).unwrap();
+        assert_eq!(kept.project.name, "Mine");
+    }
+
+    #[test]
+    fn a_project_whose_folder_is_gone_can_be_left() {
+        let name = "a_project_whose_folder_is_gone_can_be_left";
+        if !crate::services::isolated(module_path!(), name) {
+            return;
+        }
+        let gone = |rig: &Rig| {
+            let doc = rig.studio.document.as_ref().unwrap();
+            let folder = doc.dir().to_owned();
+            std::fs::rename(&folder, folder.with_file_name("away")).unwrap();
+            folder
+        };
+        let close = || vec![egui::ViewportEvent::Close];
+        let stays = |commands: &[egui::ViewportCommand]| {
+            commands.contains(&egui::ViewportCommand::CancelClose)
+        };
+        let mut rig = Rig::new();
+        gone(&rig);
+        assert!(!stays(&rig.frame(close())), "there is nothing to save");
+
+        // An edit that cannot even be kept beside it is asked about once more, and then given up.
+        let mut rig = Rig::new();
+        rig.rename("Edited");
+        let folder = gone(&rig);
+        std::fs::write(folder, "").unwrap();
+        assert!(stays(&rig.frame(close())));
+        assert!(matches!(rig.studio.closing, Some(Closing::Unsaved(_))));
+        rig.press("Quit");
+        assert!(matches!(rig.studio.closing, Some(Closing::Lost(_))));
+        let commands = rig.press("Quit anyway");
+        assert!(commands.contains(&egui::ViewportCommand::Close));
+        assert!(!stays(&rig.frame(close())));
     }
 
     #[test]

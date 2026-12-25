@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 const LEGACY_PROJECT_VERSION: u32 = 1;
 const COMPOSITING_PROJECT_VERSION: u32 = 2;
 const ANCHORED_NOTES_VERSION: u32 = 3;
-pub const PROJECT_VERSION: u32 = 4;
+const STYLE_SOURCES_VERSION: u32 = 4;
+pub const PROJECT_VERSION: u32 = 5;
 pub const PROJECT_FILE: &str = "project.json";
 pub(crate) const MAX_MOTION_KEYS: usize = 64;
 /// Largest canvas side in pixels. Every frame is drawn in memory at the canvas size; VeeCut's own
@@ -240,6 +241,34 @@ pub struct Canvas {
     pub fps: f64,
     #[serde(default = "default_background")]
     pub background: Color,
+    /// What shows where the picture does not reach: letterbox bars, or around a main clip that
+    /// was made smaller. None shows `background`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop: Option<Backdrop>,
+}
+
+/// A backdrop behind the main picture, instead of one flat color.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Backdrop {
+    /// The picture itself, enlarged to fill the canvas and blurred.
+    Blur {
+        /// 0 is barely soft; at 1 only the colors are left.
+        amount: f32,
+    },
+    /// A picture that fills the canvas.
+    Image {
+        /// Asset id of the picture.
+        asset: String,
+    },
+    /// Two colors running into each other.
+    Gradient {
+        from: Color,
+        to: Color,
+        /// Direction in degrees, as in a shape's gradient.
+        #[serde(default)]
+        angle: f32,
+    },
 }
 
 fn default_background() -> Color {
@@ -253,6 +282,7 @@ impl Canvas {
             height,
             fps: 30.0,
             background: Color::BLACK,
+            backdrop: None,
         }
     }
     /// 9:16, 1080x1920: Reels, TikTok, Shorts.
@@ -271,6 +301,14 @@ impl Canvas {
     pub fn square() -> Self {
         Canvas::new(1080, 1080)
     }
+
+    /// The shapes people post in, each with what it is called everywhere.
+    pub const SHAPES: [(&str, &str); 4] = [
+        ("9:16", "TikTok and Reels"),
+        ("16:9", "YouTube"),
+        ("4:5", "Feed"),
+        ("1:1", "Square"),
+    ];
 
     /// Accepts `9:16`, `16:9`, `4:5`, `1:1`, or the words vertical, landscape/horizontal,
     /// portrait/feed and square.
@@ -333,6 +371,138 @@ pub struct Look {
     pub temperature: f32,
     #[serde(default)]
     pub vignette: f32,
+    /// A ready-made filter over the whole edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<Filter>,
+}
+
+/// A ready-made color look and how much of it shows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Filter {
+    pub look: FilterLook,
+    /// 0 leaves the picture as it is, 1 is the full filter.
+    #[serde(default = "one_f32")]
+    pub amount: f32,
+}
+
+impl Filter {
+    /// The asset id of the LUT file this filter reads, if it is one.
+    pub fn lut(&self) -> Option<&str> {
+        match &self.look {
+            FilterLook::Lut { asset } => Some(asset),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterLook {
+    /// Neutral whites, open shadows and a little more color.
+    Clean,
+    /// Lighter all over, with airy shadows.
+    Bright,
+    /// Late-afternoon gold.
+    Golden,
+    /// Orange highlights over purple shadows.
+    Sunset,
+    /// A soft pink tint, kind to skin.
+    Rosy,
+    /// Creamy orange with gentle contrast.
+    Peach,
+    /// Pale green shadows and clean whites.
+    Mint,
+    /// Blue and teal water tones.
+    Ocean,
+    /// Cold, pale blue.
+    Arctic,
+    /// Deep greens and earthy shadows.
+    Forest,
+    /// Film stock: soft highlights, slightly green shadows.
+    Film,
+    /// Washed out, with blacks lifted to gray.
+    Faded,
+    /// Yellowed, like an old print.
+    Vintage,
+    /// A nineties snapshot: strong color with a magenta cast.
+    Nineties,
+    /// Hard black and white.
+    Noir,
+    /// Soft black and white with bright grays.
+    Silver,
+    /// Deep contrast and muted color.
+    Drama,
+    /// Teal shadows and warm skin, like a movie.
+    Cinema,
+    /// Dark blue, as if shot by moonlight.
+    Night,
+    /// Light, low-contrast candy colors.
+    Pastel,
+    /// The colors of a `.cube` file.
+    Lut {
+        /// Asset id of the file; its kind is `lut`.
+        asset: String,
+    },
+}
+
+impl FilterLook {
+    /// The built-in looks. `Lut` is not here because it needs a file.
+    pub const ALL: &'static [Self] = &[
+        Self::Clean,
+        Self::Bright,
+        Self::Golden,
+        Self::Sunset,
+        Self::Rosy,
+        Self::Peach,
+        Self::Mint,
+        Self::Ocean,
+        Self::Arctic,
+        Self::Forest,
+        Self::Film,
+        Self::Faded,
+        Self::Vintage,
+        Self::Nineties,
+        Self::Noir,
+        Self::Silver,
+        Self::Drama,
+        Self::Cinema,
+        Self::Night,
+        Self::Pastel,
+    ];
+
+    /// What a person calls it in a sentence: "Golden filter", "Black and white".
+    pub fn words(&self) -> String {
+        match self {
+            Self::Noir | Self::Silver => "Black and white".into(),
+            look => format!("{} filter", look.label()),
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Clean => "Clean",
+            Self::Bright => "Bright",
+            Self::Golden => "Golden",
+            Self::Sunset => "Sunset",
+            Self::Rosy => "Rosy",
+            Self::Peach => "Peach",
+            Self::Mint => "Mint",
+            Self::Ocean => "Ocean",
+            Self::Arctic => "Arctic",
+            Self::Forest => "Forest",
+            Self::Film => "Film",
+            Self::Faded => "Faded",
+            Self::Vintage => "Vintage",
+            Self::Nineties => "Nineties",
+            Self::Noir => "Noir",
+            Self::Silver => "Silver",
+            Self::Drama => "Drama",
+            Self::Cinema => "Cinema",
+            Self::Night => "Night",
+            Self::Pastel => "Pastel",
+            Self::Lut { .. } => "Color file",
+        }
+    }
 }
 
 /// Final audio mix settings.
@@ -367,6 +537,10 @@ fn yes() -> bool {
 fn one() -> f64 {
     1.0
 }
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
+}
+
 fn one_f32() -> f32 {
     1.0
 }
@@ -459,6 +633,10 @@ pub struct CaptionStyle {
     /// (0.25 upper third, 0.5 middle, 0.75 lower third).
     #[serde(default = "default_caption_position")]
     pub position: f32,
+    /// The user chose `position` by hand: every page stays there, also over a face or a title.
+    /// Without it a page that would cover one moves to a free place.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fixed: bool,
     /// Most words shown at once (WordPop shows one regardless).
     #[serde(default = "default_caption_words")]
     pub max_words: u8,
@@ -506,6 +684,7 @@ impl Default for CaptionStyle {
             ink_on_light: false,
             uppercase: true,
             position: default_caption_position(),
+            fixed: false,
             max_words: default_caption_words(),
             max_chars: default_caption_chars(),
         }
@@ -518,6 +697,8 @@ pub enum AssetKind {
     Video,
     Audio,
     Image,
+    /// A `.cube` color file. Filters read it; it never plays on a track.
+    Lut,
 }
 
 /// What an asset is for. Recipes and the editor use it to pick tracks.
@@ -535,7 +716,7 @@ pub enum AssetRole {
     Voice,
     Image,
     Logo,
-    /// A cut-out mask made by `veecut cutout`: brightness is opacity. Not shown on its own.
+    /// Where the person is in another video: what a clip's `mask` shows. Not shown on its own.
     Mask,
 }
 
@@ -591,6 +772,10 @@ pub struct Track {
     pub muted: bool,
     #[serde(default)]
     pub hidden: bool,
+    /// Studio refuses to change this track's items by hand. Ops still can, and edits on the main
+    /// track still move them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
     #[serde(default)]
     pub items: Vec<Item>,
 }
@@ -611,6 +796,10 @@ pub struct Item {
     pub effects: Vec<Effect>,
     #[serde(default, skip_serializing_if = "Blend::is_normal")]
     pub blend: Blend,
+    /// Items with the same group name move, duplicate and delete together in Studio. Ops change
+    /// one item at a time whatever its group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     #[serde(flatten)]
     pub body: ItemBody,
 }
@@ -624,12 +813,41 @@ impl Item {
             motion: None,
             effects: Vec::new(),
             blend: Blend::Normal,
+            group: None,
             body,
         }
     }
 
     fn has_compositing(&self) -> bool {
         self.motion.is_some() || !self.effects.is_empty() || !self.blend.is_normal()
+    }
+
+    /// Whether the item uses something format 5 added. Variants are compared by position: each
+    /// enum lists what format 5 added after its older variants.
+    fn needs_v5(&self, track: TrackKind) -> bool {
+        self.group.is_some()
+            // Older builds refuse these on a main clip and tell the user to edit the file.
+            || (track == TrackKind::Main && self.has_compositing())
+            || self.blend as u8 > Blend::Overlay as u8
+            || self
+                .effects
+                .iter()
+                .any(|effect| effect.fx as u8 > Fx::Posterize as u8)
+            || match &self.body {
+                ItemBody::Clip(clip) => clip.needs_v5(),
+                ItemBody::Text(text) => {
+                    text.anim_loop != LoopAnim::None
+                        || text.anim_secs.is_some()
+                        || text.style.shadow.is_some()
+                        || [text.anim_in, text.anim_out]
+                            .iter()
+                            .any(|&anim| anim as u8 > Anim::Wipe as u8)
+                }
+                ItemBody::Shape(shape) => {
+                    shape.kind as u8 > ShapeKind::Line as u8 || shape.anim.is_some()
+                }
+                ItemBody::Caption(_) | ItemBody::Adjust(_) => false,
+            }
     }
 
     pub fn end(&self) -> f64 {
@@ -654,6 +872,8 @@ impl Item {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
+// Most items are clips, so a boxed one would cost an allocation and save no memory.
+#[allow(clippy::large_enum_variant)]
 pub enum ItemBody {
     Clip(Clip),
     Text(Text),
@@ -763,9 +983,76 @@ pub enum Blend {
     Screen,
     Add,
     Overlay,
+    // Since format 5 (`Item::needs_v5` goes by the order).
+    /// Keeps whichever is darker, channel by channel.
+    Darken,
+    /// Keeps whichever is lighter, channel by channel.
+    Lighten,
+    /// Brightens the picture below until it glows.
+    ColorDodge,
+    /// Darkens and saturates the picture below.
+    ColorBurn,
+    /// Strong contrast: light parts screen, dark parts multiply.
+    HardLight,
+    /// Gentle contrast, like a soft lamp.
+    SoftLight,
+    /// Subtracts one from the other, so matching parts turn black.
+    Difference,
+    /// Like difference, with less contrast.
+    Exclusion,
+    /// This layer's hue on the picture below.
+    Hue,
+    /// This layer's color strength on the picture below.
+    Saturation,
+    /// This layer's hue and color strength on the light and dark below.
+    Color,
+    /// This layer's light and dark on the colors below.
+    Luminosity,
 }
 
 impl Blend {
+    pub const ALL: &'static [Self] = &[
+        Self::Normal,
+        Self::Multiply,
+        Self::Screen,
+        Self::Add,
+        Self::Overlay,
+        Self::Darken,
+        Self::Lighten,
+        Self::ColorDodge,
+        Self::ColorBurn,
+        Self::HardLight,
+        Self::SoftLight,
+        Self::Difference,
+        Self::Exclusion,
+        Self::Hue,
+        Self::Saturation,
+        Self::Color,
+        Self::Luminosity,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Multiply => "Multiply",
+            Self::Screen => "Screen",
+            Self::Add => "Add",
+            Self::Overlay => "Overlay",
+            Self::Darken => "Darken",
+            Self::Lighten => "Lighten",
+            Self::ColorDodge => "Color dodge",
+            Self::ColorBurn => "Color burn",
+            Self::HardLight => "Hard light",
+            Self::SoftLight => "Soft light",
+            Self::Difference => "Difference",
+            Self::Exclusion => "Exclusion",
+            Self::Hue => "Hue",
+            Self::Saturation => "Saturation",
+            Self::Color => "Color",
+            Self::Luminosity => "Luminosity",
+        }
+    }
+
     fn is_normal(&self) -> bool {
         *self == Self::Normal
     }
@@ -777,10 +1064,10 @@ pub struct Effect {
     pub fx: Fx,
     #[serde(default = "one_f32")]
     pub amount: f32,
-    /// Fraction of the canvas height, with meaning set by the effect.
+    /// Fraction of the canvas height, with meaning set by the effect. 0 is its usual size.
     #[serde(default)]
     pub size: f32,
-    /// Updates per second, with zero updating every frame unless specified otherwise.
+    /// Updates per second. 0 is the effect's usual speed, for the older ones every frame.
     #[serde(default)]
     pub speed: f32,
     #[serde(default)]
@@ -812,6 +1099,44 @@ pub enum Fx {
     Sketch,
     /// Reduces tonal levels. Higher amounts produce fewer levels.
     Posterize,
+    // Since format 5 (`Item::needs_v5` goes by the order).
+    /// An old video tape: colors smear sideways and a noisy band rolls through. Speed sets how
+    /// many times a second it comes by, seed the pattern.
+    Vhs,
+    /// Bulges the middle of the picture, like a very wide lens.
+    Fisheye,
+    /// Shows the left half reflected onto the right half.
+    Mirror,
+    /// Streaks the picture outward from its center. Size sets how long the streaks are at the edge.
+    ZoomBlur,
+    /// Colored light drifts across the picture, warm orange unless color says otherwise. Speed
+    /// sets how many times a second it passes.
+    LightLeak,
+    /// Specks and hairs, like a dusty film print. Size sets the largest speck, speed how often
+    /// they change.
+    Dust,
+    /// Two colors only: shadows turn deep navy and highlights take color, warm cream without one.
+    Duotone,
+    /// Prints the picture as dots. Size sets the distance between dots.
+    Halftone,
+    /// Bars across the top and bottom, like a widescreen film. Size sets the height of each bar;
+    /// they are black unless color says otherwise.
+    Bars,
+    /// The picture bumps larger on a steady beat, by a tenth at full amount. Speed sets the beats
+    /// per second.
+    Pulse,
+    /// Darkens the picture and lights up its edges. Size sets how far the glow spreads; the edges
+    /// keep the picture's own colors unless color says otherwise.
+    Neon,
+    /// Hides detail behind square blocks. Size sets the block.
+    Mosaic,
+    /// Darkens the corners.
+    Vignette,
+    /// Makes edges crisper.
+    Sharpen,
+    /// Evens out skin: blotches, pimples and shine get weaker, while pores, eyes, lips, hair and
+    /// everything that is not skin stay as they are. Half strength is the usual.
+    SmoothSkin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -861,6 +1186,21 @@ impl Fx {
         Self::Scanlines,
         Self::Sketch,
         Self::Posterize,
+        Self::Vhs,
+        Self::Fisheye,
+        Self::Mirror,
+        Self::ZoomBlur,
+        Self::LightLeak,
+        Self::Dust,
+        Self::Duotone,
+        Self::Halftone,
+        Self::Bars,
+        Self::Pulse,
+        Self::Neon,
+        Self::Mosaic,
+        Self::Vignette,
+        Self::Sharpen,
+        Self::SmoothSkin,
     ];
 
     pub fn label(self) -> &'static str {
@@ -875,6 +1215,21 @@ impl Fx {
             Self::Scanlines => "Scanlines",
             Self::Sketch => "Sketch",
             Self::Posterize => "Posterize",
+            Self::Vhs => "VHS",
+            Self::Fisheye => "Fisheye",
+            Self::Mirror => "Mirror",
+            Self::ZoomBlur => "Zoom blur",
+            Self::LightLeak => "Light leak",
+            Self::Dust => "Dust",
+            Self::Duotone => "Duotone",
+            Self::Halftone => "Halftone",
+            Self::Bars => "Bars",
+            Self::Pulse => "Pulse",
+            Self::Neon => "Neon",
+            Self::Mosaic => "Mosaic",
+            Self::Vignette => "Vignette",
+            Self::Sharpen => "Sharpen",
+            Self::SmoothSkin => "Smooth skin",
         }
     }
 
@@ -882,31 +1237,63 @@ impl Fx {
         use ParamField::*;
 
         const STRENGTH: Param = Param::number(Amount, "Strength", 1.0, 1.0);
-        const RADIUS: Param = Param::number(Size, "Radius", 0.1, 0.0);
-        const PITCH: Param = Param::number(Size, "Spacing", 0.05, 0.0);
-        const OFFSET: Param = Param::number(Size, "Offset", 0.1, 0.0);
-        const RATE: Param = Param::number(Speed, "Refresh rate", 120.0, 0.0);
+        const BLUR: Param = Param::number(Size, "Size", 0.1, 0.01);
+        const GLOW: Param = Param::number(Size, "Size", 0.1, 0.02);
+        const PITCH: Param = Param::number(Size, "Size", 0.05, 0.0015);
+        const LINES: Param = Param::number(Size, "Size", 0.05, 0.006);
+        const JOLT: Param = Param::number(Size, "Size", 0.1, 0.025);
+        const OFFSET: Param = Param::number(Size, "Size", 0.1, 0.008);
+        // 0 is every frame of the video.
+        const RATE: Param = Param::number(Speed, "Speed", 120.0, 0.0);
         const RANDOM_SEED: Param = Param::number(Seed, "Seed", u32::MAX as f64, 0.0);
-        const LINE_WEIGHT: Param = Param::number(Size, "Line weight", 0.02, 0.0);
-        const BOIL_RATE: Param = Param::number(Speed, "Boil rate", 120.0, 0.0);
+        const LINE_WEIGHT: Param = Param::number(Size, "Size", 0.02, 0.003);
         const TINT: Param = Param {
             field: Color,
             label: "Tint",
             range: None,
             default: ParamValue::Color(None),
         };
+        // Since format 5: at most three settings each, under the same few names. The effects
+        // that have a random pattern take a seed as well, which nobody needs to choose.
+        const COLOR: Param = Param {
+            label: "Color",
+            ..TINT
+        };
+        const STREAKS: Param = Param::number(Size, "Size", 0.3, 0.08);
+        const ROLL: Param = Param::number(Speed, "Speed", 2.0, 0.25);
+        const DRIFT: Param = Param::number(Speed, "Speed", 2.0, 0.2);
+        const SPECKS: Param = Param::number(Size, "Size", 0.02, 0.004);
+        const FILM_RATE: Param = Param::number(Speed, "Speed", 30.0, 12.0);
+        const DOTS: Param = Param::number(Size, "Size", 0.05, 0.012);
+        const BAR: Param = Param::number(Size, "Size", 0.4, 0.12);
+        const BEAT: Param = Param::number(Speed, "Speed", 10.0, 2.0);
+        const SPREAD: Param = Param::number(Size, "Size", 0.05, 0.01);
+        const BLOCK: Param = Param::number(Size, "Size", 0.2, 0.03);
+        const SKIN: Param = Param::number(Amount, "Strength", 1.0, 0.5);
 
         match self {
-            Self::Blur => &[STRENGTH, RADIUS],
+            Self::Blur => &[STRENGTH, BLUR],
             Self::Grain => &[STRENGTH, PITCH, RATE, RANDOM_SEED],
             Self::Tone => &[STRENGTH, TINT],
-            Self::Shake => &[STRENGTH, OFFSET, RATE, RANDOM_SEED],
+            Self::Shake => &[STRENGTH, JOLT, RATE, RANDOM_SEED],
             Self::Flicker => &[STRENGTH, RATE, RANDOM_SEED],
-            Self::Glow => &[STRENGTH, RADIUS, TINT],
+            Self::Glow => &[STRENGTH, GLOW, TINT],
             Self::RgbSplit => &[STRENGTH, OFFSET],
-            Self::Scanlines => &[STRENGTH, PITCH],
-            Self::Sketch => &[STRENGTH, LINE_WEIGHT, BOIL_RATE],
+            Self::Scanlines => &[STRENGTH, LINES],
+            Self::Sketch => &[STRENGTH, LINE_WEIGHT, RATE],
             Self::Posterize => &[STRENGTH],
+            Self::Vhs => &[STRENGTH, ROLL],
+            Self::Fisheye | Self::Mirror | Self::Vignette | Self::Sharpen => &[STRENGTH],
+            Self::ZoomBlur => &[STRENGTH, STREAKS],
+            Self::LightLeak => &[STRENGTH, DRIFT, COLOR],
+            Self::Dust => &[STRENGTH, SPECKS, FILM_RATE],
+            Self::Duotone => &[STRENGTH, COLOR],
+            Self::Halftone => &[STRENGTH, DOTS],
+            Self::Bars => &[STRENGTH, BAR, COLOR],
+            Self::Pulse => &[STRENGTH, BEAT],
+            Self::Neon => &[STRENGTH, SPREAD, COLOR],
+            Self::Mosaic => &[STRENGTH, BLOCK],
+            Self::SmoothSkin => &[SKIN],
         }
     }
 }
@@ -924,14 +1311,61 @@ pub struct Shape {
     /// Rectangle corner radius as a fraction of the canvas height.
     #[serde(default)]
     pub radius: f32,
+    /// How it comes in, leaves and moves while it is there. A wipe draws an outline along its way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anim: Option<Animate>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ShapeKind {
+    /// A rectangle; `radius` rounds its corners.
     Rect,
+    /// An ellipse, or a circle in a square frame.
     Ellipse,
+    /// A straight line across the middle of its frame; it needs a stroke.
     Line,
+    // Since format 5 (`Item::needs_v5` goes by the order).
+    /// A block arrow pointing right.
+    Arrow,
+    /// A five-pointed star.
+    Star,
+    /// A triangle with its point up.
+    Triangle,
+    /// A heart.
+    Heart,
+    /// A speech bubble with its tail at the lower left.
+    Bubble,
+    /// A check mark.
+    Tick,
+}
+
+impl ShapeKind {
+    pub const ALL: &'static [Self] = &[
+        Self::Rect,
+        Self::Ellipse,
+        Self::Line,
+        Self::Arrow,
+        Self::Star,
+        Self::Triangle,
+        Self::Heart,
+        Self::Bubble,
+        Self::Tick,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rect => "Rectangle",
+            Self::Ellipse => "Ellipse",
+            Self::Line => "Line",
+            Self::Arrow => "Arrow",
+            Self::Star => "Star",
+            Self::Triangle => "Triangle",
+            Self::Heart => "Heart",
+            Self::Bubble => "Bubble",
+            Self::Tick => "Tick",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -962,6 +1396,11 @@ pub struct Adjust {
     #[serde(default)]
     pub frame: Option<Rect>,
 }
+
+/// The id of the track with the moving background of a video without a camera. It goes with a
+/// gradient behind the clips of the main track, has no length of its own, its shapes are round in
+/// every canvas, and nobody picks it up by accident.
+pub const SCENERY: &str = "background";
 
 /// How a picture fills its frame when the aspect ratios differ.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1022,8 +1461,37 @@ pub enum TransitionKind {
     /// The previous picture zooms out faster and faster over its last frames, then this clip
     /// cuts in.
     Whip,
-    /// Resolves from large nearest-colour blocks to sharp in six steps (typically 0.4 s).
+    /// Resolves from large nearest-colour blocks to sharp in six steps.
     Pixelate,
+    // Since format 5 (`Clip::needs_v5` goes by the order).
+    /// Dip through white.
+    FadeWhite,
+    /// The previous picture melts out of focus and this clip sharpens out of it.
+    Blur,
+    /// This clip comes in from the right and pushes the previous picture out to the left.
+    SlideLeft,
+    /// This clip comes in from the left and pushes the previous picture out to the right.
+    SlideRight,
+    /// This clip comes in from below and pushes the previous picture out at the top.
+    SlideUp,
+    /// This clip comes in from above and pushes the previous picture out at the bottom.
+    SlideDown,
+    /// A straight edge sweeps from left to right and uncovers this clip.
+    Wipe,
+    /// This clip opens in a growing circle.
+    Circle,
+    /// The previous picture parts in the middle and this clip shows between the halves.
+    Split,
+    /// The camera rushes into the previous picture and lands on this clip.
+    ZoomIn,
+    /// The camera pulls back out of the previous picture and lands on this clip.
+    ZoomOut,
+    /// The picture whirls around once and settles on this clip.
+    Spin,
+    /// The camera jolts on the cut and steadies.
+    Shake,
+    /// Warm light floods the picture on the cut and clears.
+    LightLeak,
 }
 
 impl TransitionKind {
@@ -1037,6 +1505,20 @@ impl TransitionKind {
         Self::Focus,
         Self::Whip,
         Self::Pixelate,
+        Self::FadeWhite,
+        Self::Blur,
+        Self::SlideLeft,
+        Self::SlideRight,
+        Self::SlideUp,
+        Self::SlideDown,
+        Self::Wipe,
+        Self::Circle,
+        Self::Split,
+        Self::ZoomIn,
+        Self::ZoomOut,
+        Self::Spin,
+        Self::Shake,
+        Self::LightLeak,
     ];
 
     pub fn label(self) -> &'static str {
@@ -1050,6 +1532,20 @@ impl TransitionKind {
             Self::Focus => "Focus",
             Self::Whip => "Whip",
             Self::Pixelate => "Pixelate",
+            Self::FadeWhite => "Fade to white",
+            Self::Blur => "Blur",
+            Self::SlideLeft => "Slide left",
+            Self::SlideRight => "Slide right",
+            Self::SlideUp => "Slide up",
+            Self::SlideDown => "Slide down",
+            Self::Wipe => "Wipe",
+            Self::Circle => "Circle",
+            Self::Split => "Split",
+            Self::ZoomIn => "Zoom in",
+            Self::ZoomOut => "Zoom out",
+            Self::Spin => "Spin",
+            Self::Shake => "Shake",
+            Self::LightLeak => "Light leak",
         }
     }
 }
@@ -1058,8 +1554,8 @@ impl TransitionKind {
 /// overlay track it is how the clip enters over the picture below it (crossfade fades it in,
 /// flash is a white box in its frame, tiles reveal it pane by pane). Only crossfade overlaps the
 /// previous main-track clip; the others are cut effects whose `duration` is the effect length.
-/// Typical lengths at 30 fps: flash 1 frame, negative 4 (2 out, 2 in), glitch 4, tiles 9,
-/// focus 9, whip 4.
+/// `TransitionKind::usual_length` has the length for each kind. Moves that show both clips, dips
+/// and fades have the cut in their middle; the clip that is not playing there is held still.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Transition {
     pub kind: TransitionKind,
@@ -1142,9 +1638,9 @@ pub struct Treatment {
     pub recolor: Option<Recolor>,
 }
 
-/// Cuts a clip out along a mask, for example the speaker cut out of their own camera. The mask
-/// is a video the size of the clip's asset whose brightness is the clip's opacity; it is framed
-/// exactly like the clip. Mask time = the clip's source time minus `offset`.
+/// Tells the person in a clip from what is behind them, to take the background away or blur it. The
+/// mask is a video in the shape of the clip's asset, as bright as a pixel is the person's; it is
+/// framed exactly like the clip. Mask time = the clip's source time minus `offset`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Mask {
     /// Asset id of the mask video.
@@ -1155,6 +1651,221 @@ pub struct Mask {
     /// Width of a white sticker edge around the cut-out, as a fraction of the canvas height.
     #[serde(default)]
     pub outline: f32,
+    /// Keeps the background and blurs it: just above 0 it is barely soft, at 1 only its colors are
+    /// left. At 0 the background is gone.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub blur: f32,
+}
+
+/// One clip's own color, on top of the project look. Everything runs from -1 to 1 with 0 as shot,
+/// except `sharpen` and `fade`, which run from 0 to 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Tune {
+    pub brightness: f32,
+    pub contrast: f32,
+    /// -1 is black and white.
+    pub saturation: f32,
+    /// Blue below 0, orange above.
+    pub temperature: f32,
+    /// Green below 0, magenta above.
+    pub tint: f32,
+    /// The bright parts only: below 0 brings back a washed-out sky.
+    pub highlights: f32,
+    /// The dark parts only: above 0 opens them up.
+    pub shadows: f32,
+    /// Crisper edges.
+    pub sharpen: f32,
+    /// Lifts black to gray, like a faded print.
+    pub fade: f32,
+}
+
+/// Shows only the part of a clip inside a shape. It is measured in the clip's own box, so it
+/// moves, turns and grows with the clip.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ShapeMask {
+    pub kind: MaskShape,
+    /// Middle of the shape, in fractions of the clip's box.
+    pub center: Point,
+    /// Fraction of the box's width, up to 2.
+    pub width: f32,
+    /// Fraction of the box's height, up to 2.
+    pub height: f32,
+    /// Degrees.
+    pub rotate: f32,
+    /// 0 is a hard edge, 1 the softest.
+    pub feather: f32,
+    /// Shows the part outside the shape instead.
+    pub invert: bool,
+}
+
+impl Default for ShapeMask {
+    fn default() -> Self {
+        ShapeMask {
+            kind: MaskShape::default(),
+            center: Point::CENTER,
+            width: 0.8,
+            height: 0.8,
+            rotate: 0.0,
+            feather: 0.0,
+            invert: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MaskShape {
+    /// Round where `width` and `height` are the same on screen, an oval otherwise.
+    #[default]
+    Circle,
+    Rect,
+    /// A straight strip right across the clip, `height` thick. `width` is not used.
+    Band,
+    /// Everything above a straight line through `center`. The sizes are not used.
+    Half,
+    Heart,
+    /// A five-pointed star.
+    Star,
+}
+
+impl MaskShape {
+    pub const ALL: &'static [Self] = &[
+        Self::Circle,
+        Self::Rect,
+        Self::Band,
+        Self::Half,
+        Self::Heart,
+        Self::Star,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Circle => "Circle",
+            Self::Rect => "Rectangle",
+            Self::Band => "Band",
+            Self::Half => "Half",
+            Self::Heart => "Heart",
+            Self::Star => "Star",
+        }
+    }
+}
+
+/// Green screen: one color of the clip turns see-through.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ColorKey {
+    /// The color to remove. The default is the green of a studio screen.
+    pub color: Color,
+    /// How far from `color` still counts, 0 to 1.
+    pub similarity: f32,
+    /// Softness of the edge, 0 to 1.
+    pub smooth: f32,
+    /// How much of the color's glow to take off the subject, 0 to 1.
+    pub spill: f32,
+}
+
+impl Default for ColorKey {
+    fn default() -> Self {
+        ColorKey {
+            color: Color::rgb(0, 177, 64),
+            similarity: 0.4,
+            smooth: 0.1,
+            spill: 0.5,
+        }
+    }
+}
+
+/// How a clip's voice sounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceFx {
+    /// Lower, like a big man.
+    Deep,
+    /// Higher, like a cartoon.
+    High,
+    Robot,
+    /// Thin, like a phone call.
+    Phone,
+    /// Loud and harsh, like a street protest.
+    Megaphone,
+    /// Narrow and crackly, like an old radio.
+    Radio,
+    /// Each word repeats once or twice.
+    Echo,
+    /// A long, hollow echo.
+    Cave,
+    /// Dull and wobbly.
+    Underwater,
+}
+
+impl VoiceFx {
+    pub const ALL: &'static [Self] = &[
+        Self::Deep,
+        Self::High,
+        Self::Robot,
+        Self::Phone,
+        Self::Megaphone,
+        Self::Radio,
+        Self::Echo,
+        Self::Cave,
+        Self::Underwater,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Deep => "Deep",
+            Self::High => "High",
+            Self::Robot => "Robot",
+            Self::Phone => "Phone",
+            Self::Megaphone => "Megaphone",
+            Self::Radio => "Radio",
+            Self::Echo => "Echo",
+            Self::Cave => "Cave",
+            Self::Underwater => "Underwater",
+        }
+    }
+}
+
+/// How a clip, picture or sticker comes in, leaves and moves while it is there.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Animate {
+    /// `typewriter` on a picture looks like `wipe`.
+    pub enter: Anim,
+    pub exit: Anim,
+    /// Keeps going between coming in and leaving.
+    pub repeat: LoopAnim,
+    /// Seconds that coming in and leaving each take, 0.1 to 3.
+    pub seconds: f64,
+    /// Seconds for one round of `repeat`, 0.2 to 10.
+    pub loop_seconds: f64,
+}
+
+impl Default for Animate {
+    fn default() -> Self {
+        Animate {
+            enter: Anim::None,
+            exit: Anim::None,
+            repeat: LoopAnim::None,
+            seconds: 0.5,
+            loop_seconds: 1.2,
+        }
+    }
+}
+
+impl Animate {
+    /// Whether it has anything to do.
+    pub fn moves(&self) -> bool {
+        self.enter != Anim::None || self.exit != Anim::None || self.repeat != LoopAnim::None
+    }
+
+    fn validate(&self, at: &str, owner: &str) -> Result<()> {
+        in_range(at, owner, "anim/seconds", self.seconds as f32, 0.1..=3.0)?;
+        let round = self.loop_seconds as f32;
+        in_range(at, owner, "anim/loop_seconds", round, 0.2..=10.0)
+    }
 }
 
 /// Slow pan and zoom over a still image (or a video).
@@ -1231,6 +1942,10 @@ pub struct Clip {
     pub fade_out: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<Transition>,
+    /// What the clip before it would lend to its crossfade was cut out. That clip then stands
+    /// still on its last picture while the two blend, and is silent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub over_still: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ken_burns: Option<KenBurns>,
     /// Audio tracks: lower this clip while someone speaks (music beds).
@@ -1242,6 +1957,48 @@ pub struct Clip {
     /// Cut the clip out along a mask video (the speaker in front of a changing world).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask: Option<Mask>,
+    /// Quarter turns to the right, 0 to 3, for footage filmed on its side. The picture is turned
+    /// before it is fitted and mirrored; `focus`, `crop` and zooms still count in it as filmed.
+    #[serde(default, skip_serializing_if = "upright")]
+    pub turn: u8,
+    /// Mirror left and right.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip_x: bool,
+    /// Turn the picture upside down.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip_y: bool,
+    /// The part of the source picture to use, in source fractions, at least 0.05 wide and high.
+    /// `focus`, zooms and `ken_burns` still count in the whole source picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<Rect>,
+    /// This clip's own color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tune: Option<Tune>,
+    /// A ready-made filter on this clip only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<Filter>,
+    /// Cut the clip to a shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<ShapeMask>,
+    /// Green screen: make one color see-through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<ColorKey>,
+    /// Overlay tracks: play this clip's own sound too. Clips on the main and audio tracks always do.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub heard: bool,
+    /// Voice clean-up for this clip, 0 off to 1 strong. None follows the project's `voice_cleanup`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clean: Option<f32>,
+    /// Change how the voice sounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<VoiceFx>,
+    /// How the clip comes in, leaves and moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anim: Option<Animate>,
+}
+
+fn upright(turn: &u8) -> bool {
+    *turn == 0
 }
 
 impl Clip {
@@ -1261,11 +2018,51 @@ impl Clip {
             fade_in: 0.0,
             fade_out: 0.0,
             transition: None,
+            over_still: false,
             ken_burns: None,
             duck: false,
             grade: None,
             mask: None,
+            turn: 0,
+            flip_x: false,
+            flip_y: false,
+            crop: None,
+            tune: None,
+            filter: None,
+            shape: None,
+            key: None,
+            heard: false,
+            clean: None,
+            voice: None,
+            anim: None,
         }
+    }
+
+    /// Whether its mask lets what is below it show through.
+    pub fn cut_out(&self) -> bool {
+        self.mask.as_ref().is_some_and(|mask| mask.blur <= 0.0)
+    }
+
+    /// See [`Item::needs_v5`].
+    fn needs_v5(&self) -> bool {
+        self.turn != 0
+            || self.over_still
+            || self.flip_x
+            || self.mask.as_ref().is_some_and(|mask| mask.blur > 0.0)
+            || self.flip_y
+            || self.crop.is_some()
+            || self.tune.is_some()
+            || self.filter.is_some()
+            || self.shape.is_some()
+            || self.key.is_some()
+            || self.heard
+            || self.clean.is_some()
+            || self.voice.is_some()
+            || self.anim.is_some()
+            || self
+                .transition
+                .as_ref()
+                .is_some_and(|tr| tr.kind as u8 > TransitionKind::Pixelate as u8)
     }
 
     /// Source seconds covered by a clip of this timeline duration.
@@ -1365,22 +2162,31 @@ impl TextPreset {
             Self::Hook => "Hook",
             Self::Title => "Title",
             Self::Card => "Card",
-            Self::LowerThird => "Lower third",
+            Self::LowerThird => "Name tag",
             Self::Callout => "Callout",
             Self::Counter => "Counter",
             Self::Label => "Label",
             Self::Quote => "Quote",
             Self::List => "List",
-            Self::Kinetic => "Kinetic",
-            Self::Cta => "Call to action",
+            Self::Kinetic => "One word",
+            Self::Cta => "End card",
             Self::Keyword => "Keyword",
             Self::Chapter => "Chapter",
             Self::Shock => "Shock",
-            Self::BlackCard => "Black card",
-            Self::Mega => "Mega",
+            Self::BlackCard => "On black",
+            Self::Mega => "Behind you",
             Self::Marker => "Marker",
             Self::Meter => "Meter",
             Self::Plain => "Plain",
+        }
+    }
+
+    /// What a new text of this kind starts with. A name tag and an end card stand on the picture
+    /// without a box; the dark one their preset has is for the edits that were made with it.
+    pub fn new_style(self) -> TextStyle {
+        match self {
+            Self::LowerThird | Self::Cta => TextStyle::unboxed(),
+            _ => TextStyle::default(),
         }
     }
 
@@ -1398,19 +2204,42 @@ impl TextPreset {
     }
 }
 
+/// How something comes in. Leaving plays the same move backwards.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Anim {
+    /// Is simply there.
     None,
+    /// Fades in.
     #[default]
     Fade,
+    /// Pops up to size, a little too far at first.
     Pop,
+    /// Slides up into place.
     SlideUp,
+    /// Slides down into place.
     SlideDown,
+    /// Slides to the left into place.
     SlideLeft,
+    /// Slides to the right into place.
     SlideRight,
+    /// Is typed out from the first letter to the last.
     Typewriter,
+    /// Is uncovered from left to right.
     Wipe,
+    // Since format 5 (`Item::needs_v5` goes by the order).
+    /// Grows into place.
+    ZoomIn,
+    /// Starts too large and settles.
+    ZoomOut,
+    /// Turns into place.
+    Spin,
+    /// Comes into focus.
+    Blur,
+    /// Drops in and bounces to rest.
+    Bounce,
+    /// Turns over like a card.
+    Flip,
 }
 
 impl Anim {
@@ -1424,6 +2253,12 @@ impl Anim {
         Self::SlideRight,
         Self::Typewriter,
         Self::Wipe,
+        Self::ZoomIn,
+        Self::ZoomOut,
+        Self::Spin,
+        Self::Blur,
+        Self::Bounce,
+        Self::Flip,
     ];
 
     pub fn label(self) -> &'static str {
@@ -1437,7 +2272,62 @@ impl Anim {
             Self::SlideRight => "Slide right",
             Self::Typewriter => "Typewriter",
             Self::Wipe => "Wipe",
+            Self::ZoomIn => "Zoom in",
+            Self::ZoomOut => "Zoom out",
+            Self::Spin => "Spin",
+            Self::Blur => "Blur",
+            Self::Bounce => "Bounce",
+            Self::Flip => "Flip",
         }
+    }
+}
+
+/// A small move that repeats for as long as something is on screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopAnim {
+    /// Stays still.
+    #[default]
+    None,
+    /// Swells and shrinks a little.
+    Pulse,
+    /// Drifts up and down.
+    Float,
+    /// Rocks from side to side.
+    Wiggle,
+    /// Keeps turning.
+    Spin,
+    /// Goes on and off.
+    Blink,
+    /// Trembles.
+    Shake,
+}
+
+impl LoopAnim {
+    pub const ALL: &'static [Self] = &[
+        Self::None,
+        Self::Pulse,
+        Self::Float,
+        Self::Wiggle,
+        Self::Spin,
+        Self::Blink,
+        Self::Shake,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Pulse => "Pulse",
+            Self::Float => "Float",
+            Self::Wiggle => "Wiggle",
+            Self::Spin => "Spin",
+            Self::Blink => "Blink",
+            Self::Shake => "Shake",
+        }
+    }
+
+    fn is_none(&self) -> bool {
+        *self == Self::None
     }
 }
 
@@ -1478,10 +2368,25 @@ pub struct TextStyle {
     /// Font weight, from 1 to 1000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<u16>,
+    /// A shadow under the letters. None is the preset's. `plain` text, which has only its letters,
+    /// also shows `stroke` and `background` once this is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<bool>,
+}
+
+impl TextStyle {
+    /// Letters that read on any picture by their outline and shadow, without a box.
+    pub fn unboxed() -> Self {
+        Self {
+            background: Some(Color::BLACK.with_alpha(0)),
+            stroke: Some(0.09),
+            ..Self::default()
+        }
+    }
 }
 
 /// On-screen text. Wrap words in `*asterisks*` to draw them in the accent color.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Text {
     pub text: String,
     #[serde(default)]
@@ -1495,6 +2400,12 @@ pub struct Text {
     pub anim_in: Anim,
     #[serde(default)]
     pub anim_out: Anim,
+    /// A move that repeats while the text is on screen.
+    #[serde(default, skip_serializing_if = "LoopAnim::is_none")]
+    pub anim_loop: LoopAnim,
+    /// Seconds that coming in and leaving each take, 0.1 to 3. None is 0.3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anim_secs: Option<f64>,
 }
 
 fn is_default_style(s: &TextStyle) -> bool {
@@ -1531,6 +2442,20 @@ pub struct Marker {
     /// Targets at capture time. IDs may no longer resolve after subsequent edits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<String>,
+    /// The words a note of the first cut is about. VeeCut keeps the times in the note right while
+    /// the edit changes, and takes the note away when none of them plays any more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<HeardWord>,
+}
+
+/// A word, or a few that belong together, at their time in a recording.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HeardWord {
+    /// Asset id of the recording.
+    pub asset: String,
+    /// Seconds into it.
+    pub at: f64,
+    pub text: String,
 }
 
 /// The largest face found in a source picture at one moment, as a box in fractions of the picture.
@@ -1542,6 +2467,34 @@ pub struct FaceSample {
     pub y: f32,
     pub w: f32,
     pub h: f32,
+}
+
+/// Who to look at in a recording that shows several people or changes its camera, or in one of
+/// several cameras of the same talk.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Camera {
+    /// For one of several cameras: seconds to add to a moment of the talk's sound to get the same
+    /// moment of this recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<f64>,
+    /// In order of time. For one of several cameras: when the person in it speaks. Otherwise whom
+    /// to show from one end to the other; none when it is one person all along.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<Turn>,
+}
+
+/// A stretch of a recording, in source seconds, and the person who speaks in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Turn {
+    pub from: f64,
+    pub to: f64,
+    /// The middle of their face, in fractions of the picture. Left out where VeeCut cannot tell
+    /// who speaks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<Point>,
+    /// The recording changes its own camera at `from`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 /// Where a found file came from and what its licence allows. `veecut fetch` and the documentary
@@ -1636,6 +2589,9 @@ pub struct Project {
     /// them to stay off the eyes, mouth and chin. Replace them with `{"op":"set","path":"/faces",...}`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub faces: BTreeMap<String, Vec<FaceSample>>,
+    /// Who speaks when in the recordings, and how far apart several cameras started, by asset id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cameras: BTreeMap<String, Camera>,
     /// Provenance and licence of found files, by asset id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sources: BTreeMap<String, Source>,
@@ -1654,6 +2610,7 @@ impl Serialize for Project {
         let count = 9
             + usize::from(!self.markers.is_empty())
             + usize::from(!self.faces.is_empty())
+            + usize::from(!self.cameras.is_empty())
             + usize::from(!self.sources.is_empty())
             + usize::from(!self.fonts.is_empty())
             + usize::from(self.style.is_some())
@@ -1673,6 +2630,9 @@ impl Serialize for Project {
         }
         if !self.faces.is_empty() {
             state.serialize_field("faces", &self.faces)?;
+        }
+        if !self.cameras.is_empty() {
+            state.serialize_field("cameras", &self.cameras)?;
         }
         if !self.sources.is_empty() {
             state.serialize_field("sources", &self.sources)?;
@@ -1711,6 +2671,7 @@ impl Project {
             name: name.into(),
             muted: false,
             hidden: false,
+            locked: false,
             items: Vec::new(),
         };
         Project {
@@ -1732,6 +2693,7 @@ impl Project {
             ],
             markers: Vec::new(),
             faces: BTreeMap::new(),
+            cameras: BTreeMap::new(),
             sources: BTreeMap::new(),
             fonts: Vec::new(),
             style: None,
@@ -1830,9 +2792,26 @@ impl Project {
         Ok(project)
     }
 
+    /// Whether anything here is newer than format 4, so an older VeeCut must refuse the file
+    /// instead of dropping it.
+    fn needs_v5(&self) -> bool {
+        self.canvas.backdrop.is_some()
+            || self.look.filter.is_some()
+            || !self.cameras.is_empty()
+            || self.captions.fixed
+            || self.assets.iter().any(|a| a.kind == AssetKind::Lut)
+            || self.markers.iter().any(|note| !note.words.is_empty())
+            || self.tracks.iter().any(|track| {
+                track.locked || track.items.iter().any(|item| item.needs_v5(track.kind))
+            })
+    }
+
     pub(crate) fn save_version(&self) -> u32 {
-        if !self.style_parts.is_empty() {
+        if self.needs_v5() {
             return PROJECT_VERSION;
+        }
+        if !self.style_parts.is_empty() {
+            return STYLE_SOURCES_VERSION;
         }
         if self
             .markers
@@ -1877,13 +2856,27 @@ impl Project {
         Ok(serde_json::to_string_pretty(self)? + "\n")
     }
 
-    /// End of the last item on any track.
+    /// End of the last item on any track. Captions go with what people see and hear, so a page that
+    /// runs past all of that does not make the video longer.
     pub fn duration(&self) -> f64 {
-        self.tracks
-            .iter()
-            .flat_map(|t| t.items.iter())
-            .map(Item::end)
-            .fold(0.0, f64::max)
+        let end = |captions: bool| {
+            let tracks = self.tracks.iter().filter(|t| t.id != SCENERY);
+            tracks
+                .filter(|t| (t.kind == TrackKind::Captions) == captions)
+                .flat_map(|t| t.items.iter())
+                .map(Item::end)
+                .fold(0.0, f64::max)
+        };
+        match end(false) {
+            0.0 => end(true),
+            end => end,
+        }
+    }
+
+    /// Where the picture ends. A voice without one yet is as long as it lasts.
+    pub fn picture_end(&self) -> f64 {
+        let picture = self.main().items.last().map(Item::end);
+        picture.unwrap_or_else(|| self.duration())
     }
 
     pub fn main(&self) -> &Track {
@@ -1980,12 +2973,15 @@ impl Project {
     /// Maps a time in a source file to the timeline through the main track, if that moment was
     /// kept. Used to place captions and markers recorded against the raw footage.
     pub fn source_to_timeline(&self, asset_id: &str, src_t: f64) -> Option<f64> {
-        self.main().items.iter().find_map(|item| {
+        let items = &self.main().items;
+        items.iter().enumerate().find_map(|(i, item)| {
             let clip = item.clip()?;
             if clip.asset != asset_id {
                 return None;
             }
-            let src_out = clip.src_out(item.duration);
+            // In a crossfade the later clip counts.
+            let end = items.get(i + 1).map_or(f64::INFINITY, |next| next.start);
+            let src_out = clip.src_out(item.end().min(end) - item.start);
             (src_t >= clip.src_in && src_t < src_out)
                 .then(|| item.start + (src_t - clip.src_in) / clip.speed)
         })
@@ -2103,11 +3099,39 @@ impl Project {
             if !ids.insert(a.id.as_str()) {
                 bail!("at /assets/{n}/id: id {:?} is used twice", a.id);
             }
+            // Files are named after it, such as `transcript-asset-2.json`.
+            if a.id.contains(['/', '\\', ':']) {
+                bail!(
+                    "at /assets/{n}/id: id {:?} must not have / \\ or : in it",
+                    a.id
+                );
+            }
         }
         if let Some(id) = self.sources.keys().find(|id| self.asset(id).is_none()) {
             let mut at = String::from("/sources/");
             escape_into(&mut at, id);
             bail!("at {at}: sources lists {id:?}, which is not an asset of this project");
+        }
+        match &self.canvas.backdrop {
+            Some(Backdrop::Blur { amount }) => {
+                let at = "/canvas/backdrop/blur";
+                in_range(at, "the backdrop", "amount", *amount, 0.0..=1.0)?;
+            }
+            Some(Backdrop::Image { asset }) => {
+                let at = "/canvas/backdrop/image/asset";
+                match self.asset(asset) {
+                    Some(a) if a.kind == AssetKind::Image => {}
+                    Some(_) => bail!("at {at}: backdrop asset {asset:?} is not a picture"),
+                    None => bail!("at {at}: backdrop asset {asset:?} is not in the project"),
+                }
+            }
+            Some(Backdrop::Gradient { angle, .. }) if !angle.is_finite() => {
+                bail!("at /canvas/backdrop/gradient/angle: gradient angle must be finite");
+            }
+            Some(Backdrop::Gradient { .. }) | None => {}
+        }
+        if let Some(filter) = &self.look.filter {
+            self.validate_filter("/look/filter", "the project look", filter)?;
         }
         // The main track plays back to back from 0, so its durations add up to where it ends.
         let mut main_end = 0.0;
@@ -2171,6 +3195,9 @@ impl Project {
             {
                 bail!("at {at}/items: marker target ids must be nonempty and unique");
             }
+            if marker.words.iter().any(|word| !word.at.is_finite()) {
+                bail!("at {at}/words: a word needs a finite time");
+            }
         }
         Ok(())
     }
@@ -2189,14 +3216,13 @@ impl Project {
                 if track.kind == TrackKind::Audio && asset.kind == AssetKind::Image {
                     bail!("at {at}/asset: clip {id}: an image cannot go on an audio track");
                 }
-                if !SPEEDS.contains(&c.speed) {
+                if asset.kind == AssetKind::Lut {
                     bail!(
-                        "at {at}/speed: clip {id}: speed {} must be from {} to {}",
-                        shown(c.speed),
-                        SPEEDS.start(),
-                        SPEEDS.end()
+                        "at {at}/asset: clip {id}: {:?} is a color file for filters and cannot play on a track",
+                        c.asset
                     );
                 }
+                check_speed(at, id, c.speed)?;
                 if !(c.volume >= 0.0 && c.volume.is_finite()) {
                     bail!(
                         "at {at}/volume: clip {id}: volume {} must be 0 (silent) or more",
@@ -2301,7 +3327,7 @@ impl Project {
                         bail!("at {at}/mask: clip {id}: a mask only works on picture tracks");
                     }
                     match self.asset(&m.asset) {
-                        Some(a) if a.kind != AssetKind::Audio => {}
+                        Some(a) if matches!(a.kind, AssetKind::Video | AssetKind::Image) => {}
                         Some(_) => bail!(
                             "at {at}/mask/asset: clip {id}: mask asset {:?} has no picture",
                             m.asset
@@ -2318,6 +3344,10 @@ impl Project {
                             "at {at}/mask: clip {id}: mask offset must be 0 or more and outline between 0 and 0.05"
                         );
                     }
+                    in_range(at, &format!("clip {id}"), "mask/blur", m.blur, 0.0..=1.0)?;
+                }
+                if c.needs_v5() {
+                    self.validate_clip_v5(track.kind, c, id, at)?;
                 }
                 Ok(())
             }
@@ -2339,6 +3369,10 @@ impl Project {
                         "at {at}/style/weight: text {id}: font weight must be between 1 and 1000"
                     );
                 }
+                if let Some(seconds) = t.anim_secs {
+                    let owner = format!("text {id}");
+                    in_range(at, &owner, "anim_secs", seconds as f32, 0.1..=3.0)?;
+                }
                 Ok(())
             }
             (ItemBody::Shape(shape), TrackKind::Overlay) => {
@@ -2358,7 +3392,9 @@ impl Project {
                 {
                     bail!("at {at}/fill/gradient/angle: shape {id}: gradient angle must be finite");
                 }
-                Ok(())
+                shape
+                    .anim
+                    .map_or(Ok(()), |anim| anim.validate(at, &format!("shape {id}")))
             }
             (ItemBody::Adjust(adjust), TrackKind::Overlay) => validate_frame(at, id, adjust.frame),
             (ItemBody::Caption(c), TrackKind::Captions) => {
@@ -2370,6 +3406,119 @@ impl Project {
             (_, kind) => bail!("at {at}: item {id} cannot go on a {kind:?} track"),
         }
     }
+
+    /// Checks the fields format 5 added to a clip.
+    fn validate_clip_v5(&self, track: TrackKind, c: &Clip, id: &str, at: &str) -> Result<()> {
+        let clip = format!("clip {id}");
+        let check = |field: &str, value: f32, range| in_range(at, &clip, field, value, range);
+        check("turn", f32::from(c.turn), 0.0..=3.0)?;
+        if let Some(r) = c.crop {
+            // The slack is for sums such as 0.35 + 0.65, which f32 can round past 1.
+            let inside =
+                |from: f32, size: f32| from >= 0.0 && size >= 0.05 && from + size <= 1.0001;
+            if !(inside(r.x, r.w) && inside(r.y, r.h)) {
+                bail!(
+                    "at {at}/crop: {clip}: crop must stay inside the source picture and be at least 0.05 wide and high"
+                );
+            }
+        }
+        if let Some(t) = &c.tune {
+            for (field, value) in [
+                ("tune/brightness", t.brightness),
+                ("tune/contrast", t.contrast),
+                ("tune/saturation", t.saturation),
+                ("tune/temperature", t.temperature),
+                ("tune/tint", t.tint),
+                ("tune/highlights", t.highlights),
+                ("tune/shadows", t.shadows),
+            ] {
+                check(field, value, -1.0..=1.0)?;
+            }
+            check("tune/sharpen", t.sharpen, 0.0..=1.0)?;
+            check("tune/fade", t.fade, 0.0..=1.0)?;
+        }
+        if let Some(filter) = &c.filter {
+            self.validate_filter(&format!("{at}/filter"), &clip, filter)?;
+        }
+        if let Some(s) = &c.shape {
+            check("shape/center/x", s.center.x, 0.0..=1.0)?;
+            check("shape/center/y", s.center.y, 0.0..=1.0)?;
+            check("shape/width", s.width, 0.01..=2.0)?;
+            check("shape/height", s.height, 0.01..=2.0)?;
+            check("shape/feather", s.feather, 0.0..=1.0)?;
+            if !s.rotate.is_finite() {
+                bail!("at {at}/shape/rotate: {clip}: rotate must be finite");
+            }
+        }
+        if let Some(k) = &c.key {
+            check("key/similarity", k.similarity, 0.0..=1.0)?;
+            check("key/smooth", k.smooth, 0.0..=1.0)?;
+            check("key/spill", k.spill, 0.0..=1.0)?;
+        }
+        if c.heard && track != TrackKind::Overlay {
+            bail!(
+                "at {at}/heard: {clip}: heard is for overlay clips; on this track a clip always plays its sound unless it is muted"
+            );
+        }
+        if let Some(clean) = c.clean {
+            check("clean", clean, 0.0..=1.0)?;
+        }
+        if let Some(anim) = &c.anim {
+            anim.validate(at, &clip)?;
+        }
+        Ok(())
+    }
+
+    /// Checks a filter at the JSON pointer `at`; `owner` says whose it is.
+    fn validate_filter(&self, at: &str, owner: &str, filter: &Filter) -> Result<()> {
+        in_range(at, owner, "amount", filter.amount, 0.0..=1.0)?;
+        let Some(lut) = filter.lut() else {
+            return Ok(());
+        };
+        let at = format!("{at}/look/lut/asset");
+        match self.asset(lut) {
+            Some(a) if a.kind == AssetKind::Lut => Ok(()),
+            Some(_) => bail!("at {at}: {owner}: filter asset {lut:?} is not a .cube color file"),
+            None => bail!("at {at}: {owner}: filter asset {lut:?} is not in the project"),
+        }
+    }
+}
+
+/// Refuses a clip speed no render can use; `at` is the clip's JSON pointer.
+pub(crate) fn check_speed(at: &str, id: &str, speed: f64) -> Result<()> {
+    if !SPEEDS.contains(&speed) {
+        bail!(
+            "at {at}/speed: clip {id}: speed {} must be from {} to {}",
+            shown(speed),
+            SPEEDS.start(),
+            SPEEDS.end()
+        );
+    }
+    Ok(())
+}
+
+/// Refuses `value`, the number at `field` under the JSON pointer `at`, outside `range`.
+fn in_range(
+    at: &str,
+    owner: &str,
+    field: &str,
+    value: f32,
+    range: std::ops::RangeInclusive<f32>,
+) -> Result<()> {
+    if !range.contains(&value) {
+        // Written as f32: as f64 a typed 0.3 would read 0.30000001192092896.
+        let value = if value.abs() < 1e9 {
+            value.to_string()
+        } else {
+            format!("{value:e}")
+        };
+        let (from, to) = range.into_inner();
+        bail!(
+            "at {at}/{field}: {owner}: {} {value} must be from {from} to {to}",
+            field.rsplit('/').next().unwrap_or(field)
+        );
+    }
+    Ok(())
 }
 
 fn validate_frame(at: &str, id: &str, frame: Option<Rect>) -> Result<()> {
@@ -2565,11 +3714,18 @@ impl Item {
         {
             bail!("at {at}: item {id}: captions and audio cannot use motion, effects or blend");
         }
-        // Only fields the compositor draws are accepted: Overlay items take all three, Text-track
-        // items take motion, Main-track clips keep their own zoom, Ken Burns and grade instead.
-        if track == TrackKind::Main && self.has_compositing() {
+        if self
+            .group
+            .as_ref()
+            .is_some_and(|name| name.trim().is_empty())
+        {
+            bail!("at {at}/group: item {id}: a group needs a name; leave it out for no group");
+        }
+        // Only fields the compositor draws are accepted: Overlay items take all three, Main-track
+        // clips motion and effects, Text-track items motion.
+        if track == TrackKind::Main && self.blend != Blend::Normal {
             bail!(
-                "at {at}: item {id}: main-track clips cannot use motion, effects or blend; put the layer on an overlay track"
+                "at {at}/blend: item {id}: main-track clips draw with the normal blend only; put the layer on an overlay track"
             );
         }
         if track == TrackKind::Text && (!self.effects.is_empty() || self.blend != Blend::Normal) {
@@ -2843,6 +3999,7 @@ mod tests {
                 done: false,
                 region: None,
                 items: Vec::new(),
+                words: Vec::new(),
             });
         }
         project.save(&path).unwrap();
@@ -3020,6 +4177,11 @@ mod tests {
         assert_eq!(p.duration(), 5.5);
         assert_eq!(p.source_to_timeline("a", 11.0), Some(4.5));
         assert_eq!(p.source_to_timeline("a", 5.0), None);
+        assert_eq!(
+            p.source_to_timeline("a", 3.6),
+            None,
+            "borrowed for the blend"
+        );
         p.validate().unwrap();
     }
 
@@ -3112,6 +4274,320 @@ mod tests {
         .unwrap();
         crate::ops::apply_all(&mut p, &ops).unwrap();
         p
+    }
+
+    /// `recipe_project` with a picture `pic` and a clip `over` of `a` on the B-roll track. None of
+    /// it is newer than format 1.
+    fn format_5_base() -> Project {
+        let mut p = recipe_project();
+        p.assets.push(Asset {
+            kind: AssetKind::Image,
+            role: AssetRole::Image,
+            has_audio: false,
+            ..asset("pic", 0.0)
+        });
+        p.tracks[1].items.push(clip_item("over", 2.0, 1.0));
+        assert_eq!(p.save_version(), 1);
+        p
+    }
+
+    fn change(p: &mut Project, op: serde_json::Value) -> Result<crate::ops::Applied> {
+        crate::ops::apply(p, &serde_json::from_value(op).unwrap())
+    }
+
+    fn lut_asset() -> Asset {
+        Asset {
+            kind: AssetKind::Lut,
+            ..asset("lut", 0.0)
+        }
+    }
+
+    #[test]
+    fn a_file_from_0_3_1_saves_byte_for_byte() {
+        // Written by VeeCut 0.3.1 with every kind of item and most optional fields.
+        let text = include_str!("testdata/project-v4.json");
+        let (project, access) = Project::from_json_checked(Path::new("p.json"), text).unwrap();
+        assert_eq!((project.version, access), (4, Access::ReadWrite));
+        assert!(project.to_json().unwrap() == text, "the saved bytes differ");
+    }
+
+    #[test]
+    fn everything_new_in_format_5_round_trips_and_raises_the_version() {
+        use serde_json::json;
+        let patch = |item: &str, patch| json!({"op": "patch", "item": item, "patch": patch});
+        let set = |path: &str, value| json!({"op": "set", "path": path, "value": value});
+        let mut ops = vec![
+            set("/canvas/backdrop", json!({"blur": {"amount": 0.6}})),
+            set("/canvas/backdrop", json!({"image": {"asset": "pic"}})),
+            set(
+                "/canvas/backdrop",
+                json!({"gradient": {"from": "#101820", "to": "#F2E6CB"}}),
+            ),
+            set("/look/filter", json!({"look": "golden"})),
+            set("/tracks/2/locked", json!(true)),
+            set("/assets/-", json!(lut_asset())),
+            patch("text-1", json!({"group": "intro"})),
+            patch(
+                "clip-1",
+                json!({"motion": {"keys": [{"t": 0.0, "scale": 0.8}]}}),
+            ),
+            patch("clip-1", json!({"effects": [{"fx": "blur"}]})),
+            patch("over", json!({"flip_x": true})),
+            patch("over", json!({"flip_y": true})),
+            patch(
+                "over",
+                json!({"crop": {"x": 0.35, "y": 0.0, "w": 0.65, "h": 0.05}}),
+            ),
+            patch("over", json!({"tune": {"tint": -1.0, "sharpen": 1.0}})),
+            patch("over", json!({"filter": {"look": "noir", "amount": 0.5}})),
+            patch("over", json!({"shape": {"kind": "heart", "feather": 0.2}})),
+            patch("over", json!({"key": {}})),
+            patch("over", json!({"heard": true})),
+            patch("clip-1", json!({"clean": 0.0})),
+            patch("clip-4", json!({"voice": "robot"})),
+            patch("over", json!({"anim": {"enter": "pop", "repeat": "float"}})),
+            patch("text-1", json!({"anim_loop": "wiggle"})),
+            patch("text-1", json!({"anim_secs": 0.1})),
+        ];
+        // Variants: how many each list had before format 5, then the ones since.
+        let slugs = |list: serde_json::Value| list.as_array().unwrap().clone();
+        for slug in slugs(json!(Fx::ALL)).split_off(10) {
+            ops.push(patch("over", json!({"effects": [{"fx": slug}]})));
+        }
+        for slug in slugs(json!(TransitionKind::ALL)).split_off(9) {
+            ops.push(patch(
+                "clip-2",
+                json!({"transition": {"kind": slug, "duration": 0.2}}),
+            ));
+        }
+        for slug in slugs(json!(Blend::ALL)).split_off(5) {
+            ops.push(patch("over", json!({"blend": slug})));
+        }
+        for slug in slugs(json!(Anim::ALL)).split_off(9) {
+            ops.push(patch("text-1", json!({"anim_out": slug})));
+        }
+        for slug in slugs(json!(ShapeKind::ALL)).split_off(3) {
+            ops.push(json!({"op": "add_item", "track": "broll", "item":
+                {"id": "s", "start": 0.0, "duration": 1.0, "type": "shape", "kind": slug}}));
+        }
+        let base = format_5_base();
+        for op in ops {
+            let mut p = base.clone();
+            change(&mut p, op.clone()).unwrap_or_else(|error| panic!("{op}: {error:#}"));
+            assert_ne!(p, base, "{op} changed nothing");
+            assert_eq!(p.version, 5, "{op}");
+            let saved = p.to_json().unwrap();
+            let (back, access) = Project::from_json_checked(Path::new("p.json"), &saved).unwrap();
+            assert_eq!(access, Access::ReadWrite, "{op}");
+            assert_eq!(back, p, "{op}");
+            assert_eq!(back.to_json().unwrap(), saved, "{op}");
+        }
+        // What older builds have keeps its older version, up to the last variant they know.
+        for op in [
+            patch("over", json!({"effects": [{"fx": Fx::ALL[9]}]})),
+            patch("over", json!({"blend": Blend::ALL[4]})),
+            patch(
+                "over",
+                json!({"transition": {"kind": TransitionKind::ALL[8], "duration": 0.2}}),
+            ),
+            patch("text-1", json!({"anim_in": Anim::ALL[8]})),
+            json!({"op": "add_item", "track": "broll", "item": {"id": "s", "start": 0.0,
+                "duration": 1.0, "type": "shape", "kind": ShapeKind::ALL[2]}}),
+        ] {
+            let mut p = base.clone();
+            change(&mut p, op.clone()).unwrap();
+            assert!(p.version < 3, "{op} saves version {}", p.version);
+        }
+    }
+
+    #[test]
+    fn a_filter_reads_a_lut_file_and_nothing_else_does() {
+        use serde_json::json;
+        let mut p = format_5_base();
+        p.assets.push(lut_asset());
+        let filter = |asset: &str| json!({"look": {"lut": {"asset": asset}}});
+        let on_look = |asset| json!({"op": "set", "path": "/look/filter", "value": filter(asset)});
+        let on_clip =
+            |asset| json!({"op": "patch", "item": "over", "patch": {"filter": filter(asset)}});
+        change(&mut p, on_look("lut")).unwrap();
+        change(&mut p, on_clip("lut")).unwrap();
+        // A merge patch goes back from the file to a built-in look and the other way round.
+        let builtin = json!({"op": "patch", "item": "over", "patch": {"filter": {"look": "mint"}}});
+        change(&mut p, builtin).unwrap();
+        change(&mut p, on_clip("lut")).unwrap();
+        for (op, pointer, why) in [
+            (
+                on_look("gone"),
+                "/look/filter/look/lut/asset",
+                "not in the project",
+            ),
+            (on_look("pic"), "/look/filter/look/lut/asset", "not a .cube"),
+            (
+                on_clip("a"),
+                "/tracks/1/items/0/filter/look/lut/asset",
+                "not a .cube",
+            ),
+            (
+                json!({"op": "patch", "item": "over", "patch": {"asset": "lut"}}),
+                "/tracks/1/items/0/asset",
+                "cannot play",
+            ),
+            (
+                json!({"op": "set", "path": "/canvas/backdrop", "value": {"image": {"asset": "lut"}}}),
+                "/canvas/backdrop/image/asset",
+                "not a picture",
+            ),
+            (
+                json!({"op": "set", "path": "/canvas/backdrop", "value": {"image": {"asset": "gone"}}}),
+                "/canvas/backdrop/image/asset",
+                "not in the project",
+            ),
+        ] {
+            let error = format!("{:#}", change(&mut p, op.clone()).unwrap_err());
+            assert!(
+                error.contains(pointer) && error.contains(why),
+                "{op}: {error}"
+            );
+        }
+        let error = change(&mut p, json!({"op": "add_clip", "asset": "lut"})).unwrap_err();
+        assert!(error.to_string().contains("filter"), "{error}");
+    }
+
+    #[test]
+    fn format_5_numbers_outside_their_range_are_refused_with_their_path() {
+        use serde_json::json;
+        let base = format_5_base();
+        // (item, field, just inside, just outside, the pointer under the item)
+        for (item, field, inside, outside, pointer) in [
+            (
+                "over",
+                "crop",
+                json!({"x": 0.95, "y": 0.0, "w": 0.05, "h": 1.0}),
+                json!({"x": 0.95, "y": 0.0, "w": 0.049, "h": 1.0}),
+                "crop",
+            ),
+            (
+                "over",
+                "crop",
+                json!({"x": 0.5, "y": 0.5, "w": 0.5, "h": 0.5}),
+                json!({"x": 0.5, "y": 0.51, "w": 0.5, "h": 0.5}),
+                "crop",
+            ),
+            (
+                "over",
+                "tune",
+                json!({"brightness": -1.0, "shadows": 1.0}),
+                json!({"shadows": 1.01}),
+                "tune/shadows",
+            ),
+            (
+                "over",
+                "tune",
+                json!({"fade": 0.0}),
+                json!({"fade": -0.01}),
+                "tune/fade",
+            ),
+            (
+                "over",
+                "filter",
+                json!({"look": "film", "amount": 0.0}),
+                json!({"look": "film", "amount": 1.01}),
+                "filter/amount",
+            ),
+            (
+                "over",
+                "shape",
+                json!({"width": 2.0, "height": 0.01, "center": {"x": 0.0, "y": 1.0}}),
+                json!({"height": 0.0}),
+                "shape/height",
+            ),
+            (
+                "over",
+                "shape",
+                json!({"kind": "band"}),
+                json!({"center": {"x": 1.1, "y": 0.5}}),
+                "shape/center/x",
+            ),
+            (
+                "over",
+                "key",
+                json!({"color": "#0000FF", "smooth": 1.0}),
+                json!({"similarity": 1.5}),
+                "key/similarity",
+            ),
+            ("over", "clean", json!(1.0), json!(1.1), "clean"),
+            (
+                "over",
+                "anim",
+                json!({"seconds": 3.0, "loop_seconds": 0.2}),
+                json!({"seconds": 0.05}),
+                "anim/seconds",
+            ),
+            (
+                "over",
+                "anim",
+                json!({"seconds": 0.1, "loop_seconds": 10.0}),
+                json!({"loop_seconds": 10.5}),
+                "anim/loop_seconds",
+            ),
+            ("text-1", "anim_secs", json!(3.0), json!(3.1), "anim_secs"),
+            ("text-1", "group", json!("a"), json!("  "), "group"),
+        ] {
+            let patch = |value: &serde_json::Value| json!({"op": "patch", "item": item, "patch": {field: value}});
+            let mut p = base.clone();
+            change(&mut p, patch(&inside)).unwrap_or_else(|e| panic!("{field} {inside}: {e:#}"));
+            let before = p.clone();
+            let error = format!("{:#}", change(&mut p, patch(&outside)).unwrap_err());
+            let (ti, ii) = p.find(item).unwrap();
+            let at = format!("at /tracks/{ti}/items/{ii}/{pointer}: ");
+            assert!(error.contains(&at), "{field} {outside}: {error}");
+            assert_eq!(p, before);
+        }
+        let mut p = base.clone();
+        let blur =
+            json!({"op": "set", "path": "/canvas/backdrop", "value": {"blur": {"amount": 2.0}}});
+        let error = format!("{:#}", change(&mut p, blur).unwrap_err());
+        assert!(
+            error.contains("at /canvas/backdrop/blur/amount: "),
+            "{error}"
+        );
+        // `heard` switches an overlay clip's sound on; anywhere else it would mean nothing.
+        for item in ["clip-1", "clip-4"] {
+            let heard = json!({"op": "patch", "item": item, "patch": {"heard": true}});
+            let error = format!("{:#}", change(&mut p, heard).unwrap_err());
+            assert!(error.contains("/heard: "), "{error}");
+        }
+        let blend = json!({"op": "patch", "item": "clip-1", "patch": {"blend": "screen"}});
+        let error = format!("{:#}", change(&mut p, blend).unwrap_err());
+        assert!(error.contains("/tracks/0/items/0/blend: "), "{error}");
+    }
+
+    #[test]
+    fn locked_tracks_and_groups_never_stop_an_op() {
+        use serde_json::json;
+        let mut p = format_5_base();
+        for op in [
+            json!({"op": "set", "path": "/tracks/1/locked", "value": true}),
+            json!({"op": "patch", "item": "over", "patch": {"group": "g", "heard": true}}),
+            json!({"op": "move", "item": "over", "start": 4.0}),
+            json!({"op": "cut_range", "from": 1.0, "to": 2.0}),
+            json!({"op": "duplicate", "item": "over"}),
+        ] {
+            change(&mut p, op.clone()).unwrap_or_else(|error| panic!("{op}: {error:#}"));
+        }
+        let [over, copy] = p.tracks[1].items.as_slice() else {
+            panic!("{:?}", p.tracks[1].items);
+        };
+        assert_eq!((over.start, over.group.as_deref()), (3.0, Some("g")));
+        assert_eq!(copy.group, None, "a copy does not move with the original");
+        // On the main track the clip plays its sound anyway, so the switch does not block a move.
+        change(
+            &mut p,
+            json!({"op": "move", "item": "over", "track": "main"}),
+        )
+        .unwrap();
+        assert!(!p.item("over").unwrap().clip().unwrap().heard);
+        change(&mut p, json!({"op": "delete", "item": "over"})).unwrap();
     }
 
     #[test]

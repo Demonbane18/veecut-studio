@@ -26,6 +26,8 @@ pub(crate) struct FrameReq {
     /// Picture size the framing is computed for (the clip asset's size).
     pub src_w: u32,
     pub src_h: u32,
+    /// The part of the source picture to frame, in source pixels (x, y, width, height).
+    pub crop: Option<(u32, u32, u32, u32)>,
     pub src_t: f64,
     pub src_out: f64,
     pub speed: f64,
@@ -65,7 +67,9 @@ fn framing_filter(req: &FrameReq, crop: Option<(u32, u32, u32, u32)>, info: Pict
             )
         }
         Fit::Contain => format!(
-            "{stretch}scale={}:{}:force_original_aspect_ratio=decrease:flags={},{}pad={}:{}:(ow-iw)/2:(oh-ih)/2:color=0x{:02X}{:02X}{:02X}{},setsar=1",
+            "{stretch}{}scale={}:{}:force_original_aspect_ratio=decrease:flags={},{}pad={}:{}:(ow-iw)/2:(oh-ih)/2:color=0x{:02X}{:02X}{:02X}{},setsar=1",
+            crop.map(|(x, y, w, h)| format!("crop={w}:{h}:{x}:{y},"))
+                .unwrap_or_default(),
             req.dec_w,
             req.dec_h,
             media::TO_RGB,
@@ -103,6 +107,8 @@ enum FocusMap {
         scale: f64,
         src_w: f64,
         src_h: f64,
+        /// The part of the source drawn at (`ox`, `oy`), in source pixels.
+        crop: CropRect,
     },
 }
 
@@ -123,9 +129,10 @@ impl FocusMap {
                 scale,
                 src_w,
                 src_h,
+                crop,
             } => (
-                ox + focus.x as f64 * src_w * scale,
-                oy + focus.y as f64 * src_h * scale,
+                ox + (focus.x as f64 * src_w - crop.x) * scale,
+                oy + (focus.y as f64 * src_h - crop.y) * scale,
             ),
         }
     }
@@ -182,7 +189,7 @@ impl VideoDecoder {
             Frames::From {
                 speed: req.speed,
                 fps: req.fps,
-                len: (req.src_out - req.src_t).max(req.speed / req.fps).max(0.04),
+                len: req.src_out - req.src_t,
             }
         };
         media::picture_args(&mut cmd, &req.path, req.src_t, frames, filter);
@@ -311,6 +318,8 @@ struct Slot {
     h: u32,
     map: FocusMap,
     origin: f64,
+    /// Source second its decoder reads up to.
+    until: f64,
     step: f64,
     next_i: u64,
     has_frame: bool,
@@ -376,10 +385,13 @@ impl DecoderPool {
         dest_h: u32,
         dest: &mut Vec<u8>,
     ) -> Result<bool> {
-        self.fill_with_bounds(req, scale, focus, dest_w, dest_h, dest, None)
+        let (alpha, _) = self.fill_framed(req, scale, focus, dest_w, dest_h, dest)?;
+        Ok(alpha)
     }
 
-    pub(super) fn fill_with_bounds(
+    /// [`Self::fill`], also saying where in `dest` the source picture landed, in fractions of
+    /// it: less than the whole of it between letterbox bars, None without a frame.
+    pub(super) fn fill_framed(
         &mut self,
         req: &FrameReq,
         scale: f32,
@@ -387,8 +399,7 @@ impl DecoderPool {
         dest_w: u32,
         dest_h: u32,
         dest: &mut Vec<u8>,
-        bounds: Option<&std::cell::Cell<Option<Rect>>>,
-    ) -> Result<bool> {
+    ) -> Result<(bool, Option<Rect>)> {
         let started = Instant::now();
         let key = slot_key(req);
         let idx = if let Some(i) = self.slots.iter().position(|s| s.key == key) {
@@ -407,26 +418,23 @@ impl DecoderPool {
             math::zoom_window(req.dec_w as f64, req.dec_h as f64, scale as f64, fx, fy);
         let slot = &self.slots[idx];
         let alpha = slot.alpha || !slot.has_frame;
-        if let Some(bounds) = bounds {
-            let fitted = match slot.map {
-                FocusMap::Cover { .. } => Rect::FULL,
-                FocusMap::Contain {
-                    ox,
-                    oy,
-                    scale,
-                    src_w,
-                    src_h,
-                } => Rect {
-                    x: ((ox - x) / w) as f32,
-                    y: ((oy - y) / h) as f32,
-                    w: (src_w * scale / w) as f32,
-                    h: (src_h * scale / h) as f32,
-                },
-            };
-            bounds.set(slot.has_frame.then_some(fitted));
-        }
+        let content = slot.has_frame.then(|| match slot.map {
+            FocusMap::Cover { .. } => Rect::FULL,
+            FocusMap::Contain {
+                ox,
+                oy,
+                scale,
+                crop,
+                ..
+            } => Rect {
+                x: ((ox - x) / w) as f32,
+                y: ((oy - y) / h) as f32,
+                w: (crop.w * scale / w) as f32,
+                h: (crop.h * scale / h) as f32,
+            },
+        });
         self.blit_zoom(idx, x, y, w, h, dest_w, dest_h, dest)?;
-        Ok(alpha)
+        Ok((alpha, content))
     }
 
     /// Playback and export read on; a scrub may jump anywhere next, so it reads only one ahead.
@@ -469,6 +477,7 @@ impl DecoderPool {
             h: req.dec_h,
             map,
             origin: req.src_t,
+            until: req.src_out,
             step,
             next_i: 0,
             has_frame: req.image,
@@ -495,8 +504,13 @@ impl DecoderPool {
         let next = self.slots[idx].next_i as i64;
         let frame_bytes = self.slots[idx].w as usize * self.slots[idx].h as usize * 4;
         let max_skip: i64 = if frame_bytes > 4_000_000 { 3 } else { 12 };
-        // A draft's pictures are early by up to a keyframe gap; an exact frame starts over.
-        let usable = self.draft || !self.slots[idx].draft;
+        // A draft's pictures are early by up to a keyframe gap; an exact frame starts over. So does
+        // a clip that was made longer since, whose decoder stops at the old end, and one that was
+        // made shorter, whose decoder goes on past the new one.
+        let (until, end) = (self.slots[idx].until, req.src_out);
+        let usable = (self.draft || !self.slots[idx].draft)
+            && req.src_t <= until + 1e-6
+            && (until <= end + 1e-6 || req.src_t + step <= end);
         if usable && self.slots[idx].has_frame && want == next - 1 {
             return Ok(());
         }
@@ -517,6 +531,7 @@ impl DecoderPool {
         slot.dec = Some(dec);
         slot.map = map;
         slot.origin = req.src_t;
+        slot.until = req.src_out;
         slot.step = req.speed / req.fps.max(1.0);
         slot.next_i = 0;
         slot.has_frame = false;
@@ -635,8 +650,51 @@ fn pull(slot: &mut Slot) -> Result<bool> {
     Ok(false)
 }
 
-/// The map from source points to the decoded picture, and the source window ffmpeg crops for
-/// `Fit::Cover` (None for `Fit::Contain`). Shared by decoding and by caption placement, so the
+/// A [`Clip::crop`] in pixels of a `src_w` x `src_h` source.
+pub(crate) fn source_crop(r: Rect, src_w: u32, src_h: u32) -> (u32, u32, u32, u32) {
+    let side = |from: f32, len: f32, full: u32| {
+        let full = full.max(2);
+        let len = ((len * full as f32).round() as u32).clamp(2, full);
+        (((from * full as f32).round() as u32).min(full - len), len)
+    };
+    let (x, w) = side(r.x, r.w, src_w);
+    let (y, h) = side(r.y, r.h, src_h);
+    (x, y, w, h)
+}
+
+/// The cropped part of the source in pixels, and `focus` as fractions of that part.
+fn within_crop(
+    crop: Option<(u32, u32, u32, u32)>,
+    src_w: u32,
+    src_h: u32,
+    focus: Point,
+) -> (CropRect, f64, f64) {
+    let (fx, fy) = (focus.x as f64, focus.y as f64);
+    let Some((x, y, w, h)) = crop else {
+        let all = CropRect {
+            x: 0.0,
+            y: 0.0,
+            w: src_w as f64,
+            h: src_h as f64,
+        };
+        return (all, fx, fy);
+    };
+    let part = CropRect {
+        x: x as f64,
+        y: y as f64,
+        w: w as f64,
+        h: h as f64,
+    };
+    let inside = |at: f64, from: f64, len: f64| ((at - from) / len).clamp(0.0, 1.0);
+    (
+        part,
+        inside(fx * src_w as f64, part.x, part.w),
+        inside(fy * src_h as f64, part.y, part.h),
+    )
+}
+
+/// The map from source points to the decoded picture, and the source window ffmpeg crops first
+/// (None for an uncropped `Fit::Contain`). Shared by decoding and by caption placement, so the
 /// face a caption avoids is where the picture really draws it.
 fn video_map(
     fit: Fit,
@@ -645,18 +703,14 @@ fn video_map(
     dec_w: u32,
     dec_h: u32,
     focus: Point,
+    crop: Option<(u32, u32, u32, u32)>,
 ) -> (FocusMap, Option<(u32, u32, u32, u32)>) {
+    let (part, fx, fy) = within_crop(crop, src_w, src_h, focus);
     match fit {
         Fit::Cover => {
-            let crop = math::cover_crop(
-                src_w as f64,
-                src_h as f64,
-                dec_w as f64,
-                dec_h as f64,
-                focus.x as f64,
-                focus.y as f64,
-            );
-            let px = math::crop_px(crop, src_w, src_h);
+            let window = math::cover_crop(part.w, part.h, dec_w as f64, dec_h as f64, fx, fy);
+            let (x, y, w, h) = math::crop_px(window, part.w as u32, part.h as u32);
+            let px = (x + part.x as u32, y + part.y as u32, w, h);
             let map = FocusMap::Cover {
                 crop: CropRect {
                     x: px.0 as f64,
@@ -670,32 +724,47 @@ fn video_map(
             (map, Some(px))
         }
         Fit::Contain => {
-            let scale =
-                (dec_w as f64 / src_w.max(1) as f64).min(dec_h as f64 / src_h.max(1) as f64);
-            let iw = src_w as f64 * scale;
-            let ih = src_h as f64 * scale;
+            let scale = (dec_w as f64 / part.w.max(1.0)).min(dec_h as f64 / part.h.max(1.0));
             let map = FocusMap::Contain {
-                ox: (dec_w as f64 - iw) * 0.5,
-                oy: (dec_h as f64 - ih) * 0.5,
+                ox: (dec_w as f64 - part.w * scale) * 0.5,
+                oy: (dec_h as f64 - part.h * scale) * 0.5,
                 scale,
                 src_w: src_w as f64,
                 src_h: src_h as f64,
+                crop: part,
             };
-            (map, None)
+            (map, crop)
         }
     }
 }
 
 fn video_framing(req: &FrameReq, info: Picture) -> (FocusMap, String) {
     let (map, crop) = video_map(
-        req.fit, req.src_w, req.src_h, req.dec_w, req.dec_h, req.focus,
+        req.fit, req.src_w, req.src_h, req.dec_w, req.dec_h, req.focus, req.crop,
     );
     (map, framing_filter(req, crop, info))
 }
 
+/// Left, top, width and height of the source pixels that fill a `size` picture of `clip` before any
+/// zoom: inside its crop, around its focus.
+pub(crate) fn source_window(clip: &Clip, src: (u32, u32), size: (u32, u32)) -> [u32; 4] {
+    let (_, window) = video_map(
+        clip.fit,
+        src.0,
+        src.1,
+        size.0,
+        size.1,
+        clip.focus.unwrap_or(Point::CENTER),
+        clip.crop.map(|r| source_crop(r, src.0, src.1)),
+    );
+    let (x, y, w, h) = window.unwrap_or((0, 0, src.0, src.1));
+    [x, y, w, h]
+}
+
 /// Where `r`, a rectangle of the source picture (fractions of the source), lands on the canvas
 /// (fractions of the canvas) when `clip` is `local` seconds into its item: the same crop, focus
-/// and zoom window `DecoderPool::fill` draws with. The result may reach past the canvas edges.
+/// and zoom window `DecoderPool::fill` draws with, turned and mirrored like it. The result may reach
+/// past the canvas edges.
 pub fn canvas_rect(
     clip: &Clip,
     src: (u32, u32),
@@ -705,6 +774,7 @@ pub fn canvas_rect(
     r: Rect,
 ) -> Rect {
     let (scale, view) = math::view_at(clip, local, duration);
+    let canvas = math::lying(clip, canvas);
     let (dec_w, dec_h) = math::decode_size(clip, canvas.0, canvas.1);
     let (map, _) = video_map(
         clip.fit,
@@ -713,6 +783,7 @@ pub fn canvas_rect(
         dec_w,
         dec_h,
         clip.focus.unwrap_or(Point::CENTER),
+        clip.crop.map(|r| source_crop(r, src.0, src.1)),
     );
     let (dw, dh) = (dec_w as f64, dec_h as f64);
     let (fx, fy) = map.pixel(view, dw, dh);
@@ -723,12 +794,13 @@ pub fn canvas_rect(
     };
     let (x0, y0) = corner(r.x, r.y);
     let (x1, y1) = corner(r.x + r.w, r.y + r.h);
-    Rect {
+    let seen = Rect {
         x: x0,
         y: y0,
         w: x1 - x0,
         h: y1 - y0,
-    }
+    };
+    math::mirrored(math::turned(seen, clip.turn), clip)
 }
 
 fn frame_image(req: &FrameReq) -> Result<(Vec<u8>, FocusMap)> {
@@ -758,16 +830,13 @@ fn frame_image(req: &FrameReq) -> Result<(Vec<u8>, FocusMap)> {
     let opts = ResizeOptions::new()
         .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear))
         .use_alpha(true);
+    let (part, fx, fy) = within_crop(req.crop, gw, gh, req.focus);
     match req.fit {
         Fit::Cover => {
-            let crop = math::cover_crop(
-                gw as f64,
-                gh as f64,
-                req.dec_w as f64,
-                req.dec_h as f64,
-                req.focus.x as f64,
-                req.focus.y as f64,
-            );
+            let mut crop =
+                math::cover_crop(part.w, part.h, req.dec_w as f64, req.dec_h as f64, fx, fy);
+            crop.x += part.x;
+            crop.y += part.y;
             let mut dst = Image::new(req.dec_w, req.dec_h, PixelType::U8x4);
             let px_crop = opts.crop(crop.x * kx, crop.y * ky, crop.w * kx, crop.h * ky);
             resizer
@@ -781,12 +850,17 @@ fn frame_image(req: &FrameReq) -> Result<(Vec<u8>, FocusMap)> {
             Ok((dst.into_vec(), map))
         }
         Fit::Contain => {
-            let scale = (req.dec_w as f64 / gw as f64).min(req.dec_h as f64 / gh as f64);
-            let iw = ((gw as f64 * scale).round() as u32).clamp(1, req.dec_w);
-            let ih = ((gh as f64 * scale).round() as u32).clamp(1, req.dec_h);
+            let scale = (req.dec_w as f64 / part.w).min(req.dec_h as f64 / part.h);
+            let iw = ((part.w * scale).round() as u32).clamp(1, req.dec_w);
+            let ih = ((part.h * scale).round() as u32).clamp(1, req.dec_h);
             let mut fitted = Image::new(iw, ih, PixelType::U8x4);
+            let fitted_opts = if req.crop.is_some() {
+                opts.crop(part.x * kx, part.y * ky, part.w * kx, part.h * ky)
+            } else {
+                opts
+            };
             resizer
-                .resize(&src, &mut fitted, &opts)
+                .resize(&src, &mut fitted, &fitted_opts)
                 .map_err(|e| anyhow!("scaling image {} failed: {e}", req.path.display()))?;
             // Pictures with transparency get clear bars, like videos with an alpha plane.
             let clear = raw.iter().skip(3).step_by(4).any(|&a| a != 255);
@@ -801,6 +875,7 @@ fn frame_image(req: &FrameReq) -> Result<(Vec<u8>, FocusMap)> {
                 scale,
                 src_w: gw as f64,
                 src_h: gh as f64,
+                crop: part,
             };
             Ok((framed, map))
         }
@@ -830,11 +905,12 @@ fn slot_key(req: &FrameReq) -> String {
     // Video clips of the same file still need their own decoder (crossfade). Images share one.
     let id = if req.image { "" } else { req.id.as_str() };
     format!(
-        "{id}|{}|{}|{}x{}|{:.5}|{:.5}|{}x{}|{}|{:.4},{:.4}|{:02X}{:02X}{:02X}",
+        "{id}|{}|{}|{}x{}|{:?}|{:.5}|{:.5}|{}x{}|{}|{:.4},{:.4}|{:02X}{:02X}{:02X}",
         req.path.display(),
         req.image as u8,
         req.src_w,
         req.src_h,
+        req.crop,
         req.speed,
         req.fps,
         req.dec_w,
@@ -886,6 +962,7 @@ mod tests {
                 image: true,
                 src_w: 1280,
                 src_h: 720,
+                crop: None,
                 src_t: 0.0,
                 src_out: 1.0,
                 speed: 1.0,
@@ -948,6 +1025,7 @@ mod tests {
                 image: true,
                 src_w: 2,
                 src_h: 2,
+                crop: None,
                 src_t: 0.0,
                 src_out: 1.0,
                 speed: 1.0,
@@ -1003,6 +1081,33 @@ mod tests {
         clip.zooms[0].at = 3.0;
         let before = canvas_rect(&clip, src, canvas, 1.0, 4.0, face);
         assert!((before.y - 0.3).abs() < 1e-3);
+        // Filmed on its side and turned upright, all of the picture is there, and what was near
+        // the top is at the right.
+        let mut clip = Clip::new("a", 0.0);
+        clip.turn = 1;
+        let near = |a: Rect, b: [f32; 4]| {
+            let a = [a.x, a.y, a.w, a.h];
+            let off = a
+                .iter()
+                .zip(b)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max);
+            assert!(off < 2e-3, "{a:?} is not {b:?}");
+        };
+        near(
+            canvas_rect(&clip, src, canvas, 1.0, 4.0, face),
+            [0.5, 0.45, 0.2, 0.1],
+        );
+        clip.flip_x = true;
+        near(
+            canvas_rect(&clip, src, canvas, 1.0, 4.0, face),
+            [0.3, 0.45, 0.2, 0.1],
+        );
+        (clip.turn, clip.flip_x) = (3, false);
+        near(
+            canvas_rect(&clip, src, canvas, 1.0, 4.0, face),
+            [0.3, 0.45, 0.2, 0.1],
+        );
     }
 
     /// Makes `out` with ffmpeg from `args`, split at spaces.
@@ -1019,6 +1124,7 @@ mod tests {
             image: false,
             src_w: 64,
             src_h: 36,
+            crop: None,
             src_t: t,
             src_out: t + 1.0,
             speed: 1.0,
@@ -1182,6 +1288,18 @@ mod tests {
         }
         let thumb = media::frame_rgba(&still, 3.0, 64).unwrap();
         assert!(thumb.get_pixel(32, 18)[0] > 200, "the thumbnail is early");
+        // A picture has no time: whatever is asked for gives the same one, in every format.
+        for name in ["photo.jpg", "photo.png"] {
+            let photo = dir.path().join(name);
+            let red = image::Rgb([230, 20, 20]);
+            image::RgbImage::from_pixel(64, 36, red)
+                .save(&photo)
+                .unwrap();
+            for t in [0.0, 2.0] {
+                let px = *media::frame_rgba(&photo, t, 64).unwrap().get_pixel(32, 18);
+                assert!(px[0] > 200 && px[2] < 60, "{name} at {t}: {px:?}");
+            }
+        }
     }
 
     /// A cut between two source frames ends on the frame before its out point, not on the first

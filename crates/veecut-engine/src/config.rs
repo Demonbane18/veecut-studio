@@ -26,6 +26,8 @@ pub struct Config {
     pub skills: SkillsConfig,
     pub agent: AgentConfig,
     pub transcribe: TranscribeConfig,
+    pub speak: SpeakConfig,
+    pub voices: VoicesConfig,
     pub studio: StudioConfig,
     pub higgsfield: HiggsfieldConfig,
 }
@@ -208,15 +210,40 @@ impl Default for TranscribeConfig {
     }
 }
 
+/// Voice-over defaults.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpeakConfig {
+    /// `[speak] voice = "Ximena"`: the voice for every script in a language it speaks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
+}
+
+/// Who may use voices that cost money.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoicesConfig {
+    /// Lets an agent use the voices of a service with the person's key, which get the script and
+    /// may charge for it. Off, it has the free ones: nothing proves to VeeCut that a person chose
+    /// the voice an agent names.
+    pub agents_may_pay: bool,
+}
+
 /// Studio's own settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StudioConfig {
-    /// Shows the Guide tab and its status-bar line: six steps from a recording to an exported
-    /// video. "Hide the guide" turns it off.
+    /// Opens First steps on a new draft: six steps from a recording to an exported video. "Don't
+    /// show again" turns it off; the help menu keeps it.
     pub guide: bool,
     /// How large Studio draws its text and controls.
     pub text_size: TextSize,
+    /// Draws every move where it ends. None follows the system's setting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reduce_motion: Option<bool>,
+    /// Actions the prompt box no longer suggests by itself, by id: "Don't suggest this".
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_suggested: Vec<String>,
 }
 
 impl Default for StudioConfig {
@@ -224,6 +251,8 @@ impl Default for StudioConfig {
         StudioConfig {
             guide: true,
             text_size: TextSize::default(),
+            reduce_motion: None,
+            not_suggested: Vec::new(),
         }
     }
 }
@@ -397,12 +426,16 @@ pub(crate) fn dotenv_is_ours(root: &Path) -> bool {
 }
 
 /// The provider keys `load_dotenv` reads and `save_key` writes.
-const DOTENV_KEYS: [&str; 5] = [
+const DOTENV_KEYS: [&str; 7] = [
     "GROQ_API_KEY",
     "PEXELS_API_KEY",
     "PIXABAY_API_KEY",
     "FREESOUND_API_KEY",
     "GITHUB_TOKEN",
+    // Not GEMINI_API_KEY: Gemini CLI reads that name from the workspace `.env` and would then bill
+    // its own work to it.
+    "GEMINI_VOICE_KEY",
+    "ELEVENLABS_API_KEY",
 ];
 
 struct Key {
@@ -956,6 +989,8 @@ UNCLOSED="oops
         "PIXABAY_API_KEY",
         "FREESOUND_API_KEY",
         "GITHUB_TOKEN",
+        "GEMINI_VOICE_KEY",
+        "ELEVENLABS_API_KEY",
     ];
     const DOTENV_PROCESS_KEYS: &[&str] = &[
         "VEECUT_HIGGSFIELD",

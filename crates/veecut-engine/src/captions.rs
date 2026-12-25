@@ -14,6 +14,8 @@ use crate::voices;
 /// Prefer a page break after a pause longer than this.
 const PAUSE: f64 = 0.4;
 pub(crate) const MIN_PAGE: f64 = 0.6;
+/// How long a page stays on screen after its last word.
+pub(crate) const TAIL: f64 = 0.3;
 /// The lines most pages have at the most.
 pub(crate) const ROWS: usize = MAX_ROWS - 1;
 

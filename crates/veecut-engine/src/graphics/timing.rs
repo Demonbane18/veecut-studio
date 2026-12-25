@@ -1,4 +1,4 @@
-use crate::captions::{MIN_PAGE, word_lead};
+use crate::captions::{MIN_PAGE, TAIL, word_lead};
 use crate::project::{Anim, Animate, CaptionMode, Item, ItemBody, LoopAnim, Word};
 use crate::render::math::Pose;
 
@@ -14,7 +14,7 @@ pub(super) fn page_span(
     let tail = if mode == CaptionMode::Reveal {
         0.0
     } else {
-        0.3
+        TAIL
     };
     let end = (item.start + words.last()?.end + tail).max(start + MIN_PAGE);
     Some((start, end))

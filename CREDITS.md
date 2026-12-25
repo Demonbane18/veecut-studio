@@ -129,7 +129,7 @@ The smoothing in `crates/veecut-engine/src/render/skin.rs` is a guided filter af
 
 Asis, O. P. (2026). *Offline Filipino Speech on iOS with Quantized VoxCPM2* [Preprint]. Zenodo. https://doi.org/10.5281/zenodo.24022272
 
-The Gemini and ElevenLabs voices run at Google and ElevenLabs with the user's own key and under their terms. ElevenLabs' free plan asks for a credit and allows no commercial use. Higgsfield's voices, songs and sounds are made by its service for the user's own credits under [its terms](https://higgsfield.ai/terms-of-use-agreement); nothing of them is bundled.
+The Gemini and ElevenLabs voices run at Google and ElevenLabs with the user's own key and under their terms. ElevenLabs' free plan asks for a credit and allows no commercial use. Higgsfield's voices, songs and sounds are made by its service for the user's own credits under [its terms](https://higgsfield.ai/terms-of-use-agreement). The voices and songs come from ElevenLabs, with [music terms](https://elevenlabs.io/music-terms) of its own, and the sounds from the model `mirelo_text_to_sfx_2`. Nothing of them is bundled.
 
 ## Voice clean-up
 
@@ -168,16 +168,18 @@ Licenses as reported by `cargo metadata --format-version 1`.
 | base64 | 0.23.1 | MIT OR Apache-2.0 | sound to and from the voice programs and services |
 | zip | 2.6.1 | MIT | reading `.zip` skill archives |
 | arboard | 3.7.0 | MIT OR Apache-2.0 | copying a finished video as a file (egui already uses it for text) |
+| objc2 | 0.6.5 | MIT | Quit in the menu of a Mac |
+| objc2-app-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | the same, and the reduce-motion setting of a Mac |
 
 `cargo metadata` lists every other dependency with its license. The macOS and Windows ZIPs carry every license text in `THIRD_PARTY_NOTICES`, written by `scripts/third-party-notices.py`.
 
 ## Not bundled
 
-ffmpeg and ffprobe are separate programs that you install yourself. VeeCut runs them and does not ship them; they come under their own license, which depends on how your build was made. Whisper models are downloaded on first use from the whisper.cpp model repository on Hugging Face into `~/.veecut/models`.
+ffmpeg and ffprobe are separate programs that VeeCut runs and does not ship. You install them yourself, or VeeCut downloads them when you ask it to: for a Mac the builds of [Martin Riedl](https://ffmpeg.martin-riedl.de), for Windows the essentials build of [Gyan Doshi](https://www.gyan.dev/ffmpeg/builds/), both of FFmpeg 9.1 under the GPL, version 3. Their sources are at [ffmpeg.org](https://ffmpeg.org/download.html). Whisper models are downloaded on first use from the whisper.cpp model repository on Hugging Face into `~/.veecut/models`.
 
 ## Found footage
 
-VeeCut bundles no footage. `veecut fetch`, `veecut edit --find` and Studio's Footage tab download files from these providers on request, under each provider's terms:
+VeeCut bundles no footage. `veecut fetch`, `veecut edit --find`, and the searches under **Media > Stock** and **Audio** in the app download files from these providers on request, under each provider's terms:
 
 - NASA Image and Video Library: NASA's media usage guidelines (https://www.nasa.gov/nasa-brand-center/images-and-media/). NASA's own media is public domain; files credited to others are flagged.
 - Wikimedia Commons: each file has its own licence.

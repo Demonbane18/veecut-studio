@@ -1079,7 +1079,7 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
 - An action that can be about one clip has an input `clips`, `all` or `this`. Left out, it means the
   selected clips, and the whole video when nothing is selected; `Edit::chosen` in `clips.rs` is the
   one place that decides it. With `from` and `to` the clip is split there first (`Edit::isolate`).
-- Freeze, reverse, ramp, steady, follow, a clip's own sound and the beat are [`derive`](#derive); an
+- Freeze, reverse, ramp, steady, follow, a clip's own sound and the beat are [`derive`](#derive-the-clip-tools); an
   action only picks the clips. Over several clips the ones with nothing to do are skipped.
 - `volume of=everything` moves the loudness the mix is brought to, since a gain on every clip would
   be undone by that.

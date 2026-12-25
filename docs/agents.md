@@ -6,7 +6,7 @@ VeeCut makes the first cut and lets you edit by hand without any agent. Connect 
 
 Nothing is connected until you choose it. Until then VeeCut starts no agent, not even to check it.
 
-In Studio, open **Connections** in Settings or on the welcome screen. Press **Connect** on a card, read what the agent gets, what it may do and what it costs, then agree. If something is missing or signed out, the card says what to do.
+In Studio, open **Connections** in Settings, the gear at the top right. Press **Connect** on a card, read what the agent gets, what it may do and what it costs, then agree. If something is missing or signed out, the card says what to do.
 
 In a terminal:
 
@@ -212,6 +212,8 @@ If the edit has no transcript yet, press **Add captions** first, or run `veecut 
 
 ## Choose a project
 
-CLI `-p` and MCP `project` accept a slug, project folder or `project.json` path. The name alone (`-p my-edit` for `my-edit-2026-12-11`) works when only one project carries it. When nothing is called that, VeeCut names the projects that fit, or those there are; `veecut status` lists them too. Leave it out to use the most recently changed project.
+CLI `-p` and MCP `project` accept a slug, project folder or `project.json` path. The name alone (`-p my-edit` for `my-edit-2026-12-11`) works when only one project carries it. When nothing is called that, VeeCut names the projects that fit, or those there are; `veecut status` lists them too. Without `-p`, VeeCut uses the most recently changed project.
+
+`veecut status` leaves out the words of the captions, so that an agent can read it for a long video. `--captions` adds them.
 
 CLI `-p` works before or after the subcommand, and an existing project path can find its workspace from outside it. An explicit `--workspace` takes precedence, and MCP stays in its server workspace. Paths cannot escape the selected workspace. MCP exposes `transcript_search` and `cut_phrase` with `phrase`, plus optional `occurrence` for the cut. With `voices` and `say` an agent adds a voice-over; a voice that still needs a download makes it ask you first. The [command line reference](architecture.md#command-line-veecut) lists every command and MCP tool.

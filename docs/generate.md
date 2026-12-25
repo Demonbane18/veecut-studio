@@ -23,7 +23,7 @@ Open **Media > Generate**. Choose Picture or Video, describe it and press **See 
 
 - **Audio > AI voice** lists the voices of your account under **Higgsfield**, after the free ones. Choose one, press **See the price**, then **Read it, 0.3 credits**. They read every language the free voices do, and get numbers and prices written out as words. Higgsfield gives no samples, and VeeCut never spends credits on one, so try a voice on a short sentence first.
 - **Audio > Music > Make a song** and **Audio > Sounds > Make a sound** open a small form: what it should be, how long, and for a song **No singing**, which is on. A song is as long as your video unless you change that, and plays under the whole edit. A sound goes in at the playhead. You can go on editing meanwhile, and one Undo takes it out.
-- **Stop** and closing VeeCut stop the waiting, not the job. It is paid for, so the end of the list then offers **Look again**.
+- **Stop** and closing VeeCut stop the waiting, not the job. It is paid for, so the end of the list then offers **Look again**, or **Add it** when it is finished.
 - On the first screen, choose one of these voices for a script. VeeCut asks with the price before it reads.
 - Typing "make a song about my cat", "gawa ka ng kanta tungkol sa pusa ko" or "use a Higgsfield voice" opens the form with your words in it. Typing never spends anything.
 

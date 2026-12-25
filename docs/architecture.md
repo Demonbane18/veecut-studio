@@ -1087,7 +1087,10 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
   `recipes::go_on` takes the background, the music and the end card along.
 - `change_voice` and `say_instead` (`reading.rs`) read the script again. `timemap::reshape` moves
   captions, pictures and titles from the beginning of each old word to that of the new one. A voice that
-  costs money is only taken by its name. A script of 22 s took 14 s, one changed sentence 5 s.
+  costs money is only taken by its name. A script of 22 s took 14 s, one changed sentence 5 s. The
+  transcript of the old reading stays as it is, so undo brings back the words with the voice.
+- `end_card` on a video without a camera whose captions have no room beside the card comes after the last
+  word, and `go_on` makes the video that much longer.
 - `voice_over` returns `speak::NeedsDownload` unless its input `download` is `yes`. Ask the person,
   then run it again with that. `veecut do --download` and `download: true` over MCP set it.
 - `save_sound` writes a file to `outbox/` and leaves the project alone.
@@ -2217,7 +2220,8 @@ Video pictures start at `past_opening` (max of 10 % and min(10 s, 25 %)) and `li
 past starts whose middle frame is 95 % under 10 % luma. Each picture is an overlay clip on `broll`, muted, with a
 `grade` chosen from the line's words (warm, mono, cold, teal) or an eight-step rotation (natural 3, teal 2,
 mono 2, warm 1), halftone 0.22 on non-mono stills, vignette 0.35 natural or 0.25, and a Ken Burns push of
-5.5 % per second capped at 1.2x. Transitions: tiles (9 frames) on the first picture and every third run,
+5.5 % per second capped at 1.2x. Transitions: none for a picture at 0:00, because the first frame is the
+cover wherever the video is shown, tiles (9 frames) on the first picture otherwise and every third run,
 negative (4) into a line after a 1 s pause, focus (9) at other run starts, glitch (4) on words like
 "broke" or "leaked", whip (4) out of a shot of 1.2 s or more at most every 20 s, flash (1) on every third
 cut inside a run. Captions switch to `reveal` (Inter, 0.057 of the height in 16:9, `ink_on_light`) unless

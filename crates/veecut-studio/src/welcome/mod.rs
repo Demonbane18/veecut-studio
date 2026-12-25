@@ -1141,6 +1141,47 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_script_for_a_paid_voice_asks_with_the_price_before_anyone_reads_it() {
+        const HIGGSFIELD: &str = r#"#!/bin/sh
+echo "$1 $2" >> "$HOME/asked"
+case "$1 $2" in
+"voices list") echo '{"items":[{"id":"v-1","name":"Grady","voice_type":"preset"}]}' ;;
+"model get") echo '{"display_name":"Speech","type":"audio","params":[{"name":"prompt","type":"string"},{"name":"variant","type":"string"},{"name":"voice_id","type":"string"},{"name":"voice_type","type":"string"}]}' ;;
+"generate cost") echo '{"credits":1.05}' ;;
+*) echo 'Error: not now' >&2; exit 1 ;;
+esac
+"#;
+        let test = "a_script_for_a_paid_voice_asks_with_the_price_before_anyone_reads_it";
+        if !crate::services::isolated(module_path!(), test) {
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        std::fs::write(home.join("programs/higgsfield"), HIGGSFIELD).unwrap();
+        let config = "[skills]\nauto_sync_hours = 0\n[higgsfield]\nconnected = true\n";
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let mut screen = Screen::open();
+        let start = &mut screen.studio.start;
+        start.say("Did you know that coffee was once banned in Mecca? It was too much.".into());
+        start.options.voice = Some("higgsfield/grady".into());
+        screen.settle();
+        screen.studio.make_first_cut(None);
+        let began = Instant::now();
+        while screen.studio.start.question.is_none() {
+            let error = &screen.studio.start.error;
+            assert!(error.is_none(), "{error:?}");
+            assert!(began.elapsed() < Duration::from_secs(30), "no price");
+            screen.settle();
+        }
+        screen.settle();
+        assert!(screen.sees("Have Grady read it?") && screen.sees("Read it, 1.05 credits"));
+        screen.click("Not now");
+        assert!(screen.studio.start.question.is_none() && !screen.studio.start.working());
+        let asked = std::fs::read_to_string(home.join("asked")).unwrap();
+        assert!(!asked.contains("generate create"), "{asked}");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_recent_recording_goes_in_the_box_with_one_press() {
         let test = "a_recent_recording_goes_in_the_box_with_one_press";
         if !crate::services::isolated(module_path!(), test) {

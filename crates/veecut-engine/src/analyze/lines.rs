@@ -115,6 +115,17 @@ const MILD: &[&[&str]] = &[
     &["ah"],
     &["hmm"],
     &["ayun"],
+    &["kumbaga"],
+    &["ibig", "sabihin"],
+];
+/// Those of them that go on with what was just said: they explain it, or give in to it.
+const EXPLAINS: &[&[&str]] = &[
+    &["i", "mean"],
+    &["of", "course"],
+    &["like"],
+    &["ayun"],
+    &["kumbaga"],
+    &["ibig", "sabihin"],
 ];
 /// Said with a comma after it, it answers somebody.
 const REPLIES: &[&str] = &[
@@ -253,14 +264,20 @@ fn tokens(text: &str) -> Vec<String> {
 
 /// How many of `tokens` only clear the throat.
 fn mild(tokens: &[String]) -> usize {
-    let mut at = 0;
+    skips(tokens).0
+}
+
+/// [`mild`], and whether one of those words explains the line before: "I mean, he put it together."
+fn skips(tokens: &[String]) -> (usize, bool) {
+    let (mut at, mut explains) = (0, false);
     while let Some(opener) = MILD.iter().find(|opener| {
         let rest = &tokens[at..];
         rest.len() > opener.len() && rest.iter().zip(**opener).all(|(a, b)| a == b)
     }) {
         at += opener.len();
+        explains |= EXPLAINS.contains(opener);
     }
-    at
+    (at, explains)
 }
 
 fn about(token: &str) -> bool {
@@ -280,7 +297,10 @@ pub fn stands_alone(text: &str) -> f64 {
     {
         return 0.0;
     }
-    let skipped = mild(&said);
+    let (skipped, explains) = skips(&said);
+    if explains {
+        return 0.0;
+    }
     let rest: Vec<&str> = said[skipped..].iter().map(String::as_str).collect();
     let [word, next, ..] = rest[..] else {
         return 0.0;
@@ -409,6 +429,7 @@ static ANNOUNCES: LazyLock<Regex> = LazyLock::new(|| {
         |\b(an|this|one) example\b
         |\b(for example|halimbawa)$
         |\b(let me|i'll) (show|explain|tell|give)\b
+        |\bquestion for (you|both)\b
         |\bif you think about\b
         |\bhere's (how|why|what)\b
         |\b(is|are) called\b|\btinatawag na\b
@@ -585,6 +606,11 @@ impl Line {
         let inverted = |pair: &[String]| VERBS.contains(&&*pair[0]) && WHO.contains(&&*pair[1]);
         let wonders = |pair: &[String]| pair[0] == "i" && pair[1] == "wonder";
         self.asks() || (words.get(..2)).is_some_and(|pair| inverted(pair) || wonders(pair))
+    }
+
+    /// "There's an uncertainty." says little without what is around it.
+    pub fn is_brief(&self) -> bool {
+        self.tokens.len() < 4 && !self.asks() && !self.reacts()
     }
 
     /// What the question or the answer is about has to be known: "Was that disappointing for you?"
@@ -816,7 +842,7 @@ impl Talk {
         let pause = line.sentence.start - before.sentence.end;
         let mut new = 0.3 * pause.clamp(0.0, 2.0);
         let first = line.tokens.first().map_or("", String::as_str);
-        let skipped = mild(&line.tokens);
+        let (skipped, explains) = skips(&line.tokens);
         let word = line.tokens.get(skipped).map_or("", String::as_str);
         // "Did it?" goes on with what was said.
         if line.asks() && stands_alone(&line.sentence.text) > 0.0 {
@@ -824,7 +850,7 @@ impl Talk {
         }
         new += if line.reacts() || line.turns() {
             0.35
-        } else if GOES_ON.contains(&first) || LEANS.contains(&word) {
+        } else if GOES_ON.contains(&first) || LEANS.contains(&word) || explains {
             -0.35
         } else if skipped > 0 {
             0.05

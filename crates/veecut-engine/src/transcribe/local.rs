@@ -531,10 +531,17 @@ mod whisper {
                 starts.push((p.at - LAG).clamp(lo, hi.max(lo)));
             }
             for (j, p) in group.iter().enumerate() {
+                let text = String::from_utf8_lossy(&p.bytes).trim().to_string();
+                let (mut start, end) = (starts[j], starts.get(j + 1).copied().unwrap_or(b));
+                // Applause runs into the first word of what is said after it.
+                let most = analyze::longest_word(&text);
+                if end - start > most {
+                    start = (p.at - LAG).clamp(start, (end - need[j]).max(start));
+                }
                 words.push(TranscriptWord {
-                    text: String::from_utf8_lossy(&p.bytes).trim().to_string(),
-                    start: starts[j],
-                    end: starts.get(j + 1).copied().unwrap_or(b),
+                    text,
+                    start,
+                    end: end.min(start + most),
                     confidence: Some(p.probability / p.tokens as f32),
                 });
             }
@@ -619,6 +626,23 @@ mod whisper {
                 "{words:?}"
             );
             assert!(spans(&words[..4], 1.0, 2.6) && spans(&words[4..], 4.0, 4.9));
+        }
+
+        #[test]
+        fn a_word_beside_applause_lasts_no_longer_than_it_takes_to_say() {
+            let pcm = sound(20.0, &[(1.0, 8.0, 0.1), (10.0, 17.0, 0.1)]);
+            // One before the applause of its stretch, one after it.
+            let said = vec![
+                piece("Let's", 1.15),
+                piece("The", 16.1),
+                piece("moon.", 16.4),
+            ];
+            let words = settle(said, &pcm);
+            assert!(
+                (words[0].start - 1.0).abs() < 0.1 && words[0].end < 3.0,
+                "{words:?}"
+            );
+            assert!(words[1].start > 15.5 && words[1].end <= words[2].start + 1e-9);
         }
 
         #[test]

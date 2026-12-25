@@ -85,6 +85,18 @@ pub(crate) fn speaking_time(word: &str) -> f64 {
     (letters as f64 * 0.05).clamp(0.05, 0.3)
 }
 
+/// The most time a word takes to say, also slowly. A speech model can give one word all the applause
+/// around it.
+pub(crate) fn longest_word(word: &str) -> f64 {
+    // "$1,250,000" is ten words.
+    let number = word.chars().any(|c| c.is_ascii_digit());
+    if number {
+        3.0
+    } else {
+        0.5 + 6.0 * speaking_time(word)
+    }
+}
+
 /// Quiet stretches of at least `min_len` seconds, measured in 20 ms windows: (start, end) in
 /// seconds. [`quiet_threshold`] gives a good `threshold_db`.
 pub fn silences(pcm: &[f32], sample_rate: u32, threshold_db: f32, min_len: f64) -> Vec<(f64, f64)> {

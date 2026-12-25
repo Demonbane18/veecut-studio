@@ -76,6 +76,20 @@ pub(super) fn opens(word: &str, next: &str) -> f64 {
     }
 }
 
+/// Whether nobody ends a sentence with `word`: "the", "because", "that's".
+pub(super) fn hangs(word: &str) -> bool {
+    const NEVER: [&str; 34] = [
+        "a", "an", "the", "of", "with", "and", "or", "but", "if", "because", "my", "our", "your",
+        "their", "um", "uh", "it's", "that's", "there's", "here's", "what's", "who's", "he's",
+        "she's", "where's", "how's", "let's", "ang", "ng", "mga", "si", "ni", "kay", "yung",
+    ];
+    let word = word.replace('\u{2019}', "'");
+    NEVER.contains(&word.as_str())
+        || ["'re", "'m", "'ll", "'ve", "'d"]
+            .iter()
+            .any(|end| word.ends_with(end))
+}
+
 /// Cuts `from..to` where a new sentence most likely begins, and what is left again, until no piece
 /// is long or nothing sounds like a beginning.
 fn split(words: &[TranscriptWord], from: usize, to: usize, cuts: &mut Vec<usize>) {
@@ -88,18 +102,18 @@ fn split(words: &[TranscriptWord], from: usize, to: usize, cuts: &mut Vec<usize>
         "i", "we", "you", "it", "they", "he", "she", "there", "then", "so", "if", "when", "this",
         "that", "the", "what", "i'm", "we're", "it's", "you'll", "we'll", "i'll",
     ];
-    /// No sentence ends with one of these.
-    const OPEN: [&str; 60] = [
-        "a", "an", "the", "of", "to", "in", "on", "at", "for", "with", "and", "or", "but", "so",
-        "if", "that", "is", "are", "was", "were", "we", "i", "you", "they", "he", "she", "we're",
-        "i'm", "going", "gonna", "can", "could", "will", "would", "has", "have", "had", "just",
-        "my", "our", "your", "their", "by", "from", "when", "which", "who", "what", "because",
-        "be", "not", "very", "um", "uh", "ang", "ng", "sa", "mga", "yung", "si",
+    /// A sentence goes on after one of these more often than it ends.
+    const OPEN: [&str; 38] = [
+        "to", "in", "on", "at", "for", "so", "that", "is", "are", "was", "were", "we", "i", "you",
+        "they", "he", "she", "going", "gonna", "can", "could", "will", "would", "has", "have",
+        "had", "just", "by", "from", "when", "which", "who", "what", "be", "been", "not", "very",
+        "sa",
     ];
     /// Nor begins with one of these as often as it goes on with it.
-    const INSIDE: [&str; 15] = [
+    const INSIDE: [&str; 27] = [
         "to", "of", "on", "in", "within", "that", "which", "who", "at", "by", "from", "with",
-        "for", "as", "than",
+        "for", "as", "than", "going", "gonna", "be", "been", "being", "is", "are", "was", "were",
+        "has", "had", "not",
     ];
     if to - from <= PIECE {
         return;
@@ -117,7 +131,7 @@ fn split(words: &[TranscriptWord], from: usize, to: usize, cuts: &mut Vec<usize>
             opens(&first, &next)
         };
         let hyphen = words[at - 1].text.ends_with(['-', '–']) || words[at].text.starts_with('-');
-        if begins < 0.3 && pause < PAUSE || hyphen {
+        if begins < 0.3 && pause < PAUSE || hyphen || hangs(&word(at - 1)) {
             continue;
         }
         let mut good = 0.9 * pause.min(1.2) + begins;
@@ -136,5 +150,42 @@ fn split(words: &[TranscriptWord], from: usize, to: usize, cuts: &mut Vec<usize>
         cuts.push(at);
         split(words, from, at, cuts);
         split(words, at, to, cuts);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stretch_is_not_taken_apart_after_a_word_nobody_ends_with() {
+        let text = "so we're building and we're still doing it right now we're building the timeline \
+            that's going to include just operating the systems and learning how the crew will use \
+            them on the way there";
+        let mut at = 0.0;
+        let words = text.split_whitespace().map(|word| {
+            // He looks for words after "that's".
+            at += if word == "going" { 1.4 } else { 0.3 };
+            TranscriptWord {
+                text: word.into(),
+                start: at,
+                end: at + 0.25,
+                confidence: None,
+            }
+        });
+        let words: Vec<TranscriptWord> = words.collect();
+        let whole = Sentence {
+            first: 0,
+            end_word: words.len(),
+            start: words[0].start,
+            end: words[words.len() - 1].end,
+            text: text.into(),
+        };
+        let pieces = apart(&words, whole);
+        let ends: Vec<&str> = (pieces.iter())
+            .filter_map(|piece| piece.text.split(' ').next_back())
+            .collect();
+        assert!(ends.iter().all(|end| !hangs(&clean_token(end))), "{ends:?}");
+        assert!(pieces.len() > 1, "{ends:?}");
     }
 }

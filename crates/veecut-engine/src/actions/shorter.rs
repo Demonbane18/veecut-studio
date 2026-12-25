@@ -41,6 +41,8 @@ struct Unit {
     stays: bool,
     /// When the question it belongs to begins, in a conversation.
     asked: Option<f64>,
+    /// So far that question has no answer that says something.
+    owes: bool,
     /// When it was last said what it points at.
     named: Option<f64>,
 }
@@ -434,6 +436,11 @@ fn lines(
     let opens = |at: usize| openings.contains(&at);
     let lesson = kind == VideoKind::Tutorial;
     let mut asked = None;
+    // Sentences and words since the last question. One of these says something: "It is hard to
+    // describe." does not.
+    const LINES: usize = 2;
+    const WORDS: usize = 12;
+    let mut answer = (0, 0);
     let mut units = Vec::new();
     for (at, (sentence, line)) in sentences.iter().zip(&lines).enumerate() {
         // "Yeah, absolutely." is not the whole answer yet.
@@ -445,6 +452,12 @@ fn lines(
         if kind == VideoKind::Podcast && line.asks && !(at > 0 && lines[at - 1].asks) {
             asked = Some(start);
         }
+        if line.asks {
+            answer = (0, 0);
+        } else if !line.reacts {
+            answer = (answer.0 + 1, answer.1 + sentence.end_word - sentence.first);
+        }
+        let owes = asked.is_some() && answer.0 < LINES && answer.1 < WORDS;
         let worth = match line {
             _ if line.calls => -5.0,
             _ if line.reacts && !owed => -0.3,
@@ -482,6 +495,7 @@ fn lines(
                 stays: opens(at) && kind != VideoKind::Podcast
                     || title.is_some_and(|(a, b)| from < b - 0.05 && to > a + 0.05),
                 asked,
+                owes,
                 named: line.names.map(|word| said.time(&(word..word + 1)).0),
             });
             first = i + 1;
@@ -492,7 +506,10 @@ fn lines(
         let text = sentence.text.trim_end();
         let last = text.rsplit(' ').next().unwrap_or_default();
         let on = ["and", "but", "so", "or", "the", "a", "of", "to", "because"];
-        text.ends_with(',') || on.contains(&last)
+        // One or two words without an end mark, where the others have one, are no closing line.
+        let ends = |at: usize| analyze::ended(&words[at].text);
+        let brief = sentence.end_word - sentence.first <= 2 && !ends(sentence.end_word - 1);
+        text.ends_with(',') || on.contains(&last) || brief && (0..sentence.first).any(ends)
     };
     if units.len() > 1 && sentences.last().is_some_and(open) {
         units.pop();
@@ -553,6 +570,8 @@ fn choose(units: &[Unit], target: f64, costs: &Costs) -> Option<Vec<bool>> {
     /// An answer whose question was cut, and one that is cut off before it says something.
     const UNASKED: f64 = 14.0;
     const UNANSWERED: f64 = 6.0;
+    /// A line without the one that leads up to it.
+    const LED: f64 = 4.0;
     /// Seconds from a question into its answer.
     const ANSWER: f64 = 15.0;
     /// Seconds that make a stretch between two cuts worth looking at.
@@ -568,7 +587,15 @@ fn choose(units: &[Unit], target: f64, costs: &Costs) -> Option<Vec<bool>> {
     // Going over from what comes before unit `at` to it, and from what comes after it away.
     let enter = |at: usize| {
         let joins = if units[at].joins { JOINS } else { 0.0 };
-        costs.cut * (1.3 - units[at].begins) + joins
+        // "Okay, Ana, this is a question for you." Two questions in a row lead to one another.
+        let led = at > 0 && units[at - 1].leads && units[at - 1].asked != Some(units[at - 1].from);
+        costs.cut * (1.3 - units[at].begins) + joins + if led { LED } else { 0.0 }
+    };
+    // Nobody is left with a question or an announcement and nothing after it.
+    let owes = |at: usize| {
+        let unit = &units[at];
+        let next = units.get(at + 1);
+        next.is_some_and(|next| unit.leads || unit.owes && next.asked == unit.asked)
     };
     let leave = |at: usize| {
         let Some(next) = units.get(at + 1) else {
@@ -616,7 +643,7 @@ fn choose(units: &[Unit], target: f64, costs: &Costs) -> Option<Vec<bool>> {
         }
         if !units[at].follows {
             for last in kept.unwrap_or(0)..at.saturating_sub(1) {
-                if units[last].leads {
+                if owes(last) {
                     continue;
                 }
                 let cost = enter(at)
@@ -662,7 +689,7 @@ fn choose(units: &[Unit], target: f64, costs: &Costs) -> Option<Vec<bool>> {
     let mut best: Option<((bool, f64), usize, usize)> = None;
     for at in last_stays..count {
         let to_the_end = at + 1 == count;
-        if units[at].leads && !to_the_end {
+        if owes(at) {
             continue;
         }
         let cost = if to_the_end {
@@ -1123,12 +1150,12 @@ mod tests {
         assert_eq!(kept, [true, true, true, false, false]);
         // No room even for what has to stay.
         assert_eq!(choose(&units[..1], 2.0), None);
-        // A strong question comes with its answer, or not at all.
+        // A strong question comes with its answer or not at all, and the answer with the question.
         units[3].leads = true;
         let kept = choose(&units, 10.0).unwrap();
-        assert_eq!(kept, [true, false, false, false, true]);
+        assert_eq!(kept, [true, true, false, false, false]);
         let kept = choose(&units[2..], 10.0).unwrap();
-        assert_eq!(kept, [true, false, true]);
+        assert_eq!(kept, [false, true, true]);
     }
 
     #[test]
@@ -1162,7 +1189,12 @@ mod tests {
         for unit in &mut units[7..11] {
             unit.worth = 1.0;
         }
-        let kept = choose(&units, 25.0, &Costs::of(VideoKind::Podcast, 25.0)).unwrap();
+        let costs = Costs::of(VideoKind::Podcast, 25.0);
+        let kept = choose(&units, 25.0, &costs).unwrap();
         assert!(kept[7] && kept[6], "{kept:?}");
+        // "It is hard to describe." is no answer yet.
+        (units[1].owes, units[2].worth) = (true, -0.5);
+        let kept = choose(&units, 30.0, &costs).unwrap();
+        assert!(!kept[1] || kept[2], "{kept:?}");
     }
 }

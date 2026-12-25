@@ -257,7 +257,7 @@ pub fn strengths(transcript: &Transcript, sentences: &[Sentence]) -> Vec<Strengt
                     || line.asks_about_that()
                     || line.asks_or()
                     || line.is_one_of_them(),
-                joins: line.goes_on() || unsure && begins_unsure(&sentence.text),
+                joins: line.goes_on() || line.is_brief() || unsure && begins_unsure(&sentence.text),
                 breaks_off: line.breaks_off(),
                 asks: line.begins_to_ask(),
                 leads: line.asks() || line.announces() || leads_up(),

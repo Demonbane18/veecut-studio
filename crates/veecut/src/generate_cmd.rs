@@ -465,7 +465,7 @@ pub(crate) fn check_agent_may_spend(config: &Config) -> Result<()> {
         return Ok(());
     }
     bail!(
-        "Agents may not spend Higgsfield credits; no job was created. Tell the user the price and ask them to generate it in Studio's Generate tab or with `veecut generate` in their own terminal. To let agents spend within the limits, they can set agents_may_spend = true under [higgsfield] in {}.",
+        "Agents may not spend Higgsfield credits; no job was created. Tell the user the price and ask them to generate it in Studio's Media > Generate or with `veecut generate` in their own terminal. To let agents spend within the limits, they can set agents_may_spend = true under [higgsfield] in {}.",
         Config::path().display()
     )
 }

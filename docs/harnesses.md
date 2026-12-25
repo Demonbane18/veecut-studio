@@ -53,7 +53,7 @@ Built-in skills are different: the embedded `veecut`, `veecut-arcade`, `veecut-e
 
 Every harness connected to `veecut mcp` receives these tools through `tools/list`; no extra
 server or token is needed. The user installs the official Higgsfield CLI and connects through
-Studio's Generate tab or `veecut connect higgsfield`. VeeCut never reads the CLI's credentials.
+Studio's Media > Generate or `veecut connect higgsfield`. VeeCut never reads the CLI's credentials.
 The built-in `reference/higgsfield.md` is embedded in both workspace skill copies by `veecut init`.
 
 | Tool | Inputs and result |

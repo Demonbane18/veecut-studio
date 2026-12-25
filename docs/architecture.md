@@ -2659,7 +2659,7 @@ children.
   export, Escape or the Export command resumes the same form and scrub position in this project only.
   `VEECUT_STUDIO_DIALOG=review|failed` captures either list. An export running
   for a previous project can still be watched and stopped but cannot complete this
-  project's First steps. The Generate tab shows Higgsfield's balance beside the gear; Connections has the
+  project's First steps. Media > Generate shows Higgsfield's balance beside the gear; Connections has the
   plan, today's spend, Sign out and Check again under Account.
 - **Text size.** Small, Medium or Large in Settings sets egui's zoom factor at once and
   saves `[studio] text_size`; controls at rest have a 3.4:1 outline (`theme::FIELD_LINE`).

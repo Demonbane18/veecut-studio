@@ -5812,7 +5812,7 @@ dependencies = [
 
 [[package]]
 name = "veecut"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5831,7 +5831,7 @@ dependencies = [
 
 [[package]]
 name = "veecut-engine"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -5868,7 +5868,7 @@ dependencies = [
 
 [[package]]
 name = "veecut-eval"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5882,7 +5882,7 @@ dependencies = [
 
 [[package]]
 name = "veecut-studio"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "arboard",

@@ -23,7 +23,7 @@ use crate::media;
 use crate::ops::{self, Op};
 use crate::project::{
     AssetKind, AssetRole, CaptionMode, Color, KenBurns, Point, Project, TextPreset, Transition,
-    TransitionKind, TreatLook, Treatment,
+    TransitionKind, TreatLook, Treatment, Tune,
 };
 use crate::sfx::{self, Cue, Sound};
 use crate::style::Sound as StyleSound;
@@ -428,6 +428,22 @@ fn grade_for(words: &[&str], shot: usize, is_image: bool) -> Treatment {
     }
 }
 
+/// The grade for a picture that is no lighter than `light` in nine tenths of it. A look over a
+/// photo of the night leaves nothing to see, so that keeps its own colors, and its shadows open up.
+/// An asteroid before black space is light enough.
+fn lit_grade(grade: Treatment, light: f32) -> (Treatment, Option<Tune>) {
+    if light >= 0.3 {
+        return (grade, None);
+    }
+    let own = Treatment::default();
+    let open = Tune {
+        shadows: 1.0,
+        brightness: 0.35,
+        ..Tune::default()
+    };
+    (own, (light < 0.12).then_some(open))
+}
+
 /// How a picture comes in: tiles for the very first frame and every third run, a double
 /// negative into a new chapter, a rack focus at other run starts, a datamosh on "broke" or
 /// "leaked", a one-frame white box on every third cut inside a run, and now and then a whip
@@ -823,6 +839,8 @@ struct Material {
     duration: f64,
     next_in: f64,
     uses: usize,
+    /// See [`light_at`], once it was measured.
+    light: Option<f32>,
 }
 
 /// Keep user files on the first runs (three per run), and found files on their own run.
@@ -1188,7 +1206,14 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         {
             last_whip = beat.start;
         }
-        let grade = grade_for(&word_refs, shot, m.is_image);
+        let path = p.asset_path(&dir, p.asset(&m.asset).expect("material asset"));
+        // A still is as light in every shot of it.
+        let light = match m.light.filter(|_| m.is_image) {
+            Some(light) => light,
+            None => light_at(&path, src_in + len / 2.0, 0.9).unwrap_or(1.0),
+        };
+        m.light = Some(light);
+        let (grade, tune) = lit_grade(grade_for(&word_refs, shot, m.is_image), light);
         let push = (1.0 + PUSH_PER_SECOND * len).min(1.2) as f32;
         let (from_focus, to_focus) = if shot % 2 == 0 {
             (Point::new(0.47, 0.5), Point::new(0.53, 0.5))
@@ -1212,6 +1237,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         let mut patch = serde_json::json!({
             "muted": true,
             "grade": grade,
+            "tune": tune,
             "ken_burns": KenBurns { from_scale: 1.0, to_scale: push, from_focus: Some(from_focus), to_focus: Some(to_focus), smooth: false, phase: [0.0, 1.0] },
         });
         if let Some(t) = &transition {
@@ -1435,6 +1461,7 @@ fn material(p: &Project, id: &str) -> Material {
             past_opening(a.duration)
         },
         uses: 0,
+        light: None,
     }
 }
 
@@ -1472,14 +1499,19 @@ pub(super) fn lit_start(path: &Path, start: f64, len: f64, duration: f64) -> f64
 /// Whether the frame at `t` reads as black: 95 % of its pixels under 10 % luma, a little
 /// stricter than the render check's blackdetect (98 %). An unreadable frame counts as lit.
 pub(super) fn black_at(path: &Path, t: f64) -> bool {
-    let Ok(img) = media::frame_rgba(path, t, 96) else {
-        return false;
-    };
+    light_at(path, t, 0.95).is_some_and(|light| light < 0.1)
+}
+
+/// How bright, from 0 to 1, the frame at `t` is where the share `of` of its pixels is darker.
+fn light_at(path: &Path, t: f64, of: f32) -> Option<f32> {
+    let img = media::frame_rgba(path, t, 96).ok()?;
     let luma = |p: &image::Rgba<u8>| {
         0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2])
     };
-    let dark = img.pixels().filter(|p| luma(p) < 25.5).count();
-    dark * 100 >= (img.width() * img.height()).max(1) as usize * 95
+    let mut lumas: Vec<f32> = img.pixels().map(luma).collect();
+    lumas.sort_by(f32::total_cmp);
+    let at = (lumas.len() as f32 * of) as usize;
+    Some(lumas.get(at)? / 255.0)
 }
 
 /// Sentences with their timeline start and end, for the ones that play.
@@ -2095,6 +2127,7 @@ mod tests {
             duration: 30.0,
             next_in: 0.0,
             uses: 0,
+            light: None,
         };
         // Two stills for the first run, nothing for the second, a film for the third.
         let materials = [file(true), file(true), file(false)];
@@ -2346,5 +2379,21 @@ mod tests {
         let t = lit_start(&path, 0.0, 1.0, 8.0);
         assert!(t + 0.5 >= 4.0 && t + 1.0 <= 8.0, "start {t}");
         assert_eq!(lit_start(&path, 5.0, 1.0, 8.0), 5.0, "a lit start stays");
+
+        // A small moon over a dark town: seen as it is, but black and white it was all black.
+        let night = dir.path().join("night.png");
+        let mut photo = image::RgbaImage::from_pixel(160, 90, image::Rgba([14, 14, 20, 255]));
+        for (x, y) in (0..6).flat_map(|x| (0..6).map(move |y| (x + 70, y + 20))) {
+            photo.put_pixel(x, y, image::Rgba([230, 230, 210, 255]));
+        }
+        photo.save(&night).unwrap();
+        let mono = Treatment {
+            look: TreatLook::Mono,
+            ..Treatment::default()
+        };
+        let (grade, tune) = lit_grade(mono.clone(), light_at(&night, 0.0, 0.9).unwrap());
+        assert_eq!(grade, Treatment::default());
+        assert!(tune.unwrap().shadows > 0.0);
+        assert_eq!(lit_grade(mono.clone(), 0.5), (mono, None));
     }
 }

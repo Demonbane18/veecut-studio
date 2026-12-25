@@ -128,7 +128,12 @@ pub(crate) fn places(story: &Story, said: &Transcript, total: f64, share: Share)
         let start = if n == 0 { 0.0 } else { sentence.start };
         let end = sentences.get(n + 1).map_or(total, |next| next.start);
         let mut own: Vec<(f64, Subject)> = Vec::new();
+        let calls = story.calls(sentence.first, sentence.end_word);
         while let Some(subject) = found.next_if(|subject| subject.word < sentence.end_word) {
+            // "Share this with a friend" shows no friend.
+            if calls && subject.kind == Kind::Plain {
+                continue;
+            }
             let at = said.words[subject.word].start;
             let from = if own.is_empty() && at - start <= WAITS {
                 start
@@ -147,7 +152,7 @@ pub(crate) fn places(story: &Story, said: &Transcript, total: f64, share: Share)
             }
         }
         if let Some(about) = about.filter(|_| own.is_empty() && end - start >= 2.0 * SHORTEST)
-            && !story.calls(sentence.first, sentence.end_word)
+            && !calls
         {
             own.push((start, about.clone()));
         }
@@ -241,7 +246,13 @@ fn fits(
     }
     let missing = asked.iter().filter(|word| !has(&title, word)).count();
     let named = match subject.kind {
-        Kind::Thing(_) => subject.names.iter().any(|name| has(&title, name)),
+        Kind::Thing(_) => {
+            // The pesos of Mexico are others.
+            let here = "philippine".to_owned();
+            subject.names.iter().any(|name| has(&title, name))
+                && (!asked.contains(&here)
+                    || title.iter().chain(&about).any(|word| akin(word, &here)))
+        }
         // "Bennu" is also a bird and "Kennedy" also a senator: what else is said has to agree.
         Kind::Name => {
             let there = |word: &&String| has(&title, word) || has(&about, word);
@@ -473,7 +484,7 @@ impl<'a> Finder<'a> {
                 .filter(|(_, c)| usable(c))
                 .collect();
         }
-        (self.wide, self.archives) = (story.wide(), story.archives());
+        (self.wide, self.archives) = (story.wide(), story.archives);
         self.context = story.near(0, usize::MAX);
         let Some(about) = story.about.clone().filter(|_| self.wide) else {
             return;
@@ -487,13 +498,14 @@ impl<'a> Finder<'a> {
         let more = self.archives && (self.film || about.kind == Kind::Name);
         if more || self.pool.len() < FEW {
             let query = about.tries[0].clone();
-            self.ask(&query, true, progress);
+            let far = !matches!(about.kind, Kind::Thing(topic) if topic != Topic::Sky);
+            self.ask(&query, far, progress);
             // It is what everything else hangs on, so a site that was busy is asked once more.
             if !self.answers.contains_key(&query) || self.busy() {
                 std::thread::sleep(PAUSE * 2);
                 self.answers.remove(&query);
                 self.misses = Default::default();
-                self.ask(&query, true, progress);
+                self.ask(&query, far, progress);
             }
             let found = self.answers.get(&query).cloned().unwrap_or_default();
             let mut found: Vec<(i32, Candidate)> = (found.into_iter())
@@ -641,9 +653,10 @@ impl<'a> Finder<'a> {
         if subject.main {
             // A picture that shows what the sentence says before the one everybody knows.
             let pooled = self.from_pool(None, near).cloned();
+            let called = split(subject.name());
             let says = |c: &Candidate| {
                 let words = split(&format!("{} {}", c.title, c.about));
-                let more = near.iter().filter(|word| !subject.names.contains(word));
+                let more = near.iter().filter(|word| !called.contains(word));
                 more.filter(|near| words.iter().any(|word| akin(word, near)))
                     .count()
             };
@@ -667,6 +680,10 @@ impl<'a> Finder<'a> {
         let shown = self.wide && !self.pool.is_empty();
         if subject.kind == Kind::Plain && shown {
             return self.from_pool(None, near).cloned();
+        }
+        // The encyclopedia knows it and has no photo of it: a country has a flag.
+        if subject.kind == Kind::Name && !subject.articles.is_empty() {
+            return first;
         }
         let far = sky || !matches!(subject.kind, Kind::Thing(_));
         for query in &subject.tries {

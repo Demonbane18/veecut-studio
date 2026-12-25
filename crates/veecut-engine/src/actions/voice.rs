@@ -55,7 +55,14 @@ fn voice_start(edit: &Edit, long: f64) -> Result<f64> {
     let end = edit.length();
     let asked = edit.values.seconds("at");
     let mut at = asked.unwrap_or(edit.scene.at);
-    let last = voice_overs(&edit.p).map(Item::end).reduce(f64::max);
+    let sounds = edit.p.tracks.iter().filter(|t| t.kind == TrackKind::Audio);
+    let voices = sounds.flat_map(|track| &track.items).filter(|item| {
+        let clip = item.clip();
+        clip.is_some_and(|clip| {
+            asset(&edit.p, clip).is_some_and(|asset| voice(TrackKind::Audio, clip, asset))
+        })
+    });
+    let last = voices.map(Item::end).reduce(f64::max);
     if let Some(last) = last.filter(|_| edit.p.main().items.is_empty())
         && asked.is_none_or(|at| at > end - 0.3)
     {

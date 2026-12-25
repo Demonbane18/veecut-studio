@@ -744,8 +744,8 @@ pub(super) struct Introduced {
     pub unsure: bool,
 }
 
-/// The first moment after `from` at which the person called `name` speaks in the picture, for a
-/// name tag. `tags` are the times of the tags that are there already, which are for others. `None`
+/// The first moment after `from` at which the person called `name` is in the picture, for a name
+/// tag: when they speak, if they do soon. `tags` are the times of the tags that are there already, which are for others. `None`
 /// when there is only one person as far as VeeCut knows, and an error when it cannot tell who it is.
 pub(super) fn introduce(
     edit: &Edit,
@@ -755,7 +755,9 @@ pub(super) fn introduce(
 ) -> Result<Option<Introduced>> {
     /// Long enough to read a name, and for as long as it stays.
     const READ: f64 = 1.5;
+    const LONG: f64 = 3.0;
     const STAYS: f64 = 4.0;
+    const SOON: f64 = 20.0;
     let ask = |why: &str| {
         let at = clock((edit.length() * 0.4).min(40.0));
         anyhow!("{why} Say when they are in the picture, like “name tag {name} at {at}”.")
@@ -777,36 +779,44 @@ pub(super) fn introduce(
         };
         tagged.iter().all(differs)
     };
-    let mut best: Option<Introduced> = None;
-    for one in &people.speak {
-        if !named.map_or_else(|| another(one.who), |named| named == one.who) {
-            continue;
+    // From when on somebody is in the picture long enough, best while they speak.
+    let first = |times: &mut dyn Iterator<Item = (f64, f64)>| {
+        let mut best: Option<(f64, f64)> = None;
+        for (start, end) in times {
+            let (at, lasts) = text::seen(&edit.p, start.max(from), STAYS);
+            let on = people.seen.iter().find(|s| s.0 <= start && start < s.1);
+            let lasts = lasts.min(on.map_or(end, |on| on.1) - at);
+            if end - at >= READ && best.is_none_or(|best| best.1 < lasts) {
+                best = Some((at, lasts));
+                if lasts >= LONG {
+                    break;
+                }
+            }
         }
-        // They stay on for a while after their last word.
-        let stays = people
-            .seen
-            .iter()
-            .find(|s| s.0 <= one.from && one.from < s.1);
-        let off = stays.map_or(one.to, |stays| stays.1);
-        let (at, lasts) = text::seen(&edit.p, one.from.max(from), STAYS);
-        let lasts = lasts.min(off - at);
-        if one.to - at < READ || best.as_ref().is_some_and(|best| best.lasts >= lasts) {
-            continue;
-        }
-        let enough = lasts >= 3.0;
-        best = Some(Introduced {
+        best
+    };
+    let mut fits = people.speak.iter().map(|one| one.who);
+    let who = named.or_else(|| fits.find(|&who| another(who)));
+    let found = who.and_then(|who| {
+        let theirs = people.speak.iter().filter(|one| one.who == who);
+        let speaks = first(&mut theirs.map(|one| (one.from, one.to)));
+        let seen = people.seen.iter().filter(|seen| seen.2 == who);
+        let seen = first(&mut seen.map(|seen| (seen.0, seen.1)));
+        // Nobody waits a minute for the name of somebody they have been looking at.
+        let soon = |speaks: &(f64, f64)| seen.is_none_or(|seen| speaks.0 - seen.0 < SOON);
+        let (at, lasts) = speaks.filter(soon).or(seen)?;
+        let mut own = people.speak.iter();
+        let there = own.find(|one| one.who == who && one.from <= at && at < one.to);
+        Some(Introduced {
             at,
             lasts,
-            x: one.x,
+            x: there.and_then(|one| one.x),
             unsure: named.is_none(),
-        });
-        if enough {
-            break;
-        }
-    }
-    match best {
+        })
+    });
+    match found {
         Some(found) => Ok(Some(found)),
         None if named.is_none() && tags.is_empty() => Ok(None),
-        None => Err(ask(&format!("VeeCut cannot tell when {name} speaks."))),
+        None => Err(ask(&format!("VeeCut cannot tell when {name} is on."))),
     }
 }

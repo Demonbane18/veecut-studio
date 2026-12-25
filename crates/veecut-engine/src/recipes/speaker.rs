@@ -764,9 +764,7 @@ pub(crate) fn recorded(
             let stops = on[camera].1;
             // It waits for the one that is wanted, or it stops.
             let begins = on[wanted].0;
-            // Not for a moment of it.
-            let soon = begins < stops.min(to) && (to - begins >= LEAST || stops < to);
-            let waits = camera != wanted && at + 0.001 < begins && soon;
+            let waits = camera != wanted && at + 0.001 < begins && begins < stops.min(to);
             let mut until = if waits { begins } else { stops.min(to) };
             if until < to - 1e-6 {
                 let reach = match waits {
@@ -789,6 +787,24 @@ pub(crate) fn recorded(
             }
             at = until;
         }
+    }
+    // One that is on for a moment only, as it began or stopped then, is not worth two changes.
+    let mut first = 0;
+    while first < all.len() {
+        let camera = all[first].2;
+        let on_for = all[first..].iter().take_while(|shot| shot.2 == camera);
+        let (many, long) = on_for.fold((0, 0.0), |(n, long), s| (n + 1, long + s.1 - s.0));
+        let (from, to) = (all[first].0, all[first + many - 1].1);
+        let limit = |t: f64| from - REACH < t && t < to + REACH;
+        let limited = limit(on[camera].0) || limit(on[camera].1);
+        let before = first.checked_sub(1).map(|i| all[i].2);
+        let goes_on = before.filter(|&k| on[k].0 <= from && to <= on[k].1);
+        if let Some(before) = goes_on.filter(|_| limited && long < LEAST) {
+            for shot in &mut all[first..first + many] {
+                shot.2 = before;
+            }
+        }
+        first += many;
     }
     all
 }
@@ -1048,6 +1064,17 @@ mod tests {
         for (from, to, camera) in shown {
             assert!(on[camera].0 <= from && to <= on[camera].1);
         }
+        // Not for the last second before somebody else speaks.
+        let shots = vec![
+            (0.0, 7.0, 1),
+            (8.5, 10.0, 1),
+            (10.0, 20.0, 0),
+            (20.0, 30.0, 1),
+        ];
+        let cameras: Vec<usize> = (recorded(shots, &on, &words).iter())
+            .map(|shot| shot.2)
+            .collect();
+        assert_eq!(cameras, [0, 0, 0, 0, 1]);
         // What none of them recorded goes.
         let keep = [(0.0, 5.0), (8.0, 30.0), (50.0, 70.0)];
         let part = filmed(&keep, &[(2.0, 10.0), (9.0, 28.0), (55.0, 90.0)]);

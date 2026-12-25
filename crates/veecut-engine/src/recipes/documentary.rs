@@ -23,7 +23,7 @@ use crate::media;
 use crate::ops::{self, Op};
 use crate::project::{
     AssetKind, AssetRole, CaptionMode, Color, KenBurns, Point, Project, TextPreset, Transition,
-    TransitionKind, TreatLook, Treatment,
+    TransitionKind, TreatLook, Treatment, Tune,
 };
 use crate::sfx::{self, Cue, Sound};
 use crate::style::Sound as StyleSound;
@@ -823,6 +823,8 @@ struct Material {
     duration: f64,
     next_in: f64,
     uses: usize,
+    /// A picture of the night, almost black.
+    dark: bool,
 }
 
 /// Keep user files on the first runs (three per run), and found files on their own run.
@@ -1004,7 +1006,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
     let mut materials: Vec<Material> = Vec::new();
     for file in &job.req.broll {
         let id = job.ws.add_asset(&mut p, &dir, file, AssetRole::Broll)?;
-        materials.push(material(&p, &id));
+        materials.push(material(&p, &dir, &id));
     }
     let user_files = materials.len();
     let make_pictures = job.req.picture_style.is_some();
@@ -1071,7 +1073,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
                         line.text,
                     ));
                     let index = materials.len();
-                    materials.push(material(&p, &id));
+                    materials.push(material(&p, &dir, &id));
                     index
                 })
             })
@@ -1174,7 +1176,13 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         {
             last_whip = beat.start;
         }
-        let grade = grade_for(&word_refs, shot, m.is_image);
+        let mut grade = grade_for(&word_refs, shot, m.is_image);
+        let mut tune = Tune::default();
+        if m.dark {
+            // Another tint would leave nothing of it to see.
+            grade = Treatment::default();
+            tune.brightness = 0.4;
+        }
         let push = (1.0 + PUSH_PER_SECOND * len).min(1.2) as f32;
         let (from_focus, to_focus) = if shot % 2 == 0 {
             (Point::new(0.47, 0.5), Point::new(0.53, 0.5))
@@ -1198,6 +1206,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         let mut patch = serde_json::json!({
             "muted": true,
             "grade": grade,
+            "tune": (tune != Tune::default()).then_some(tune),
             "ken_burns": KenBurns { from_scale: 1.0, to_scale: push, from_focus: Some(from_focus), to_focus: Some(to_focus), smooth: false, phase: [0.0, 1.0] },
         });
         if let Some(t) = &transition {
@@ -1409,7 +1418,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
     job.finish(&dir, &mut p, progress)
 }
 
-fn material(p: &Project, id: &str) -> Material {
+fn material(p: &Project, dir: &Path, id: &str) -> Material {
     let a = p.asset(id).expect("asset just added");
     Material {
         asset: id.to_string(),
@@ -1421,6 +1430,7 @@ fn material(p: &Project, id: &str) -> Material {
             past_opening(a.duration)
         },
         uses: 0,
+        dark: a.kind == AssetKind::Image && black_at(&p.asset_path(dir, a), 0.0),
     }
 }
 
@@ -1432,7 +1442,11 @@ pub(super) fn past_opening(duration: f64) -> f64 {
 
 fn least_used(materials: &[Material]) -> usize {
     (0..materials.len())
-        .min_by_key(|&i| (materials[i].uses, materials[i].is_image))
+        // The dark ones come again last.
+        .min_by_key(|&i| {
+            let one = &materials[i];
+            (one.uses + 2 * usize::from(one.dark), one.is_image)
+        })
         .unwrap_or(0)
 }
 
@@ -1587,7 +1601,7 @@ fn find_material(
             let Some(id) = finder.bring(job.ws, dir, p, subject, progress) else {
                 break;
             };
-            materials.push(material(p, &id));
+            materials.push(material(p, dir, &id));
             let files = by_run.entry(run).or_default();
             files.push(materials.len() - 1);
             if files.len() == 1 {
@@ -2080,6 +2094,7 @@ mod tests {
             duration: 30.0,
             next_in: 0.0,
             uses: 0,
+            dark: false,
         };
         // Two stills for the first run, nothing for the second, a film for the third.
         let materials = [file(true), file(true), file(false)];
@@ -2328,6 +2343,11 @@ mod tests {
         .arg(&path);
         media::run(&mut cmd).unwrap();
         assert!(black_at(&path, 1.0) && !black_at(&path, 6.0));
+        let night = dir.path().join("night.png");
+        let mut picture = image::RgbImage::from_pixel(120, 80, image::Rgb([4, 6, 20]));
+        picture.put_pixel(60, 40, image::Rgb([200, 60, 60]));
+        picture.save(&night).unwrap();
+        assert!(black_at(&night, 0.0), "a moon in the night sky");
         let t = lit_start(&path, 0.0, 1.0, 8.0);
         assert!(t + 0.5 >= 4.0 && t + 1.0 <= 8.0, "start {t}");
         assert_eq!(lit_start(&path, 5.0, 1.0, 8.0), 5.0, "a lit start stays");

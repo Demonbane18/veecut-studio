@@ -206,6 +206,23 @@ pub(crate) fn clock(t: f64) -> String {
     crate::actions::clock(t.floor())
 }
 
+/// "at 0:01, 0:11 and 0:13", or of many the first few.
+pub(crate) fn at_clocks(starts: &[f64]) -> String {
+    const MOST: usize = 6;
+    let mut clocks: Vec<String> = starts.iter().map(|at| clock(*at)).collect();
+    clocks.dedup();
+    let more = clocks.len().saturating_sub(MOST);
+    let last = match more {
+        0 => clocks.pop().unwrap_or_default(),
+        _ => format!("{more} more times"),
+    };
+    clocks.truncate(MOST);
+    match clocks.is_empty() {
+        true => format!("at {last}"),
+        false => format!("at {} and {last}", clocks.join(", ")),
+    }
+}
+
 /// What [`edit_until`] returns when it is cancelled.
 pub const CANCELLED: &str = "The first cut was stopped";
 

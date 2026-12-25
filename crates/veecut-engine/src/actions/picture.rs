@@ -801,7 +801,7 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
             });
         }
         if face.is_none() && !whole && cut.contains(&item.id) {
-            lost.push((item.start, item.end()));
+            lost.push(item.start);
         }
     }
     // A picture laid over the video keeps its own shape.
@@ -870,8 +870,8 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
     room_behind(edit)?;
     if !lost.is_empty() {
         edit.warnings.push(format!(
-            "A lot of the picture is cut off now{}. Say “without cropping” to show all of it.",
-            some_clocks(&lost)
+            "A lot of the picture is cut off now {}. Say “without cropping” to show all of it.",
+            recipes::at_clocks(&lost)
         ));
     }
     edit.look_at = Some(edit.scene.at);
@@ -885,19 +885,6 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
         .into(),
         Some(format!("{}×{}", wanted.width, wanted.height)),
     ))
-}
-
-/// " at 0:01, 0:11 and 0:13", or nothing when there are too many to look at one by one.
-fn some_clocks(times: &[(f64, f64)]) -> String {
-    let mut starts: Vec<String> = times.iter().map(|t| super::clock(t.0)).collect();
-    starts.dedup();
-    match starts.pop() {
-        Some(last) if !starts.is_empty() && starts.len() < 6 => {
-            format!(" at {} and {last}", starts.join(", "))
-        }
-        Some(only) if starts.is_empty() => format!(" at {only}"),
-        _ => String::new(),
-    }
 }
 
 /// The files behind `clips` that show a screen or slides.

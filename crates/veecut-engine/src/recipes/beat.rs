@@ -287,14 +287,14 @@ pub(crate) fn cut_twice_as_often(
 }
 
 /// Aims those of `shots` that lose a lot of their picture in the shape of the video at what there is
-/// to see in them. Returns how many that are.
+/// to see in them. Returns when those start.
 fn aim(
     ws: &Workspace,
     dir: &Path,
     stop: &Stop,
     p: &mut Project,
     shots: &[String],
-) -> Result<usize> {
+) -> Result<Vec<f64>> {
     let cut: Vec<String> = (p.main().items.iter())
         .filter(|item| shots.contains(&item.id) && super::cuts_much(p, item))
         .map(|item| item.id.clone())
@@ -309,7 +309,8 @@ fn aim(
         })
         .collect();
     ops::apply_all(p, &ops)?;
-    Ok(cut.len())
+    let starts = cut.iter().filter_map(|id| Some(p.item(id)?.start));
+    Ok(starts.collect())
 }
 
 /// Music VeeCut makes, for a video nobody gave a song: as long as its lines take, or as the footage
@@ -534,8 +535,8 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
             )?;
         }
         let cut = aim(job.ws, &dir, &job.cancel, &mut p, &ids)?;
-        if cut > 0 {
-            let shots = super::count(cut, "shot");
+        if !cut.is_empty() {
+            let shots = super::at_clocks(&cut);
             job.report.check(
                 format!("A lot is cut off {shots}. Check that nothing important is missing."),
                 Fix::ShowWhole,

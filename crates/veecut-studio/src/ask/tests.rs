@@ -72,6 +72,8 @@ fn write(rig: &mut Rig, words: &str) {
     rig.frame(vec![]);
     rig.frame(vec![egui::Event::Text(words.into())]);
     assert_eq!(rig.studio.services.prompt, words);
+    // What they mean is asked in the next one. Until then the last answer still counts.
+    rig.frame(vec![]);
 }
 
 /// Types `words`, presses Enter and waits for what comes of it.

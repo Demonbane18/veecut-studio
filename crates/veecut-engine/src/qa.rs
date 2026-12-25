@@ -171,23 +171,23 @@ fn analyze(path: &Path, picture: bool, audio: bool) -> Result<Read> {
         integrated_lufs: section_value(&err, "Integrated loudness:", "I:"),
         true_peak_db: section_value(&err, "True peak:", "Peak:"),
     };
+    let [black, with_words] = black_segments(&err);
     Ok(Read {
         loudness,
-        black: black_segments(&err, 0),
-        flashes: flashes(&err),
+        black,
+        flashes: flashes(&err, with_words),
     })
 }
 
-/// When the picture is black for a moment between two pictures. A dip to black goes there and comes
-/// back gently; a mistake has a hard edge.
-fn flashes(text: &str) -> Vec<f64> {
+/// When the picture is `black` for a moment between two pictures. A dip to black goes there and comes
+/// back gently; a mistake has a hard edge, which `text` says.
+fn flashes(text: &str, black: Vec<BlackSegment>) -> Vec<f64> {
     /// With more seconds of black than this, it is what the video looks like: words on black.
     const MOSTLY: f64 = 4.0;
     let hard: Vec<f64> = (text.lines())
         .filter_map(|line| field(line, "lavfi.scd.time:"))
         .collect();
     let sudden = |at: f64| hard.iter().any(|change| (change - at).abs() < 0.02);
-    let black = black_segments(text, 1);
     let dark: f64 = black.iter().map(|dark| dark.end - dark.start).sum();
     if dark > MOSTLY {
         return Vec::new();
@@ -212,23 +212,31 @@ pub(crate) fn section_value(text: &str, section: &str, prefix: &str) -> Option<f
     None
 }
 
-/// What the first (0) or second (1) `blackdetect` of [`LOOKS`] found.
-fn black_segments(text: &str, filter: usize) -> Vec<BlackSegment> {
-    let filter = format!("Parsed_blackdetect_{filter} ");
-    let mut out = Vec::new();
+/// What the two `blackdetect`s of [`LOOKS`] found: only black, and black that may have words on it.
+/// Some versions of ffmpeg log both under one name. But whatever the first one finds the second one
+/// finds too, so the one with less black is the first.
+fn black_segments(text: &str) -> [Vec<BlackSegment>; 2] {
+    let mut found: Vec<(&str, Vec<BlackSegment>)> = Vec::new();
     for line in text.lines() {
-        if !line.contains("black_start:") || !line.contains(&filter) {
+        let Some((who, _)) = line.split_once(']').filter(|(who, _)| who.starts_with('[')) else {
             continue;
+        };
+        let (Some(start), Some(end)) = (field(line, "black_start:"), field(line, "black_end:"))
+        else {
+            continue;
+        };
+        let segment = BlackSegment { start, end };
+        match found.iter_mut().find(|(known, _)| *known == who) {
+            Some((_, segments)) => segments.push(segment),
+            None => found.push((who, vec![segment])),
         }
-        let Some(start) = field(line, "black_start:") else {
-            continue;
-        };
-        let Some(end) = field(line, "black_end:") else {
-            continue;
-        };
-        out.push(BlackSegment { start, end });
     }
-    out
+    let dark =
+        |segments: &[BlackSegment]| -> f64 { segments.iter().map(|s| s.end - s.start).sum() };
+    found.sort_by(|a, b| dark(&b.1).total_cmp(&dark(&a.1)));
+    let mut found = found.into_iter().map(|(_, segments)| segments);
+    let with_words = found.next().unwrap_or_default();
+    [found.next().unwrap_or_default(), with_words]
 }
 
 fn field(line: &str, key: &str) -> Option<f64> {
@@ -254,6 +262,27 @@ pub(crate) fn tail(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn black_is_read_whatever_ffmpeg_calls_its_filters() {
+        // 9.0 numbers them, and 8.0 has one name for both.
+        for [strict, loose] in [
+            ["Parsed_blackdetect_0 @ 0x1", "Parsed_blackdetect_1 @ 0x2"],
+            ["blackdetect @ 0x55d0c1", "blackdetect @ 0x55d0f2"],
+        ] {
+            let line = |who: &str, from: f64, to: f64| {
+                let long = to - from;
+                format!("[{who}] black_start:{from} black_end:{to} black_duration:{long}\n")
+            };
+            let flash = line(loose, 1.0, 1.033);
+            let [black, with_words] = black_segments(&flash);
+            assert!(black.is_empty() && with_words.len() == 1);
+            let text = flash + &line(strict, 2.0, 3.0) + &line(loose, 2.0, 3.0);
+            let [black, with_words] = black_segments(&text);
+            assert_eq!((black.len(), with_words.len()), (1, 2));
+            assert_eq!(black[0].start, 2.0);
+        }
+    }
 
     #[test]
     fn a_black_frame_between_two_pictures_is_found_and_a_dip_is_not() {

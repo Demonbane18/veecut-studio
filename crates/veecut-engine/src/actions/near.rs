@@ -15,6 +15,8 @@ use crate::project::{AssetKind, AssetRole, SCENERY, VideoKind};
 pub struct Closest {
     /// Why it does not do that, when it knows.
     pub why: Option<String>,
+    /// Something in the words is wrong or missing, so an agent could not do it either.
+    pub mistake: bool,
     /// Where in the app it is.
     pub open: Option<Open>,
     /// What does it outside of the actions: the command, and the MCP tool.
@@ -382,6 +384,7 @@ pub fn closest(text: &str, scene: &Scene, limit: usize) -> Closest {
     if let Some(gap) = gap {
         return Closest {
             why: Some(gap.why.into()),
+            mistake: false,
             open: gap.open,
             command: gap.command,
             say: Some(gap.say.to_string())
@@ -431,6 +434,7 @@ fn wrong(text: &str, words: &[Lexeme], asked: &BTreeSet<String>, scene: &Scene) 
     let because = |why: String, say: Vec<String>| {
         Some(Closest {
             why: Some(why),
+            mistake: true,
             say,
             ..Default::default()
         })
@@ -542,6 +546,7 @@ fn wrong(text: &str, words: &[Lexeme], asked: &BTreeSet<String>, scene: &Scene) 
     {
         return Some(Closest {
             why: Some("Say which words, or give a time.".into()),
+            mistake: true,
             like: Some(format!("{verb} 2 seconds at 0:05")),
             ..Default::default()
         });

@@ -354,7 +354,12 @@ fn time(t: f64) -> String {
 /// Why nothing happened, and what to say instead: words that work, to be copied as they are.
 fn not_understood(text: &str, scene: &Scene, mcp: bool) -> String {
     let near = actions::closest(text, scene, 3);
-    let mut out = String::from("VeeCut cannot do exactly that by itself, so nothing changed.");
+    // An agent cannot do what is wrong either, and a command needs none.
+    let clear = near.mistake || near.command.is_some();
+    let mut out = String::from(match clear {
+        true => "Nothing changed.",
+        false => "VeeCut cannot do exactly that by itself, so nothing changed.",
+    });
     if let Some(why) = near.why {
         let _ = write!(out, " {why}");
     }
@@ -369,6 +374,9 @@ fn not_understood(text: &str, scene: &Scene, mcp: bool) -> String {
             true => write!(out, "\nTry `do` with {}", json!({ "request": say })),
             false => write!(out, "\nTry: veecut do {}", quoted(say)),
         };
+    }
+    if clear {
+        return out;
     }
     let names = near.actions.iter();
     let names: Vec<String> = names.map(|a| format!("{} ({})", a.name, a.id)).collect();
@@ -605,12 +613,13 @@ mod tests {
         for (request, says) in [
             (
                 vec!["slow down the best moment"],
-                "Slow motion (slow_motion)",
+                "Say which words, or give a time.\nTry: veecut do",
             ),
+            (vec!["add the music nothere.mp3"], "There is no nothere.mp3 here"),
             // Words that work, to copy.
             (vec!["cut the middle"], "Try: veecut do 'cut 0:0"),
             (vec!["undo that"], "Try: veecut undo"),
-            (vec!["translate the captions"], "does not translate"),
+            (vec!["translate the captions"], "can't translate by itself"),
             (vec!["cut_pauses", "tight"], "pace=tight"),
             (vec!["cut_pauses", "pace=warp"], "natural"),
             (vec!["change_text"], "text"),

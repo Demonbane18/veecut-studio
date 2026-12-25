@@ -579,11 +579,10 @@ fn what_is_wrong_with_a_request_is_said() {
             near.why.as_deref().is_some_and(|w| w.contains(why)),
             "{text}: {near:?}"
         );
-        assert_eq!(
-            near.say.first().map(String::as_str),
-            say,
-            "{text}: {near:?}"
-        );
+        assert_eq!(near.say.first().map(String::as_str), say, "{text}: {near:?}");
+        // An agent can help with eyebags, and not with a file that is not there.
+        let able = ["remove my eyebags", "cut here"].contains(&text);
+        assert_eq!(near.mistake, !able, "{text}");
     }
     // Where the app has it, and what does it elsewhere.
     for (text, open) in [

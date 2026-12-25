@@ -195,6 +195,10 @@ pub(super) fn remove(edit: &mut Edit) -> Result<Report> {
             ItemBody::Clip(clip) if what == "picture" => {
                 format!("Removed {}", picture::file_name(&edit.p, &clip.asset))
             }
+            _ if what == "sticker" && stickers::name(&edit.p, one).is_some() => {
+                let name = stickers::name(&edit.p, one).unwrap_or_default();
+                format!("Removed the {name} sticker")
+            }
             _ => format!("Removed the {}", list::choice_label("remove", "what", what))
                 .to_lowercase()
                 .replacen('r', "R", 1),

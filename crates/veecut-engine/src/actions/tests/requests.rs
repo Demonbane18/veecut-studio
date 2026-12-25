@@ -129,6 +129,7 @@ fn another_voice_is_asked_for_where_a_voice_reads_a_script() {
         ("change the voice to a man", "change_voice voice=man"),
         ("gawing babae yung boses", "change_voice voice=woman"),
         ("use a male voice pls", "change_voice voice=man"),
+        ("change the voice to Miles", "change_voice voice=Miles"),
         (asked.as_str(), named.as_str()),
     ] {
         let found = written(&understand(request, &script.scene(0.0, &[])));

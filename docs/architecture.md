@@ -1088,7 +1088,8 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
 - `change_voice` and `say_instead` (`reading.rs`) read the script again. `timemap::reshape` moves
   captions, pictures and titles from the beginning of each old word to that of the new one. A voice that
   costs money is only taken by its name. A script of 22 s took 14 s, one changed sentence 5 s. The
-  transcript of the old reading stays as it is, so undo brings back the words with the voice.
+  transcript of the old reading stays as it is, and the script that is read again is the one in the
+  captions (`as_written`), so undo brings back the words with the voice.
 - `end_card` on a video without a camera whose captions have no room beside the card comes after the last
   word, and `go_on` makes the video that much longer.
 - `voice_over` returns `speak::NeedsDownload` unless its input `download` is `yes`. Ask the person,

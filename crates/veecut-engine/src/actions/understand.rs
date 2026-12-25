@@ -3792,8 +3792,9 @@ impl Reader<'_> {
             return None;
         }
         let known = [VOICE, MAN, WOMAN, OTHER, ASKED, FILLING].concat();
-        let rest = words.iter().map(|w| w.word.as_str());
-        let rest: Vec<&str> = rest.filter(|w| !known.contains(w)).collect();
+        // As it was typed: "Miles" is no misspelled "smiles".
+        let rest = words.iter().filter(|w| !known.contains(&w.word.as_str()));
+        let rest: Vec<String> = rest.map(|w| w.raw.to_lowercase()).collect();
         let rest = rest.join(" ");
         let named = crate::speak::voices().into_iter().map(|voice| voice.name);
         let named = named

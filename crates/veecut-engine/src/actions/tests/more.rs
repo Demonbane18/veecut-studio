@@ -779,6 +779,13 @@ fn a_correction_says_that_the_voice_still_says_the_old_word() {
         "{:?}",
         done.warnings
     );
+    // Undo brings the captions back, and whoever reads the script again says what they say.
+    let before = desk.p.clone();
+    desk.keep("fix_word wrong=40 right=45");
+    let read = |desk: &Desk| reading::as_written(&desk.p, &desk.scene(0.0, &[]))[0].text();
+    assert_eq!(read(&desk), "You waste 45 minutes a day.");
+    desk.p = before;
+    assert_eq!(read(&desk), "You waste 40 minutes a day.");
 }
 
 #[test]

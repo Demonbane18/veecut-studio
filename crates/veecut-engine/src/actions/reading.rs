@@ -7,7 +7,7 @@ use serde_json::json;
 use super::timemap::{self, Change, Span};
 use super::{Edit, Report, Scene, captions, nothing, quote};
 use crate::ops::{self, Op};
-use crate::project::{AssetRole, Item, Project, TrackKind, Word};
+use crate::project::{AssetRole, Item, ItemBody, Project, TrackKind, Word};
 use crate::recipes;
 use crate::speak::{self, Speak, State, Voice};
 use crate::transcript::Transcript;
@@ -22,7 +22,7 @@ pub(super) struct Reading {
 }
 
 impl Reading {
-    fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         let words = self.words.iter().map(|(_, word)| word.text.as_str());
         words.collect::<Vec<_>>().join(" ")
     }
@@ -73,6 +73,48 @@ pub(super) fn readings(p: &Project, scene: &Scene) -> Vec<Reading> {
         }
     }
     all.retain(|reading| !reading.words.is_empty());
+    all
+}
+
+/// The scripts as the captions have them now, for somebody who reads them again: a word may have been
+/// corrected, or that taken back, and what was heard is written down only once.
+pub(super) fn as_written(p: &Project, scene: &Scene) -> Vec<Reading> {
+    let mut all = readings(p, scene);
+    // Beside a camera the captions are also those of the person.
+    if !p.main().items.is_empty() {
+        return all;
+    }
+    let pages = crate::captions::current(p).iter();
+    let shown = pages.flat_map(|page| {
+        let words = match &page.body {
+            ItemBody::Caption(caption) => &caption.words[..],
+            _ => &[],
+        };
+        words.iter().map(|word| Word {
+            start: page.start + word.start,
+            end: page.start + word.end,
+            emphasis: false,
+            ..word.clone()
+        })
+    });
+    let shown: Vec<Word> = shown.collect();
+    let letters = |words: &mut dyn Iterator<Item = &Word>| -> usize {
+        words.map(|word| word.text.chars().count()).sum()
+    };
+    for reading in &mut all {
+        let (Some((_, first)), Some((_, last))) = (reading.words.first(), reading.words.last())
+        else {
+            continue;
+        };
+        let (from, to) = (first.start - 0.3, last.end + 0.3);
+        let here = shown.iter().filter(|w| w.start >= from && w.start < to);
+        // Captions that were taken away or written anew say less, or something else.
+        let was = letters(&mut reading.words.iter().map(|(_, word)| word));
+        let is = letters(&mut here.clone());
+        if is * 10 >= was * 8 && is * 8 <= was * 10 {
+            reading.words = here.cloned().enumerate().collect();
+        }
+    }
     all
 }
 
@@ -137,7 +179,7 @@ pub(super) fn request(scene: &Scene, action: &str, voice: Option<&str>) -> Optio
 const NONE: &str = "VeeCut did not make the voice in this video, so it cannot read it again.";
 
 pub(super) fn change_voice(edit: &mut Edit) -> Result<Report> {
-    let all = readings(&edit.p, edit.scene);
+    let all = as_written(&edit.p, edit.scene);
     let Some(first) = all.first() else {
         return nothing(NONE);
     };
@@ -160,7 +202,7 @@ pub(super) fn change_voice(edit: &mut Edit) -> Result<Report> {
 pub(super) fn say_instead(edit: &mut Edit) -> Result<Report> {
     let wrong = edit.values.text("wrong").expect("required");
     let right = edit.values.text("right").expect("required");
-    let all = readings(&edit.p, edit.scene);
+    let all = as_written(&edit.p, edit.scene);
     if all.is_empty() {
         return nothing(NONE);
     }

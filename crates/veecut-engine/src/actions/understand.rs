@@ -308,10 +308,10 @@ fn as_typed(words: &[Lexeme], range: std::ops::Range<usize>) -> String {
         }
     }
     let text = text.trim().trim_end_matches([',', ';', ':']).trim_end();
-    // "Wait..." and "the U.S." keep theirs.
+    // "Wait..." and "the U.S." keep theirs, and so does the second of "Bigger. Stronger."
     let full_stop = |text: &str| {
         let last = text.split_whitespace().last().unwrap_or_default();
-        !last.contains('.')
+        !last.contains('.') && !text.contains(". ")
     };
     let bare = text.strip_suffix('.').filter(|bare| full_stop(bare));
     bare.unwrap_or(text).to_string()
@@ -773,6 +773,9 @@ fn topic(step: &Match, back: bool) -> Option<&'static str> {
     let of = step.inputs.get("of").map(String::as_str);
     match (step.action, of) {
         ("add_captions" | "caption_style" | "caption_size", None) if back => Some("CAPTION"),
+        ("move", _) if back && step.inputs.get("what").is_some_and(|w| w == "captions") => {
+            Some("CAPTION")
+        }
         // Nobody who adds music and then wants it lower means the whole video.
         ("add_music", _) | ("volume", Some("music")) => Some("MUSIC"),
         ("add_sounds", _) | ("volume", Some("sounds")) if back => Some("SOUND"),
@@ -962,8 +965,10 @@ impl<'a> Reader<'a> {
                     .iter()
                     .any(|(id, short)| holds(short) || id == word)
                 || self.says(word)
+                || shown(self.scene, word)
                 || about_stickers && stickers::find(word).is_some()
         });
+        let lexemes = all_but(lexemes);
         // Why someone wants it changes nothing: "bigger captions because my mom can't read them".
         let because =
             |l: &Lexeme| !l.quoted && ["because", "cuz", "coz", "bc"].contains(&l.word.as_str());
@@ -2286,6 +2291,12 @@ impl Reader<'_> {
         }
         let small = ["at", "from", "the", "ng", "sa", "mag"];
         let from = n + 1 + usize::from(small.contains(&word(n + 1)));
+        // "3 seconds before the end"
+        if ["before", "bago"].contains(&word(n)) && ["end", "dulo", "ending"].contains(&word(from))
+        {
+            let end = super::length(self.scene.project);
+            return Some((Slot::Range((end - d).max(0.0), end), from + 1));
+        }
         let (t, clear, used) = moment(words.get(from..)?, false)?;
         let used = from + used + usize::from(word(from + used) == "mark");
         match word(n) {
@@ -2293,6 +2304,27 @@ impl Reader<'_> {
             "before" | "bago" => Some((Slot::Range((t - d).max(0.0), t), used)),
             _ => to(t, used),
         }
+    }
+
+    /// The wrong word of "change moon to Mars" when no caption and no title has it, and none of the
+    /// words says anything else here.
+    pub(super) fn nowhere(&self, words: &[Lexeme]) -> Option<String> {
+        const CHANGES: [&str; 6] = ["change", "replace", "fix", "correct", "palitan", "itama"];
+        let words = without_the_caption(words);
+        if !CHANGES.contains(&words.first()?.word.as_str()) || words.iter().any(|w| w.quoted) {
+            return None;
+        }
+        let lower: Vec<&str> = words.iter().map(|w| w.word.as_str()).collect();
+        let (wrong, right, _) = correction(&lower, &|_| false)?;
+        let own = |w: &Lexeme| known(std::slice::from_ref(w)).0 == Known::Nothing;
+        let plain = |words: &[Lexeme]| {
+            words.iter().any(own)
+                && words.len() <= 4
+                && (words.iter()).all(|w| own(w) || FILLING.contains(&w.word.as_str()))
+        };
+        let fits = plain(&words[wrong.clone()]) && plain(&words[right]);
+        let text = as_typed(words, wrong);
+        (fits && !shown(self.scene, &text)).then_some(text)
     }
 
     /// The first two moments of `text` that make a stretch the wrong way round, as "from 0:50 to
@@ -3265,6 +3297,10 @@ impl Reader<'_> {
                 } else if ask.take("ATEND") {
                     ask.set("at", time((super::length(project) - 3.0).max(0.0)));
                 }
+                // "A heart when she says love"
+                if let Some(Slot::Spoken(words)) = ask.pull(|s| matches!(s, Slot::Spoken(_))) {
+                    ask.set("at", time(self.when_said(&words)?.0));
+                }
                 match ask.pull(|s| matches!(s, Slot::At(_) | Slot::Here | Slot::Range(..))) {
                     Some(Slot::At(t)) => ask.set("at", time(t)),
                     Some(Slot::Range(a, b)) => {
@@ -4038,6 +4074,27 @@ fn takes_text(words: &[Lexeme]) -> bool {
     let changed = any_meaning(words, &["SIZE", "COLOR", "MOVE", "REMOVE"])
         || any_meaning(words, &["BIG", "SMALL"]) && !any_meaning(words, &["ADD"]);
     any_meaning(words, &HOLDS_TEXT) && !changed
+}
+
+/// "Delete everything except the first 10 seconds" as what it keeps: "keep only the first 10
+/// seconds".
+fn all_but(mut words: Vec<Lexeme>) -> Vec<Lexeme> {
+    let is = |w: &Lexeme, list: &[&str]| !w.quoted && list.contains(&w.word.as_str());
+    let pair = words.windows(2).position(|pair| {
+        is(&pair[0], &["everything", "all", "lahat"]) && is(&pair[1], &["except", "but", "maliban"])
+    });
+    let Some(all) = pair else { return words };
+    let small = |w: &&Lexeme| FILLING.contains(&w.word.as_str());
+    let verb = all - words[..all].iter().rev().take_while(small).count();
+    let goes = |w: &[Lexeme]| matches!(known(w).0, Known::Meaning("REMOVE" | "TRIM"));
+    if verb == 0 || !goes(&words[verb - 1..verb]) {
+        return words;
+    }
+    for (at, word) in [(all, "keep"), (all + 1, "only")] {
+        words[at].word = word.into();
+    }
+    words.drain(verb - 1..all);
+    words
 }
 
 /// Whether a request begins with when: "when she says dramatic, zoom in".

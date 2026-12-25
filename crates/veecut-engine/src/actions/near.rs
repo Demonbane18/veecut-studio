@@ -8,7 +8,7 @@ use super::understand::{
 };
 use super::words::COLORS;
 use super::{Action, Inputs, Match, Scene, clock, cuts, find};
-use crate::project::{AssetKind, AssetRole, VideoKind};
+use crate::project::{AssetKind, AssetRole, SCENERY, VideoKind};
 
 /// What comes closest to words VeeCut did not understand.
 #[derive(Clone, Debug, Default)]
@@ -248,6 +248,18 @@ const GAPS: &[Gap] = &[
         ..NOTHING
     },
     Gap {
+        words: &[&["zoom out", "zoom it out", "i-zoom out"]],
+        why: "VeeCut only zooms in. Without the zooms the whole picture shows.",
+        say: "remove the zooms",
+        ..NOTHING
+    },
+    Gap {
+        words: &[&["cut here", "cut it here", "putulin dito", "putulin mo dito"]],
+        why: "Say how much goes. Split, over the timeline, only makes two clips of one.",
+        say: "cut 2 seconds here",
+        ..NOTHING
+    },
+    Gap {
         words: &[&[
             "split here",
             "split this",
@@ -338,6 +350,7 @@ const WIDE: &[&str] = &[
     "remove",
     "remove_captions",
     "remove_music",
+    "background",
     "start_over",
 ];
 
@@ -460,7 +473,18 @@ fn wrong(text: &str, words: &[Lexeme], asked: &BTreeSet<String>, scene: &Scene) 
     {
         return because(said.not_said(&words), Vec::new());
     }
+    if let Some(word) = reader.nowhere(words) {
+        let word = super::quote(&word, 40);
+        return because(
+            format!("{word} is not in the captions or titles."),
+            Vec::new(),
+        );
+    }
     let has = |meanings: &[&str]| meanings.iter().any(|m| asked.contains(*m));
+    if scene.project.track(SCENERY).is_some() && has(&["BACKGROUND"]) && has(&["HIDE"]) {
+        let why = "This background is drawn, so there is nothing to blur. It can get darker.";
+        return because(why.into(), vec!["make the background darker".into()]);
+    }
     // "Move the text down" with both on the picture
     let placed = has(&["HIGHER", "LOWERPLACE", "OFFFACE", "MIDDLE", "MOVE"])
         || slots.iter().any(|slot| matches!(slot, Slot::Area(_)));

@@ -1128,3 +1128,12 @@ palitan yung unang linya ng Bili na! | change_text text=Bili na! what=text which
 ilagay sa gitna yung lahat ng text | -
 can you shave 3 seconds off the start | cut_part from=0 to=3
 put my name under me, Shannon Greer, scientist | name_tag name=Shannon Greer role=scientist
+delete everything except the first 10 seconds | cut_part from=10 to=27.867
+tanggalin mo lahat maliban sa unang 10 seconds | cut_part from=10 to=27.867
+add a fire sticker 3 seconds before the end | add_sticker at=24.867 seconds=3 sticker=Fire
+put a heart when she says long pauses | add_sticker at=8.88 sticker=Red heart
+put the captions lower and make them bigger | move to=lower what=captions ; caption_size size=bigger
+lakihan mo pa yung mga salita | caption_size size=bigger
+add a title Bigger. Stronger. at 0:05 | add_title at=5 text=Bigger. Stronger.
+cut here | -
+zoom out | -

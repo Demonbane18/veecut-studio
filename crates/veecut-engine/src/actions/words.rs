@@ -157,7 +157,7 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ("COLOR", &["color", "colour", "kulay"]),
     ("TEXT", &[
         "text", "word", "letter", "letra", "titik", "copy line", "line of copy", "text line",
-        "line of text",
+        "line of text", "mga salita",
     ]),
     ("MINIMAL", &["minimal", "minimalist", "subtle", "nothing fancy"]),
     // Only the captions have these.

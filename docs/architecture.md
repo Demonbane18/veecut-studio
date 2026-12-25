@@ -740,9 +740,11 @@ llama.cpp build for Intel Macs, so they have the English voices only.
 ### `analyze`
 
 ```rust
-pub struct CutSettings { pub min_silence: f64, pub pad: f64, pub remove_fillers: bool, pub remove_retakes: bool }
-pub enum CutReason { Silence, Filler, Retake }
-pub struct Removal { pub start: f64, pub end: f64, pub reason: CutReason, pub text: String }
+pub struct CutSettings { pub min_silence: f64, pub pad: f64, pub remove_fillers: bool, pub remove_retakes: bool,
+                         pub remove_told_twice: bool, .. }
+pub enum CutReason { Silence, Filler, Stutter, FalseStart, Retake }
+/// `again`: when a line or a whole answer that is said twice is said the second time.
+pub struct Removal { pub start: f64, pub end: f64, pub reason: CutReason, pub text: String, pub review: bool, pub again: Option<f64>, .. }
 pub struct CutPlan { pub keep: Vec<(f64, f64)>, pub removed: Vec<Removal> } // source seconds
 /// A line of five or more words said again straight after it, with at most fillers in between, is an earlier take and
 /// is cut. It needs a pause between the takes and a human pace, which a speech model stuck on one phrase does not have.
@@ -762,7 +764,13 @@ pub fn watch(path: &Path, range: (f64, f64), stop: &Stop) -> Result<Watched>;
 /// Median center of the detected boxes, used for crop focus.
 pub fn focus(faces: &[FaceSample]) -> Option<Point>;
 pub struct Highlight { pub start: f64, pub end: f64, pub score: f32, pub title: String, pub reason: String }
-pub fn highlights(transcript: &Transcript, min_len: f64, max_len: f64, count: usize) -> Vec<Highlight>;
+/// `keep` is the keep list of a `plan_cuts`: a clip is measured by what it plays. With
+/// `said` (`Transcript::about`) each clip has one of those moments.
+pub fn highlights(transcript: &Transcript, keep: &[(f64, f64)], min_len: f64, max_len: f64, count: usize, said: &[(f64, f64)]) -> Vec<Highlight>;
+/// How well a line can be the first thing somebody hears or reads: 0 for "Did it?" and "That is why.".
+pub fn stands_alone(text: &str) -> f64;
+/// Sentences by their end marks; a breath in the middle ends nothing.
+pub fn whole_sentences(transcript: &Transcript) -> Vec<Sentence>;
 /// Words worth emphasizing in captions: numbers, money, names, strong words.
 pub fn emphasis(words: &[TranscriptWord]) -> Vec<bool>;
 ```
@@ -939,7 +947,9 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
 - `make_shorter` (`actions/shorter.rs`) never makes more than the length asked for. From a talk it
   picks whole sentences by `analyze::strengths` with a knapsack: the line that says what the video is
   about and the one its title quotes stay, a line that leans on the one before it never comes
-  without that one, and a question never without what is said next. A video that plays to music and in which nobody talks keeps its beginning and
+  without that one, and a question never without what is said next. Each cut costs something, most in
+  the middle of a thought and at the start of the video, so whole thoughts and whole exchanges stay
+  together. Answers given twice are in it once. A video that plays to music and in which nobody talks keeps its beginning and
   ends after a sung line or on a cut, with the song. Lines of text that tell the whole video share
   the new length in order.
 - `change_shape` without `fill` shows a recording of a screen whole, with soft sides and the captions
@@ -1834,8 +1844,10 @@ optional lyrics and a song without supplied footage.
 - The recipes look for faces while they transcribe: the two do not need each other.
 - `edges::off_shots` takes the last frames of another shot off a cut where the recording changes its
   own camera within 0.4 s of it, unless a word is in them.
-- Hooks: an automatic hook must be a complete sentence that can open the video (ends in `.?!`, no
-  leading conjunction or dangling pronoun, positive highlight score); otherwise none and a review line.
+- Hooks: an automatic hook must be a complete sentence of at most ten words that makes sense alone
+  (`analyze::stands_alone`: no leading conjunction, no pronoun for something unsaid, no answer), or the
+  question in the first line of an interview. Later in the video only a strong line counts. Otherwise
+  none and a review line.
   A short hook holds 3 s.
 - A failed `edit` removes the project folders it created and did not finish; finished projects stay.
 - Talking heads: punch-in switches prefer cuts and phrase boundaries and fall back to word gaps to
@@ -1843,9 +1855,17 @@ optional lyrics and a song without supplied footage.
 - Tutorial: only transcript-word-free silence is sped up and muted; a silence cut never passes the
   next word. Speed labels sit top centre, away from the captions.
 - Retakes: review and cut cover only the repeated sentence (or one near segment within 12 s), at
-  most 16 s; far repeats are review-only, and review text asks to listen before cutting.
-- Clips: windows skip a leading false start, end on a sentence and are sized by kept time after
-  cuts (20 to 60 s). The shared transcript under `projects/.sources/` is keyed by a SHA-256
+  most 16 s; far repeats are review-only, and review text asks to listen before cutting. A line that
+  comes back a third time is a refrain and stays.
+- Told twice (`analyze/lines.rs`): takes of one answer in other words are found by rows of at least
+  three sentences that are alike, in the same order, up to ten minutes apart. One take right after the
+  other is sure: "Cut the retakes" and "Make it shorter" (`remove_told_twice`) take the first one out,
+  up to the start of the second. A first cut only says so, with both times, since it can be a minute
+  of the video. Anything less sure is offered with both times.
+- Clips: `analyze::highlights` opens a clip on a whole sentence that needs nothing before it, or on the
+  question an answer belongs to, and ends it where the thought ends; a clip holds one topic and a
+  story once, and is 20 to 60 s of kept time. With fewer such moments there are fewer clips, and the
+  report says so. Each clip starts a breath before its first word and lets the last one ring out. The shared transcript under `projects/.sources/` is keyed by a SHA-256
   of the analysis audio, source duration and transcription settings, including the resolved
   provider. A reused title cannot select another recording's words. Each extracted clip
   places supplied B-roll at sentence starts in its own kept words.

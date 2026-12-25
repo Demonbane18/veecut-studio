@@ -105,6 +105,7 @@ pub(super) fn mistakes(plan: &CutPlan) -> (Vec<&analyze::Removal>, Vec<&analyze:
 pub(super) fn retake_settings() -> CutSettings {
     CutSettings {
         min_silence: f64::INFINITY,
+        remove_told_twice: true,
         ..CutSettings::natural()
     }
 }
@@ -123,9 +124,10 @@ pub(super) fn retakes(edit: &mut Edit) -> Result<Report> {
     if chosen.is_empty() {
         return nothing(match left.first() {
             Some(r) => format!(
-                "Nothing is clearly said twice. {} at {} may be: say “cut all the retakes” to cut it.",
+                "Nothing is clearly said twice. {} at {}{} may be: say “cut all the retakes” to cut it.",
                 quote(&r.text, 60),
-                clock(r.start)
+                clock(r.start),
+                again(r, |t| t)
             ),
             None => "There are no ums in this edit, and nothing is said twice.".to_string(),
         });
@@ -145,9 +147,10 @@ pub(super) fn retakes(edit: &mut Edit) -> Result<Report> {
     edit.look_at = spans.first().map(|s| moved(&spans, s.from) - 1.0);
     for r in left.iter().take(3) {
         edit.warnings.push(format!(
-            "{} at {} may be said twice too.",
+            "{} at {}{} may be said twice too.",
             quote(&r.text, 60),
-            clock(moved(&spans, r.start))
+            clock(moved(&spans, r.start)),
+            again(r, |t| moved(&spans, t))
         ));
     }
     let title = match (n - fillers, fillers) {
@@ -156,6 +159,14 @@ pub(super) fn retakes(edit: &mut Edit) -> Result<Report> {
         (takes, ums) => format!("Cut {} and {}", count(takes, "retake"), count(ums, "um")),
     };
     Ok((title, None))
+}
+
+/// " and 2:18", when the same is said again by then. `now` is where a time is after the cuts.
+fn again(r: &analyze::Removal, now: impl Fn(f64) -> f64) -> String {
+    let at = clock(now(r.start));
+    let times = r.again.map(|again| clock(now(again)));
+    let times = times.filter(|again| *again != at);
+    times.map_or_else(String::new, |again| format!(" and {again}"))
 }
 
 /// The stretch to cut for words said from `a` to `b`: with the pauses around them, less a breath.

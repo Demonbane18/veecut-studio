@@ -31,7 +31,23 @@ const ASKS: &[&str] = &[
 
 /// How a sentence of a script may begin too, so these ask for something only with a kind behind them.
 const MAY_ASK: &[&str] = &[
-    "give", "i'd like", "show", "find", "get", "pick", "extract", "bigyan", "hanapin", "kunin",
+    "give", "i'd like", "show", "find", "get", "pick", "extract", "split", "chop", "pull",
+    "bigyan", "hanapin", "kunin", "kuhanin", "piliin", "gupitin", "hatiin", "pwede", "puwede",
+];
+
+/// Several short ones out of one long one, whatever the long one is called.
+const SEVERAL: &[&str] = &["shorts", "reels", "clips", "tiktoks"];
+const LONG: &[&str] = &[
+    "podcast",
+    "interview",
+    "livestream",
+    "stream",
+    "webinar",
+    "episode",
+    "talk",
+    "speech",
+    "lecture",
+    "vod",
 ];
 
 /// The first one that a wish holds is what it is for: what a video is about comes before where it
@@ -42,6 +58,18 @@ const KINDS: &[(&str, VideoKind)] = &[
     ("lyrics", VideoKind::MusicVideo),
     ("best moments", VideoKind::Clips),
     ("best parts", VideoKind::Clips),
+    ("best part", VideoKind::Clips),
+    ("best clips", VideoKind::Clips),
+    ("best bits", VideoKind::Clips),
+    ("good parts", VideoKind::Clips),
+    ("funny moments", VideoKind::Clips),
+    ("viral clips", VideoKind::Clips),
+    ("viral moments", VideoKind::Clips),
+    ("magagandang parte", VideoKind::Clips),
+    ("magagandang part", VideoKind::Clips),
+    ("magagandang moments", VideoKind::Clips),
+    ("pinakamagandang parte", VideoKind::Clips),
+    ("pinakamagandang moments", VideoKind::Clips),
     ("short clips", VideoKind::Clips),
     ("highlights", VideoKind::Clips),
     ("documentary", VideoKind::Documentary),
@@ -64,6 +92,8 @@ const KINDS: &[(&str, VideoKind)] = &[
     ("commercial", VideoKind::Promo),
     ("patalastas", VideoKind::Promo),
     ("long video", VideoKind::TalkingHeadLong),
+    ("youtube short", VideoKind::TalkingHeadShort),
+    ("youtube shorts", VideoKind::TalkingHeadShort),
     ("youtube", VideoKind::TalkingHeadLong),
     ("short", VideoKind::TalkingHeadShort),
     ("shorts", VideoKind::TalkingHeadShort),
@@ -129,6 +159,8 @@ const SMALL: &[&str] = &[
     "from",
     "for",
     "into",
+    "out",
+    "some",
     "to",
     "with",
     "it",
@@ -154,6 +186,8 @@ const SMALL: &[&str] = &[
     "yung",
     "ang",
     "ito",
+    "itong",
+    "ako",
     "to",
     "isang",
     "para",
@@ -194,11 +228,22 @@ pub(super) fn read(text: &str) -> Read {
     let mut said = plain(text);
     let begins = |asks: &[&str]| asks.iter().any(|ask| said.starts_with(&format!(" {ask} ")));
     let kind = KINDS.iter().find(|(name, _)| holds(&said, name));
+    let mut kind = kind.map(|(_, kind)| *kind);
+    // "Make shorts from my podcast" wants shorts, not a podcast.
+    let any = |names: &[&str]| names.iter().any(|name| holds(&said, name));
+    let told = matches!(
+        kind,
+        None | Some(VideoKind::Podcast | VideoKind::TalkingHeadShort | VideoKind::TalkingHeadLong)
+    );
+    let several = told && any(SEVERAL) && any(LONG);
+    if several {
+        kind = Some(VideoKind::Clips);
+    }
     read.wish = begins(ASKS) || kind.is_some() && (words <= 6 || begins(MAY_ASK));
     if !read.wish {
         return read;
     }
-    read.kind = kind.map(|(_, kind)| *kind);
+    read.kind = kind;
     read.shape = SHAPES
         .iter()
         .find(|(name, _)| holds(&said, name))
@@ -207,6 +252,11 @@ pub(super) fn read(text: &str) -> Read {
     let names = names.chain(SHAPES.iter().map(|(name, _)| *name));
     for name in names.chain(ASKS.iter().chain(MAY_ASK).copied()) {
         said = said.replace(&format!(" {name} "), " ");
+    }
+    if several {
+        for name in LONG {
+            said = said.replace(&format!(" {name} "), " ");
+        }
     }
     if matches!(read.kind, Some(VideoKind::Vlog | VideoKind::Promo))
         && MUSIC.iter().any(|music| holds(&said, music))
@@ -264,6 +314,36 @@ fn sentences(text: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shorts_out_of_something_long_are_clips() {
+        for (text, more) in [
+            ("make shorts from my podcast", false),
+            ("Pwede bang gumawa ka ng clips sa interview ko?", true),
+            ("bigyan mo ako ng best moments", false),
+            ("gupitin mo sa mga reels itong livestream ko", false),
+            ("kunin mo yung mga magagandang parte ng video", false),
+            ("find the best parts of this talk with big captions", true),
+        ] {
+            let read = read(text);
+            assert_eq!(
+                (read.wish, read.kind),
+                (true, Some(VideoKind::Clips)),
+                "{text}"
+            );
+            assert_eq!(read.more, more, "{text}");
+        }
+        for (text, kind) in [
+            ("make a reel from my podcast", VideoKind::Podcast),
+            ("make a vlog from these clips and the talk", VideoKind::Vlog),
+            ("make youtube shorts", VideoKind::TalkingHeadShort),
+        ] {
+            assert_eq!(read(text).kind, Some(kind), "{text}");
+        }
+        let script =
+            "Pwede kang magluto ng adobo sa loob ng tatlumpung minuto kung handa na lahat.";
+        assert!(!read(script).wish);
+    }
 
     #[test]
     fn a_wish_is_told_from_the_words_of_a_video() {

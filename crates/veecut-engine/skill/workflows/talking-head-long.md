@@ -55,6 +55,8 @@ Try `veecut do "THE NOTE"` first, in the user's own words. The rows below are wh
 | "Add a title at the start" | `veecut do add_title text="How I edit in 10 minutes"` |
 | "Put my name on screen" | `veecut do name_tag name="Maria Santos" role=Founder` |
 | "Blur my background", "Smooth my skin", "Remove my background" | `veecut do "blur the background"`, `veecut do "smooth my skin"`, `veecut do remove_background file=PICTURE` or `color=#FFFFFF`. `strength=off` takes the first two off; `from=0:05 to=0:10` keeps them to a part. |
+| "I said that twice", "cut the parts I repeat" | `veecut do cut_retakes`. It also finds an answer given again in other words, keeps the second take and says how much shorter the video is. `which=all` takes the uncertain ones too; read both in `veecut transcript` first. |
+| "Chapters for YouTube" | VeeCut has no names for them, so write them: find where a new question or topic starts in `veecut transcript`, and list `0:00 Name`, one a line, at least three, each 10 s or longer, for the description. Do it last, after the final cuts. |
 | "Chapter cards" | `veecut do add_title text="1. Pricing" at=1:20` at each section start (times in `veecut transcript`) |
 | "No captions on YouTube" | `veecut captions --mode off`, and offer `veecut transcript --srt` for a subtitle file instead |
 | "Cut this section" | `veecut cut-phrase "SECTION WORDS"`, with the words from `veecut transcript`. If it repeats, ask which match and pass `--occurrence N`. |

@@ -196,12 +196,34 @@ pub(super) fn stem(path: &Path) -> String {
 }
 
 pub(super) fn note_reviews(job: &mut Job, removed: &[analyze::Removal]) {
-    for r in removed.iter().filter(|r| r.review) {
-        job.report.review.push(format!(
-            "This may be a mistake, at {} of the recording: \"{}\". Listen to it and to what comes after, and cut only what is said twice.",
-            super::clock(r.start),
-            r.text
-        ));
+    // One doubled word is not worth a trip into the video.
+    let worth = |r: &&analyze::Removal| r.review && r.reason != CutReason::Stutter;
+    for r in removed.iter().filter(worth) {
+        let at = super::clock(r.start);
+        let line = match r.again.map(super::clock).filter(|again| *again != at) {
+            Some(again) => format!(
+                "This may be said twice, at {at} of the recording and at {again} of the recording: \"{}\". Listen to both, and cut the one you like less.",
+                shortened(&r.text)
+            ),
+            None => format!(
+                "This may be a mistake, at {at} of the recording: \"{}\". Listen to it and to what comes after, and cut only what is said twice.",
+                shortened(&r.text)
+            ),
+        };
+        if !job.report.review.contains(&line) {
+            job.report.review.push(line);
+        }
+    }
+}
+
+/// The first words of a line that would fill the list.
+fn shortened(text: &str) -> String {
+    const WORDS: usize = 16;
+    let mut words = text.split_whitespace();
+    let first: Vec<&str> = words.by_ref().take(WORDS).collect();
+    match words.next() {
+        Some(_) => first.join(" ") + "…",
+        None => text.to_owned(),
     }
 }
 
@@ -880,32 +902,33 @@ pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()>
         hear(job.ws, &recording, "source", &opts, &job.cancel, progress)
     });
     let (transcript, seen) = (heard?, seen.remove(0));
-    let mut plan = analyze::plan_cuts(&transcript, &samples, SAMPLE_RATE, &job.cut_settings());
-    edges::settle(&source, &transcript, &mut plan.keep);
-    if let Ok(seen) = &seen {
-        edges::off_shots(&source, &transcript, &seen.cuts(), &mut plan.keep);
-    }
+    let plan = analyze::plan_cuts(&transcript, &samples, SAMPLE_RATE, &job.cut_settings());
     let said = match &job.req.about {
         Some(about) => transcript.about(about)?,
         None => Vec::new(),
     };
     let wanted = job.req.clips.max(1);
-    let moments = analyze::highlights_with_cuts(&transcript, &plan.keep, 20.0, 60.0, wanted, &said);
-    if let Some(about) = &job.req.about
-        && moments.len() < wanted
-    {
-        job.report.review.push(format!(
-            "Only {} about {about:?}, so there are no more clips.",
-            match moments.len() {
-                1 => "one part of the recording is".into(),
-                n => format!("{n} parts of the recording are"),
-            }
-        ));
-    }
+    // With the breath around it a clip still is under a minute.
+    let moments = analyze::highlights(&transcript, &plan.keep, 20.0, 59.0, wanted, &said);
     if moments.is_empty() {
         bail!(
             "found no self-contained moment between 20 and 60 seconds; is the recording long enough?"
         );
+    }
+    if moments.len() < wanted {
+        match &job.req.about {
+            Some(about) => job.report.review.push(format!(
+                "Only {} about {about:?}, so there are no more clips.",
+                match moments.len() {
+                    1 => "one part of the recording is".into(),
+                    n => format!("{n} parts of the recording are"),
+                }
+            )),
+            None => job.report.summary.push(format!(
+                "Made {}: no other part makes sense by itself",
+                super::count(moments.len(), "clip")
+            )),
+        }
     }
     for (n, m) in moments.iter().enumerate() {
         progress(&format!(
@@ -922,7 +945,12 @@ pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()>
         t.asset = src.clone();
         t.words.retain(|w| w.start >= m.start && w.end <= m.end);
         t.save(&dir.join("transcript.json"))?;
-        lay_main(&mut p, &src, &plan.keep_within(m.start, m.end))?;
+        let mut keep = moment(&plan, &transcript, m);
+        edges::settle(&source, &transcript, &mut keep);
+        if let Ok(seen) = &seen {
+            edges::off_shots(&source, &transcript, &seen.cuts(), &mut keep);
+        }
+        lay_main(&mut p, &src, &keep)?;
         // A little more than the clip, for when somebody makes it longer.
         let around = (m.start - 20.0, m.end + 20.0);
         let noted = match &seen {
@@ -950,6 +978,27 @@ pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()>
         job.finish(&dir, &mut p, progress)?;
     }
     Ok(())
+}
+
+/// What a clip of the moment `m` plays: from a breath before its first word until the last one has
+/// rung out, without anything of the words around them.
+fn moment(plan: &analyze::CutPlan, t: &Transcript, m: &analyze::Highlight) -> Vec<(f64, f64)> {
+    let before = t.words.iter().filter(|word| word.start < m.start - 1e-6);
+    let before = before.map(|word| word.end).fold(0.0, f64::max);
+    let after = t.words.iter().map(|word| word.start);
+    let after = after.filter(|start| *start > m.end - 1e-6);
+    let after = after.reduce(f64::min).unwrap_or(t.duration);
+    let from = (m.start - 0.12).max((before + m.start) / 2.0).min(m.start);
+    let to = (m.end + 0.35).min((m.end + after) / 2.0).max(m.end);
+    let mut keep = plan.keep_within(from, to);
+    // The pauses at both ends are cut for the talk around the clip.
+    if let Some(first) = keep.first_mut().filter(|first| first.0 <= m.start + 0.01) {
+        first.0 = from;
+    }
+    if let Some(last) = keep.last_mut().filter(|last| last.1 >= m.end - 0.01) {
+        last.1 = to;
+    }
+    keep
 }
 
 /// Faceless explainer: narration on a voice track, one visual per sentence (images drift with a
@@ -1936,7 +1985,7 @@ mod tests {
              We walked home. Why do you always quit?",
         );
         let (text, end) = hook_from(&t).unwrap();
-        assert_eq!(text.replace('*', ""), "Why do you always quit");
+        assert_eq!(text.replace('*', ""), "Why do you always quit?");
         assert_eq!(end, t.words.last().unwrap().end);
 
         let first = transcript("We walked home. Why do you always quit?");
@@ -2045,7 +2094,7 @@ mod tests {
         }
         t.duration = t.words.last().unwrap().end;
         let keep: Vec<_> = t.words.iter().map(|w| (w.start, w.end)).collect();
-        let moments = analyze::highlights_with_cuts(&t, &keep, 20.0, 60.0, 1, &[]);
+        let moments = analyze::highlights(&t, &keep, 20.0, 60.0, 1, &[]);
         assert_eq!(moments.len(), 1);
         let m = &moments[0];
         let ranges: Vec<_> = keep
@@ -2081,6 +2130,7 @@ mod tests {
                     text: String::new(),
                     review: false,
                     note: String::new(),
+                    again: None,
                 })
                 .collect(),
         };
@@ -2203,6 +2253,43 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_has_room_for_its_last_word_and_nothing_of_the_next_one() {
+        let word = |text: &str, start: f64, end: f64| crate::transcript::TranscriptWord {
+            text: text.into(),
+            start,
+            end,
+            confidence: None,
+        };
+        let mut t = Transcript {
+            asset: "a".into(),
+            provider: "test".into(),
+            language: None,
+            duration: 12.0,
+            words: vec![
+                word("Before.", 0.2, 1.0),
+                word("We", 1.1, 1.4),
+                word("land.", 1.4, 5.0),
+                word("After", 8.0, 8.5),
+                word("that.", 8.5, 9.0),
+            ],
+        };
+        let clip = |t: &Transcript| {
+            let plan = analyze::plan_cuts(t, &[], 0, &analyze::CutSettings::natural());
+            let m = analyze::Highlight {
+                start: 1.1,
+                end: 5.0,
+                score: 1.0,
+                title: String::new(),
+                reason: String::new(),
+            };
+            moment(&plan, t, &m)
+        };
+        assert_eq!(clip(&t), [(1.05, 5.35)]);
+        t.words[3].start = 5.1;
+        assert_eq!(clip(&t), [(1.05, 5.05)]);
+    }
+
+    #[test]
     fn mistake_reviews_require_listening_and_protect_unique_speech() {
         let ws = crate::workspace::Workspace { root: ".".into() };
         let req = super::super::EditRequest::new(VideoKind::TalkingHeadLong);
@@ -2214,21 +2301,31 @@ mod tests {
             approve_pictures: &mut |q| Ok(q.credits),
             cancel: Default::default(),
         };
+        let maybe = |start: f64, text: &str, again: Option<f64>| analyze::Removal {
+            start,
+            end: start + 3.0,
+            reason: CutReason::Retake,
+            text: text.into(),
+            review: true,
+            note: "Opening repeats later with a different continuation".into(),
+            again,
+        };
         note_reviews(
             &mut job,
-            &[analyze::Removal {
-                start: 75.0,
-                end: 78.0,
-                reason: CutReason::Retake,
-                text: "So the surface was unexpected.".into(),
-                review: true,
-                note: "Opening repeats later with a different continuation".into(),
-            }],
+            &[
+                maybe(75.0, "So the surface was unexpected.", None),
+                maybe(142.1, "so,", None),
+                maybe(142.4, "so,", None),
+                maybe(150.0, "We had expected sand.", Some(212.0)),
+            ],
         );
-        let review = &job.report.review[0];
-        assert!(review.contains("Listen"));
-        assert!(review.contains("at 1:15 of the recording"));
-        assert!(review.contains("So the surface was unexpected."));
+        let review = &job.report.review;
+        assert!(review[0].contains("Listen"));
+        assert!(review[0].contains("at 1:15 of the recording"));
+        assert!(review[0].contains("So the surface was unexpected."));
+        // One thing to look at is one line, and both times are there to listen to.
+        assert_eq!(review.len(), 3, "{review:?}");
+        assert!(review[2].contains("at 2:30 of the recording") && review[2].contains("3:32"));
     }
 
     #[test]

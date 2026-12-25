@@ -148,6 +148,7 @@ mod cameras;
 mod more;
 mod requests;
 mod results;
+mod talks;
 mod times;
 mod words;
 

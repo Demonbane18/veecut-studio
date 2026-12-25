@@ -78,7 +78,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Cut out or keep a part by its times: "cut from 0:05 to 0:08", "delete the first 3 seconds", "keep only the first minute", or "delete this clip". Speed the whole video up or slow it down: "make it 1.2x faster".
 - Zoom in at one moment: "zoom in when I say long pauses" or "zoom in on my face at 0:05".
 - When VeeCut can't do exactly what you typed, the box offers the closest edits as buttons, and they come first in the list while you type. `veecut do` and MCP answer with words that work, such as `veecut do "cut 0:09 to 0:19"`.
-- The box does what the buttons do: "undo", "split the clip here", "duplicate this clip", "play", "export the video", also at the end of a request: "cut the pauses and export it". "Add a sticker", "add a filter" or "change the caption style" opens the place to pick one.
+- The box does what the buttons do: "undo", "split the clip here", "duplicate this clip", "play", "export the video", also at the end of a request: "cut the pauses and export it". "Add a sticker", "add a filter" or "change the caption style" opens the place to pick one. "Remove the caption box" takes the dark box off.
 - "Make it more engaging" or "gandahan mo pa" gets three things to try, one press each.
 - When the words you name are said more than once, the box asks which one, with their times and **Both**.
 - Suggestions fit the kind of video: blend the shots of a vlog, cut them to the beat, blur empty sides, clean a voice when there is noise behind it, save a podcast's sound.

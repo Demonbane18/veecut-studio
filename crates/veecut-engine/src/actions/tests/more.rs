@@ -513,7 +513,7 @@ fn a_voice_over_starts_where_it_was_asked_for_and_the_next_one_waits() {
 #[test]
 fn without_a_camera_one_more_sentence_makes_the_video_longer() {
     let mut desk = script();
-    crate::recipes::lay_scenery(&mut desk.p, &["money"], &[0.0, 9.0], 28.0).unwrap();
+    crate::recipes::scenery::lay(&mut desk.p, &["money"], &[0.0, 9.0], 28.0).unwrap();
     desk.keep("add_music bed=pads");
     desk.keep("end_card");
     let was = desk.p.duration();
@@ -548,6 +548,139 @@ fn without_a_camera_one_more_sentence_makes_the_video_longer() {
         assert!((card.map(Item::end).fold(0.0, f64::max) - new.end()).abs() < 0.05);
         assert!(crate::captions::current(p).last().unwrap().start >= new.start);
     }
+}
+
+/// The words of the captions and when each begins.
+fn shown_words(p: &Project) -> Vec<(String, f64)> {
+    let pages = crate::captions::current(p).iter();
+    let words = pages.flat_map(|page| match &page.body {
+        ItemBody::Caption(caption) => (caption.words.iter())
+            .map(|word| (word.text.clone(), page.start + word.start))
+            .collect(),
+        _ => Vec::new(),
+    });
+    words.collect()
+}
+
+#[test]
+fn a_script_read_by_somebody_else_keeps_everything_on_its_words() {
+    let mut desk = desk();
+    let dir = desk.file.parent().unwrap().to_path_buf();
+    let text = "Put one bowl by the door. Your keys are always there. Charge your phone at night.";
+    let mut p = Project::new("Script", VideoKind::Explainer, Canvas::vertical());
+    let first = crate::speak::tests::spoken(&dir, text);
+    crate::speak::add_voice_over(&desk.ws, &mut p, &dir, &first, Some(0.0), true).unwrap();
+    crate::recipes::scenery::lay(&mut p, &["keys"], &[0.0], first.seconds).unwrap();
+    let phone = first
+        .transcript
+        .words
+        .iter()
+        .position(|word| word.text == "phone")
+        .unwrap();
+    let at = first.transcript.words[phone].start;
+    apply(
+        &mut p,
+        json!({ "op": "add_text", "text": "Phone", "start": at, "duration": 0.6, "preset": "label" }),
+    );
+    p.save(&desk.file).unwrap();
+    desk.p = p;
+
+    let scene = desk.scene(0.0, &[]);
+    let action = find("change_voice").unwrap();
+    let (stop, mut quiet, given) = (Stop::default(), |_: &str| {}, Inputs::new());
+    let mut edit = Edit {
+        scene: &scene,
+        values: inputs::Values::new(action, &given).unwrap(),
+        p: desk.p.clone(),
+        changed: Vec::new(),
+        look_at: None,
+        warnings: Vec::new(),
+        transcripts: Vec::new(),
+        progress: &mut quiet,
+        stop: &stop,
+    };
+    let reading = reading::readings(&edit.p, &scene);
+    assert_eq!(reading.len(), 1);
+    let slow = crate::speak::tests::spoken_by(&dir, "Rodrigo", text, 0.7);
+    assert!(slow.seconds > first.seconds + 0.5);
+    reading::lay(&mut edit, &reading[0], &slow).unwrap();
+    let p = &edit.p;
+    p.validate().unwrap();
+    assert!(
+        (p.duration() - slow.seconds).abs() < 0.05,
+        "{}",
+        p.duration()
+    );
+    let shown = shown_words(p);
+    let said = &slow.transcript.words;
+    assert_eq!(shown.len(), said.len());
+    for ((text, start), word) in shown.iter().zip(said) {
+        assert_eq!(*text, word.text);
+        assert!(
+            (start - word.start).abs() < 0.06,
+            "{text}: {start} {}",
+            word.start
+        );
+    }
+    let title = p.tracks.iter().flat_map(|track| &track.items);
+    let mut title = title.filter(|item| matches!(item.body, ItemBody::Text(_)));
+    assert!((title.next().unwrap().start - said[phone].start).abs() < 0.06);
+    let background = p.track(crate::project::SCENERY).unwrap();
+    assert!((background.items[0].end() - slow.seconds).abs() < 0.05);
+    assert_eq!(edit.transcripts.len(), 1);
+
+    // Nobody can read again what somebody recorded.
+    let talk = super::desk();
+    nothing(&talk, "change_voice");
+}
+
+#[test]
+fn a_correction_says_that_the_voice_still_says_the_old_word() {
+    let mut desk = desk();
+    let dir = desk.file.parent().unwrap().to_path_buf();
+    let mut p = Project::new("Script", VideoKind::Explainer, Canvas::vertical());
+    let spoken = crate::speak::tests::spoken(&dir, "You waste 40 minutes a day.");
+    crate::speak::add_voice_over(&desk.ws, &mut p, &dir, &spoken, Some(0.0), true).unwrap();
+    p.save(&desk.file).unwrap();
+    desk.p = p;
+    let done = desk.run("fix_word wrong=40 right=45");
+    assert!(
+        done.warnings
+            .iter()
+            .any(|w| w.contains("The voice still says")),
+        "{:?}",
+        done.warnings
+    );
+}
+
+#[test]
+fn the_moving_background_takes_a_color_and_stands_still_or_goes() {
+    let mut desk = script();
+    crate::recipes::scenery::lay(&mut desk.p, &["money"], &[0.0, 9.0], 28.0).unwrap();
+    let discs = |p: &Project| {
+        p.track(crate::project::SCENERY)
+            .map(|track| track.items.clone())
+    };
+    let keys = |p: &Project| discs(p).unwrap()[0].motion.as_ref().unwrap().keys.len();
+    let green = desk.p.canvas.background;
+    desk.keep("moving_background color=blue");
+    assert_ne!(desk.p.canvas.background, green);
+    assert!(keys(&desk.p) > 1);
+    nothing(&desk, "moving_background color=blue");
+    desk.keep("moving_background motion=still");
+    assert_eq!(keys(&desk.p), 1);
+    desk.keep("moving_background motion=moving");
+    assert!(keys(&desk.p) > 1);
+    desk.keep("moving_background motion=off");
+    assert_eq!(discs(&desk.p), None);
+    // Without them it stays without them in another color, and black is plain.
+    desk.keep("moving_background color=red");
+    assert_eq!(discs(&desk.p), None);
+    desk.keep("moving_background motion=moving");
+    assert_eq!(discs(&desk.p).unwrap().len(), 3);
+    desk.keep("moving_background color=black");
+    assert_eq!((discs(&desk.p), &desk.p.canvas.backdrop), (None, &None));
+    nothing(&super::desk(), "moving_background color=blue");
 }
 
 #[test]

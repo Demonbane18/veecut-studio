@@ -874,28 +874,8 @@ pub(super) fn fix_word(edit: &mut Edit) -> Result<Report> {
                 .map(|w| (page, moved_by(w, item.start))),
         );
     }
-    let mut fixed = 0;
-    let mut touched = Vec::new();
-    let mut i = 0;
-    while i < words.len() {
-        let Some(n) = said_at(&words[i..], &wanted) else {
-            // "Littra" in "Taurus-Littra"
-            if let Some(text) = respell_part(&words[i].1.text, &wanted, &right) {
-                touched.push(words[i].0);
-                words[i].1.text = text;
-                fixed += 1;
-            }
-            i += 1;
-            continue;
-        };
-        let opens = i == 0 || words[i - 1].1.text.ends_with(['.', '?', '!']);
-        let new = respell(&words[i..i + n], &right, opens);
-        touched.push(words[i].0);
-        let added = new.len();
-        words.splice(i..i + n, new);
-        fixed += 1;
-        i += added;
-    }
+    let touched = swap(&mut words, &wrong, &right);
+    let mut fixed = touched.len();
     let mut ops = Vec::new();
     if let Some(track) = track.filter(|_| fixed > 0) {
         let mut items = Vec::new();
@@ -952,10 +932,48 @@ pub(super) fn fix_word(edit: &mut Edit) -> Result<Report> {
     if edit.p == before {
         return nothing(format!("It already says {}.", quote(&right, 40)));
     }
+    if super::reading::still_says(edit, &wrong) {
+        edit.warnings.push(format!(
+            "The voice still says {}. Try: say {right} instead of {wrong}.",
+            quote(&wrong, 30)
+        ));
+    }
     Ok((
         format!("Changed {} to {}", quote(&wrong, 30), quote(&right, 30)),
         Some(count(fixed, "place")),
     ))
+}
+
+/// Whether `text` is among the `words`.
+pub(super) fn says(words: &[(usize, Word)], text: &str) -> bool {
+    let wanted = letters(text);
+    !wanted.is_empty() && (0..words.len()).any(|i| said_at(&words[i..], &wanted).is_some())
+}
+
+/// Puts `right` in place of `wrong` wherever the `words` say it. What stands beside each word stays
+/// with it; that of every place where something changed comes back.
+pub(super) fn swap(words: &mut Vec<(usize, Word)>, wrong: &str, right: &str) -> Vec<usize> {
+    let wanted = letters(wrong);
+    let mut touched = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let Some(n) = said_at(&words[i..], &wanted) else {
+            // "Littra" in "Taurus-Littra"
+            if let Some(text) = respell_part(&words[i].1.text, &wanted, right) {
+                touched.push(words[i].0);
+                words[i].1.text = text;
+            }
+            i += 1;
+            continue;
+        };
+        let opens = i == 0 || words[i - 1].1.text.ends_with(['.', '?', '!']);
+        let new = respell(&words[i..i + n], right, opens);
+        touched.push(words[i].0);
+        let added = new.len();
+        words.splice(i..i + n, new);
+        i += added;
+    }
+    touched
 }
 
 /// How many words from the first on spell `wanted`, ignoring case, punctuation, spaces and an

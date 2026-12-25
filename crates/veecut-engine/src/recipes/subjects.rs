@@ -546,6 +546,9 @@ pub(crate) struct Story {
     named: Vec<Subject>,
     /// Words of the first sentences that may be the name of what it is about, to be looked up.
     maybe: Vec<Subject>,
+    /// What is named, and those of the others, with the articles that are sure to be about them.
+    known: Vec<Subject>,
+    sure: Vec<Subject>,
     pub subjects: Vec<Subject>,
     /// What all of it is about, when there is one such thing.
     pub about: Option<Subject>,
@@ -564,6 +567,8 @@ impl Story {
             topic: topic(words),
             named: Vec::new(),
             maybe: Vec::new(),
+            known: Vec::new(),
+            sure: Vec::new(),
             subjects: Vec::new(),
             about: None,
             archives: false,
@@ -713,17 +718,36 @@ impl Story {
                 None => subject.articles.clear(),
             }
         }
-        let mut maybe = self.maybe.clone();
-        maybe.retain_mut(|maybe| {
-            let article = checked(maybe, need);
+        let mut sure = self.maybe.clone();
+        sure.retain_mut(|maybe| {
+            // More things have a name with a small letter than a video is about.
+            let capital = self.words[maybe.word].starts_with(char::is_uppercase);
+            let article = checked(maybe, need + usize::from(!capital && !self.tagalog));
             article.inspect(|article| maybe.know(article)).is_some()
         });
-        self.finish(named, &maybe, articles);
+        self.sure = sure;
+        self.known = named;
+        // The name it begins with comes before all others, once it is known what that is.
+        let others = if self.opens().is_some() {
+            Vec::new()
+        } else {
+            self.sure.clone()
+        };
+        self.finish(&others, articles);
+    }
+
+    /// The word it begins with, when that may be a name and no article was sure to be about it. In
+    /// Tagalog a verb comes first.
+    fn opens(&self) -> Option<&Subject> {
+        let first = self.maybe.iter().find(|maybe| maybe.word == 0)?;
+        let known = self.sure.iter().any(|sure| sure.word == 0);
+        let capital = self.words[0].starts_with(char::is_uppercase);
+        (capital && !known && !self.tagalog).then_some(first)
     }
 
     /// Settles what all of it is about, and what its plain words are with that.
-    fn finish(&mut self, named: Vec<Subject>, maybe: &[Subject], articles: &[Article]) {
-        self.subjects = named;
+    fn finish(&mut self, maybe: &[Subject], articles: &[Article]) {
+        self.subjects = self.known.clone();
         self.about = self.most(maybe);
         let Some(about) = self.about.clone() else {
             // "The slopes" of nothing in particular are the slopes of anything.
@@ -788,20 +812,10 @@ impl Story {
 
     /// Whom or what it is about when no article was sure to be about that.
     fn doubt(&self) -> Option<Subject> {
-        match &self.about {
-            Some(about) => {
-                let unknown = about.kind == Kind::Name && about.articles.is_empty();
-                unknown.then(|| about.clone())
-            }
-            // In Tagalog a verb comes first.
-            None if self.tagalog => None,
-            None => {
-                let first = self.maybe.iter().min_by_key(|maybe| maybe.word)?;
-                let word = &self.words[first.word];
-                let name = first.word == 0 && word.starts_with(char::is_uppercase);
-                name.then(|| first.clone())
-            }
-        }
+        let unknown = |about: &&Subject| about.kind == Kind::Name && about.articles.is_empty();
+        self.opens()
+            .or(self.about.as_ref().filter(unknown))
+            .cloned()
     }
 
     /// A search for the article about what all of it is about, when its own name does not lead there:
@@ -831,25 +845,18 @@ impl Story {
                 && self.agrees(&context, article) >= 2 + context.len() / 25
         };
         let Some(article) = articles.iter().find(own).cloned() else {
-            return;
+            let sure = self.sure.clone();
+            return self.finish(&sure, &[]);
         };
         doubt.picture = article.picture.clone();
         doubt.articles = vec![article.title.clone()];
-        let mut named = self.named.clone();
-        for subject in named.iter_mut().filter(|s| s.kind == Kind::Name) {
-            let known = self
-                .subjects
-                .iter()
-                .find(|known| known.word == subject.word);
-            if let Some(known) = known.filter(|known| known.kind == Kind::Name) {
-                *subject = known.clone();
-            }
+        for subject in self.known.iter_mut().filter(|s| s.kind == Kind::Name) {
             if subject.is(&doubt) {
                 (subject.picture, subject.articles) =
                     (doubt.picture.clone(), doubt.articles.clone());
             }
         }
-        self.finish(named, std::slice::from_ref(&doubt), &[article]);
+        self.finish(std::slice::from_ref(&doubt), &[article]);
     }
 
     /// What the words from `from` to `to` speak of, in English.

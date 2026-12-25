@@ -14,10 +14,10 @@ mod listen;
 mod named;
 mod receipt;
 pub mod sample;
-mod scenery;
+pub(crate) mod scenery;
 pub(crate) mod speaker;
 mod speech;
-mod subjects;
+pub(crate) mod subjects;
 pub(crate) use beat::cut_twice_as_often;
 pub use choose::{Missing, Need, choose, folder, quoted, quoted_path};
 pub(crate) use edges::{Breath, SLIVER, by_fours};
@@ -26,8 +26,6 @@ pub(crate) use listen::{known, listen_downloads, no_words, speakers};
 pub use named::{chosen_name, video_name};
 pub(crate) use receipt::{REVIEW_PREFIX, SUMMARY_PREFIX};
 pub use receipt::{open_notes, save_edit_receipt};
-#[cfg(test)]
-pub(crate) use scenery::lay as lay_scenery;
 pub(crate) use speaker::{SOFT, follow, note_people, unsure_note};
 pub(crate) use speech::{Camera, below_pictures, line_up, punch_between, speed_label, speed_place};
 
@@ -1155,7 +1153,7 @@ pub(crate) fn go_on(
         .map(|sentence| sentence.start)
         .collect();
     starts.sort_by(f64::total_cmp);
-    scenery::follow(project, &starts, end)?;
+    scenery::follow(project, &starts, end, false)?;
     // One song under all of it. Music that somebody put under a part stays there.
     let bed: Vec<Item> = project
         .tracks

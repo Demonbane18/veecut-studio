@@ -774,11 +774,17 @@ fn background(ask: &mut Ask, project: &Project) -> bool {
     let named = ask.take("BACKGROUND") | (circles && ask.take("MUSIC"));
     let moves = ask.take("MOVE");
     ask.skip(&["ALL"]);
-    if let Some(Slot::Color(color)) = ask.pull(|s| matches!(s, Slot::Color(_))) {
-        ask.skip(&["COLOR", "MAKE", "USE", "ADD"]);
+    let (dark, light) = (ask.take("DARK"), ask.take("LIGHT") | ask.take("BRIGHT"));
+    let color = match ask.pull(|s| matches!(s, Slot::Color(_))) {
+        Some(Slot::Color(color)) => Some(color),
+        // "Make the background darker"
+        _ => (dark || light).then_some(project.canvas.background),
+    };
+    if let Some(color) = color {
+        ask.skip(&["COLOR", "MAKE", "USE", "ADD", "MORE", "BIT"]);
         // "Dark green", "light blue"
         let half = |c: u8, end: u8| c / 2 + end / 2;
-        let color = match (ask.take("DARK"), ask.take("LIGHT") | ask.take("BRIGHT")) {
+        let color = match (dark, light) {
             (true, _) => Color::rgb(color.r / 2, color.g / 2, color.b / 2),
             (_, true) => Color::rgb(half(color.r, 255), half(color.g, 255), half(color.b, 255)),
             _ => color,

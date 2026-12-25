@@ -115,7 +115,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Clips on the timeline show only pictures from inside them, never what was cut away, and until a file is read the picture of its card.
 - The green marks on the timeline show what your last request changed, also between crossfades, and no longer clips it did not touch.
 - In a small window, or with large text, a suggestion that is too long makes way for a shorter one.
-- A crossfade no longer brings back what you cut out. Where something was cut, the last picture stands still while the two clips blend, and nothing of the cut part is heard. Put the crossfade on again in an edit you already have.
+- A crossfade or any other transition no longer brings back what you cut out, not even one frame of it. Where something was cut, the last picture stands still while the two clips blend, and nothing of the cut part is heard. Put the crossfade on again in an edit you already have.
 - "Make it vertical" shows a screen recording whole, with soft sides and the captions under it. Before, it cut the words off at both sides. Other wide footage is aimed at the person or the action.
 - A vlog, a promo and a music video keep the shape of your footage. Wide clips made a tall video with most of each shot cut off.
 - **Best moments** makes clips that somebody understands who saw nothing else: each opens on a line that stands alone, or on the question with its answer, and ends after the point. A last word is no longer clipped. When only two parts make sense alone, you get two clips.
@@ -126,9 +126,19 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - "Make it shorter" keeps the line that says what the video is about, drops a line together with the one that leans on it, keeps a question with its answer, and stays under the time you ask for.
 - A shorter music video, vlog or promo ends with the song at a good place. The lyrics stay on the song, and the lines of a promo stay in order, one at a time, up to the last.
 - Montages skip title cards and slates, and shots with black in them.
+- A vlog, a promo or a music video shows a clip from beginning to end and at its liveliest moments, never the same seconds twice. It gets shorter when there is no more to show.
+- A vlog, a promo and a music video start on the picture instead of black, so their cover shows something.
+- Deleting, cutting or speeding up a clip leaves no single frame of it behind.
+- A look with crossfades no longer moves the picture away from its captions.
+- "Zoom in when he says…" on a screen recording goes to the pointer, or to what changes there.
+- Speeding up a clip speeds up its movement and its fades too.
+- "Make the colors warmer and more cinematic" is warm in dark shots as well.
+- `veecut edit inbox` finds clips in a folder inside the inbox, and `--broll` takes a folder.
+- A word you corrected stays corrected when captions are made again.
+- A video is no longer quieter than others because of one loud moment.
 - Cuts keep out of dips to black, clips shorter than 0.3 s without a word are gone, and **Check video** finds a single black frame between two pictures.
 - A split title stays on screen at the split.
-- A new project is no longer named after the camera's file. `IMG_0130` becomes "Short video, Dec 25"; a name you chose stays.
+- A new project is no longer named after the camera's file. `IMG_0130` becomes "Short video, Dec 25"; a name you chose stays. A video made of several clips is named after its folder, its first line or the kind and the day.
 - A large word behind your head that has no room in a new shape goes together with its cut-out, and VeeCut says so.
 - When a change leaves a caption no room beside a face or a text, the answer says so and where.
 - Lines such as `[ti:…]` in an `.lrc` file no longer count as lyrics.

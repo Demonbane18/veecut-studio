@@ -381,7 +381,7 @@ fn plan(
             "canvas" => canvas_ops(pack, &mut ops)?,
             "text" => text_ops(&clean, pack, &mut ops)?,
             "clips" => clip_ops(&clean, project_dir, pack, &mut ops)?,
-            "transitions" => transition_ops(&clean, pack, &mut ops)?,
+            "transitions" => transition_ops(&clean, pack, &mut ops),
             _ => unreachable!(),
         }
         if ops.len() > before {
@@ -592,22 +592,14 @@ fn clip_ops(
     Ok(())
 }
 
-fn transition_ops(project: &Project, pack: &LookPack, ops: &mut Vec<Op>) -> Result<()> {
+fn transition_ops(project: &Project, pack: &LookPack, ops: &mut Vec<Op>) {
     if let Some(tr) = &pack.transitions {
-        let value = serde_json::to_value(Transition {
-            kind: tr.kind,
-            duration: tr.duration,
-        })?;
-        for (index, item) in project.main().items.iter().enumerate().skip(1) {
-            if index % tr.every == 0 && item.clip().is_some() {
-                ops.push(Op::Patch {
-                    item: item.id.clone(),
-                    patch: json!({ "transition": value }),
-                });
-            }
-        }
+        let (kind, duration) = (tr.kind, tr.duration);
+        let wanted = Transition { kind, duration };
+        let mut project = project.clone();
+        project.normalize();
+        ops.extend(ops::each_cut(&project, tr.every, &wanted).ops);
     }
-    Ok(())
 }
 
 fn overlay_ops(project: &mut Project, pack: &LookPack, ops: &mut Vec<Op>) -> Result<()> {
@@ -2348,6 +2340,30 @@ text = "{word}"
         assert_eq!(manifest.requires, CAPS);
         assert_eq!(manifest.name.as_deref(), Some("Every capability"));
         assert!(pack.undeclared_capabilities().is_empty());
+    }
+
+    #[test]
+    fn crossfades_of_a_look_leave_every_clip_where_it_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let skill = tmp.path().join("look");
+        let pack = "schema = 1\n[transitions]\nkind = \"crossfade\"\nduration = 0.5\nevery = 2\n";
+        write_pack(&skill, pack);
+        let mut project = Project::new("test", VideoKind::Explainer, Canvas::vertical());
+        let pic = asset("pic", AssetKind::Image, AssetRole::Image);
+        project.assets.push(pic);
+        for id in ["c1", "c2", "c3", "c4"] {
+            project.main_mut().items.push(clip(id, "pic", 2.0));
+        }
+        project.normalize();
+        apply(&ws(tmp.path()), &mut project, tmp.path(), &skill).unwrap();
+        let items = &project.main().items;
+        let starts: Vec<f64> = items.iter().map(|item| item.start).collect();
+        assert_eq!(starts, [0.0, 2.0, 4.0, 6.0]);
+        let fades: Vec<bool> = (items.iter().filter_map(Item::clip))
+            .map(|clip| clip.transition.is_some())
+            .collect();
+        assert_eq!(fades, [false, false, true, false], "every second cut");
+        assert_eq!(items[1].duration, 2.5, "it goes on under the next one");
     }
 
     #[test]

@@ -823,7 +823,7 @@ fn a_sound_that_begins_during_a_crossfade_is_heard_once() {
         {"op": "add_clip", "asset": clip, "duration": 1.6},
         {"op": "add_clip", "asset": clip, "src_in": 1.4, "duration": 2.0},
         {"op": "patch", "item": "clip-2",
-            "patch": {"transition": {"kind": "crossfade", "duration": 0.5}}}
+            "patch": {"transition": {"kind": "crossfade", "duration": 0.5}, "over_still": false}}
     ]));
     let once = |p: &Project| {
         let found = begins(&heard(p, &edit.dir), 0.02);
@@ -835,6 +835,30 @@ fn a_sound_that_begins_during_a_crossfade_is_heard_once() {
     once(&edit.p);
     let apart = edit.run(|job, p| sound::sound(job, p, "clip-1"));
     once(&apart.project);
+}
+
+/// A pointer that comes to a button in the top right corner and trembles there, words that are typed
+/// below, and somebody who moves in the other corner all the time.
+#[test]
+fn a_zoom_on_a_screen_finds_the_pointer() {
+    let Some(mut edit) = Edit::new(Canvas::new(320, 180)) else {
+        return;
+    };
+    let screen = edit.add(
+        "screen.mp4",
+        "-f lavfi -i color=c=gray:s=640x360:r=30:d=10 -f lavfi -i color=c=white:s=8x12:r=30:d=10 \
+         -f lavfi -i color=c=yellow:s=24x20:r=30:d=10 -f lavfi -i testsrc2=s=80x80:r=30:d=10 \
+         -filter_complex [0][3]overlay=x=8:y=272[a];[a][2]overlay=x=120+mod(t\\,3)*120:y=310[b];[b][1]overlay=x=if(lt(t\\,4)\\,300\\,572+3*mod(floor(t*5)\\,2)):y=if(lt(t\\,4)\\,180\\,50) \
+         -pix_fmt yuv420p",
+        AssetRole::Source,
+    );
+    let file = edit.p.asset_path(&edit.dir, edit.p.asset(&screen).unwrap());
+    let there = |from, to| super::on_screen(&file, (from, to)).unwrap().unwrap();
+    let point = there(4.5, 6.5);
+    assert!(
+        (point.x - 0.9).abs() < 0.04 && (point.y - 0.155).abs() < 0.04,
+        "{point:?}"
+    );
 }
 
 /// Writes a 640x360 video of a big textured picture seen through a window that `at` moves, with a

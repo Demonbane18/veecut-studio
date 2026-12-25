@@ -73,6 +73,30 @@ pub fn folder(dir: &Path, deeper: bool) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+/// The files right in the inbox, with those of the one folder in it that has the footage when they
+/// are only a song or a text. Of several folders with footage nobody knows which one is meant.
+fn in_inbox(inbox: &Path) -> Result<Vec<PathBuf>> {
+    let here = folder(inbox, false);
+    let shows = |file: &&PathBuf| {
+        let kind = media::kind_by_name(file);
+        matches!(kind, Some(AssetKind::Video | AssetKind::Image))
+    };
+    if here
+        .as_ref()
+        .is_ok_and(|here| here.iter().any(|file| shows(&file)))
+    {
+        return here;
+    }
+    let deeper = folder(inbox, true)?;
+    let mut folders: Vec<_> = deeper
+        .iter()
+        .filter(shows)
+        .map(|file| file.parent())
+        .collect();
+    folders.dedup();
+    if folders.len() == 1 { Ok(deeper) } else { here }
+}
+
 fn is_text(path: &Path) -> bool {
     let extension = path.extension().unwrap_or_default();
     extension.eq_ignore_ascii_case("txt") || is_lyrics(path)
@@ -114,8 +138,10 @@ pub fn choose(
     for file in files {
         if file.is_dir() {
             // Each folder in the inbox is a video of its own.
-            let many = **file == *ws.inbox() || **file == *ws.root;
-            all.extend(folder(file, !many)?);
+            all.extend(match () {
+                () if **file == *ws.inbox() => in_inbox(file)?,
+                () => folder(file, **file != *ws.root)?,
+            });
         } else {
             all.push(file.clone());
         }
@@ -943,6 +969,18 @@ mod tests {
         assert_eq!(promo.copy.as_deref(), Some("Sun\nSea\n"));
         assert_eq!(promo.name.as_deref(), Some("beach trip"));
         assert!(lines.is_empty(), "{lines:?}");
+        // The inbox itself: a song beside the one folder with footage goes with it.
+        std::fs::write(ws.inbox().join("words.txt"), "Sun\n").unwrap();
+        let inbox = ws.inbox();
+        let (all, _) = choose(Some(VideoKind::Promo), std::slice::from_ref(&inbox)).unwrap();
+        assert_eq!(all.sources, promo.sources);
+        let other = ws.inbox().join("other");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::copy(trip.join("a.png"), other.join("a.png")).unwrap();
+        let (none, _) = choose(Some(VideoKind::Promo), &[inbox]).unwrap();
+        assert!(none.sources.is_empty(), "two videos are not one");
+        std::fs::remove_file(ws.inbox().join("words.txt")).unwrap();
+        std::fs::remove_dir_all(other).unwrap();
         let empty = ws.inbox().join("empty");
         std::fs::create_dir(&empty).unwrap();
         assert!(choose(None, &[empty]).is_err());

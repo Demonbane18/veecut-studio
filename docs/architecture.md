@@ -242,6 +242,15 @@ when nothing near it changed. A crossfade whose end was cut out goes, because it
 what was removed. Trimming the end of such a clip inside its crossfade makes that shorter, and
 pulling it out takes the crossfade along. `derive` and `actions/timemap.rs` do the same.
 
+A crossfade takes no time, wherever it comes from. A `patch` or `set` that gives a main clip another
+`transition` goes through `one_cut` (`ops::blend`): the clip before it lends the footage and nothing
+moves. Only a patch that also says `over_still` is taken as it is written, which is what `every_cut`
+writes. Looks use `each_cut`.
+
+A cut never leaves a sliver. `cut_range` puts an edge within half a frame of a main clip's edge on
+that edge, and `split` one within a millisecond. `timemap::settled`, through which all actions cut and
+change speed, also takes along what would be left of a clip when that is less than two frames.
+
 `ops/beds.rs` lays music again after time was added or taken: `play_on` repeats a song for as long
 as the picture lasts when it was repeated, or reached the end, before. Everything that changes time
 uses it. Where time is put in, a voice of its own waits when it belongs to the pictures, after the
@@ -845,7 +854,8 @@ pub fn changes(base: &Project, next: &Project) -> Vec<Op>;
 - **Beats** come from `analyze::beats` and are kept in `.veecut/beats/`. `snap` rolls main-track cuts,
   so one clip gives what its neighbour takes and nothing else moves. It leaves cuts that would go
   through a spoken word, run out of footage or break a freeze. Words come from the transcripts, and
-  from the captions only when there are none.
+  from the captions only when there are none. A cut is where the next clip
+  starts, also when the two crossfade. It stays when a picture over the video begins or ends with it.
 
 ### `captions`
 
@@ -1871,15 +1881,18 @@ optional lyrics and a song without supplied footage.
   places supplied B-roll at sentence starts in its own kept words.
 - Beats: tempo prefers the 80 to 160 BPM relative (1x, 2x, 1.5x) of the strongest period and the
   grid never steps onto an offbeat. Montages start each source past its opening and the still card
-  it may begin with (`edges::past_card`), skip shots with a black frame anywhere in them
-  (`lit_run`), lengthen crossfaded vlog shots by the overlap and report footage that runs out; promo
-  lines end before the next line starts. Shots that lose a lot of their picture are aimed at what
+  it may begin with (`edges::past_card`) and report footage that runs out; promo lines end before the
+  next line starts. `recipes/moments.rs` chooses the shots: each file is looked over once in small
+  pictures, its shots are spread over all of it, and each is the liveliest stretch of its part that
+  nobody saw yet and that has no black frame. Files come in turn, in another order each round, and
+  the video ends when none has anything new. "Make the cuts faster" chooses the same way. Shots that lose a lot of their picture are aimed at what
   there is to see (`derive::aims`), and the report says that they are cut off.
 - Shape: `recipes::usual_canvas` chooses it for the recipes and for Studio's first screen when
   nobody did. Shorts and clips are 9:16, an explainer follows the style, everything else keeps the
   shape most of its footage has.
-- Names: `recipes::video_name` takes the name of the first file or the folder unless a camera or an
-  archive made it up (`IMG_0130`, long numbers); then it is the kind and the day, "Vlog, Dec 25".
+- Names: `recipes::video_name` takes the name of the file or the folder unless a camera or an
+  archive made it up (`IMG_0130`, long numbers); then, and with several clips, it is the kind and the
+  day, "Vlog, Dec 25". A vlog or promo with lines is named after the first one.
 - Cut edges: `edges::settle` looks at the picture around each edge and takes cards, dips to black
   and other shots out of the breath. Stretches under 0.3 s without a word go.
 - Finding pictures: see [What to search for](#what-to-search-for-recipessubjectsrs-recipesfindingrs).
@@ -3123,7 +3136,7 @@ veecut connect [AGENT] [--login]      the connected agents' readiness and next s
 veecut disconnect AGENT               VeeCut stops using it; its own sign-in stays
 veecut connect higgsfield             sign in through Higgsfield's own browser consent; never installs or handles tokens
 veecut sample                         put the sample recording in inbox/ (drawn here; no network, no speech model)
-veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE...] [--music FILE|NAME]
+veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE|FOLDER...] [--music FILE|NAME]
             [--voice FILE] [--copy TEXT|FILE] [--name NAME] [--hook TEXT] [--language CODE]
             [--clips N] [--about WORDS] [--no-render] [--find] [--motion hold|push|glide]
             [--generate-pictures [--picture-style TEXT] [--yes]]

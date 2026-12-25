@@ -105,9 +105,8 @@ pub fn check_with(path: &Path, loudness: Option<Loudness>) -> Result<QaReport> {
     if let Some(lufs) = report.integrated_lufs
         && (lufs - -14.0).abs() > 1.0
     {
-        report.problems.push(format!(
-            "integrated loudness is {lufs:.1} LUFS, more than 1 LU from -14"
-        ));
+        let sound = if lufs < -14.0 { TOO_QUIET } else { TOO_LOUD };
+        report.problems.push(sound.into());
     }
     for at in flashes {
         let at = crate::actions::clock(at);
@@ -126,6 +125,10 @@ pub fn check_with(path: &Path, loudness: Option<Loudness>) -> Result<QaReport> {
     }
     Ok(report)
 }
+
+/// More than 1 LU from -14 LUFS, which is what most apps play a video at.
+pub const TOO_QUIET: &str = "the video is a little quiet";
+pub const TOO_LOUD: &str = "the video is a little loud, so apps turn it down";
 
 /// Measures only the sound, without decoding the picture.
 pub fn loudness(path: &Path) -> Result<Loudness> {

@@ -492,6 +492,7 @@ fn zoom_in(edit: &mut Edit, stronger: f32) -> Result<Report> {
         focus: None,
         ease: 0.3,
     };
+    zoom.focus = beside_faces(edit, &item, from, to)?;
     let mut aimed = edit.p.clone();
     let clip = aimed
         .main_mut()
@@ -525,6 +526,29 @@ fn zoom_in(edit: &mut Edit, stronger: f32) -> Result<Report> {
         format!("Zoomed in at {}", super::clock(from)),
         Some(format!("for {lasts}")),
     ))
+}
+
+/// What a zoom between two moments goes to when it is nobody's face: on a screen where the pointer
+/// is or something changes, or else its middle, and in other footage what there is to see.
+fn beside_faces(edit: &mut Edit, item: &Item, from: f64, to: f64) -> Result<Option<Point>> {
+    let clip = item.clip().expect("the caller chose a clip");
+    let asset = edit.p.asset(&clip.asset);
+    let Some(asset) = asset.filter(|asset| asset.kind == AssetKind::Video) else {
+        return Ok(None);
+    };
+    let file = edit.p.asset_path(edit.scene.dir(), asset);
+    let source = |t: f64| clip.src_in + (t.min(item.end()) - item.start) * clip.speed;
+    let ids = [item.id.clone()];
+    if screens(edit, &ids)?.contains(&clip.asset) {
+        let there = derive::on_screen(&file, (source(from), source(to)))?;
+        return Ok(Some(there.unwrap_or(Point::CENTER)));
+    }
+    let seen = (edit.p.faces.get(&clip.asset)).is_some_and(|faces| !faces.is_empty());
+    if clip.focus.is_some() || seen {
+        return Ok(None);
+    }
+    let aims = derive::aims(edit.scene.ws, edit.scene.dir(), edit.stop, &edit.p, &ids);
+    Ok(aims.into_iter().next().flatten())
 }
 
 /// Whether VeeCut made this zoom: it jumps in at the face, by an amount that `strength` gives, or
@@ -563,12 +587,20 @@ pub(super) fn cinematic(edit: &mut Edit) -> Result<Report> {
         "strong" => (0.2, -0.12, 0.45),
         _ => (0.12, -0.08, 0.3),
     };
+    // Its blue shadows would take the warmth out of a dark shot again.
+    let mut clips = edit.p.main().items.iter().filter_map(Item::clip);
+    let warm = clips.any(|clip| clip.tune.is_some_and(|tune| tune.temperature > 0.0));
+    let preset = if warm {
+        LookPreset::Warm
+    } else {
+        LookPreset::TealOrange
+    };
     ops::apply(
         &mut edit.p,
         &Op::Set {
             path: "/look".into(),
             value: json!({
-                "preset": LookPreset::TealOrange, "brightness": 0.0, "contrast": contrast,
+                "preset": preset, "brightness": 0.0, "contrast": contrast,
                 "saturation": saturation, "temperature": 0.0, "vignette": vignette,
             }),
         },

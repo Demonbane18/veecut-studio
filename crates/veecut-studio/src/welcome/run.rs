@@ -338,10 +338,7 @@ impl Studio {
             .unwrap_or_else(|| start.canvas(kind));
         let name = match (start.options.name.trim(), &start.files.name) {
             ("", Some(folder)) => folder.clone(),
-            ("", None) => {
-                let first = start.files.paths().next();
-                recipes::video_name(first.map(PathBuf::as_path), kind)
-            }
+            ("", None) => recipes::video_name(start.files.paths().map(PathBuf::as_path), kind),
             (name, _) => name.to_owned(),
         };
         let files: Vec<_> = start

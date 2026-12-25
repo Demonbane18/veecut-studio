@@ -12,7 +12,8 @@ use std::sync::LazyLock;
 use crate::graphics;
 use crate::project::{
     Anim, AssetKind, AssetRole, Clip, Item, ItemBody, MAX_MOTION_KEYS, Marker, Point, Project,
-    Rect, Text, TextPreset, TextStyle, Track, TrackKind, Word, Zoom, check_speed,
+    Rect, Text, TextPreset, TextStyle, Track, TrackKind, Transition, TransitionKind, Word, Zoom,
+    check_speed,
 };
 use crate::render::math::pose_at;
 use crate::voices;
@@ -27,10 +28,15 @@ mod place;
 pub(crate) use beds::{is_bed, play_on};
 pub use carry::along;
 pub(crate) use crossfades::Crossfades;
+pub(crate) use cuts::each_cut;
 pub use cuts::{EveryCut, every_cut, longest, one_cut};
 pub use place::{added, free_track, time_for};
 
 const EPS: f64 = 1e-6;
+/// Times are read and written with three decimals, so nearer than this is the same moment.
+pub(crate) const ROUNDED: f64 = 1e-3;
+/// A split nearer than this to the edge of a main clip, or than half a frame, splits nothing.
+const BESIDE: f64 = 0.02;
 
 /// Seconds in which music comes in and goes out.
 pub(crate) const MUSIC_FADE: f64 = 1.5;
@@ -369,6 +375,7 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
                 None => (0..p.tracks.len()).collect(),
             };
             let mut ids = Vec::new();
+            let at = &on_edge(p, *at, (p.canvas.frame() / 2.0).min(BESIDE));
             for ti in tracks {
                 // No word is cut out here, so a caption keeps the word that is said at that moment.
                 let at = word_at(&p.tracks[ti], *at)
@@ -626,14 +633,24 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
             if patched == *original {
                 return Ok(applied(format!("no change to {item}"), Vec::new()));
             }
+            let was = original.clip().and_then(|clip| clip.transition.clone());
             p.tracks[ti].items[ii] = patched;
+            if ti == 0 && patch.get("over_still").is_none() {
+                blend(p, ii, was)?;
+            }
             Ok(applied(format!("patched {item}"), vec![item.clone()]))
         }
         Op::Set { path, value } => {
             let mut doc = serde_json::to_value(&*p)?;
             set_pointer(&mut doc, path, value.clone())?;
-            *p =
+            let new: Project =
                 serde_json::from_value(doc).with_context(|| format!("{path} cannot be {value}"))?;
+            let old = std::mem::replace(p, new);
+            if path.starts_with("/tracks/0/items/") && path.contains("/transition") {
+                for (ii, item) in old.main().items.iter().enumerate() {
+                    blend(p, ii, item.clip().and_then(|clip| clip.transition.clone()))?;
+                }
+            }
             Ok(applied(format!("set {path} = {value}"), Vec::new()))
         }
         Op::AddMarker { at, note } => {
@@ -652,6 +669,35 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
             Ok(applied(format!("added track {id}"), vec![id]))
         }
     }
+}
+
+/// Main clip `ii` was given another transition than the one it `was` in with. A crossfade that
+/// comes, goes or changes takes no time: the clip before it lends the footage, and the captions
+/// and the sound stay with the picture. See [`every_cut`].
+fn blend(p: &mut Project, ii: usize, was: Option<Transition>) -> Result<()> {
+    let fades = |transition: &Option<Transition>| {
+        (transition.as_ref()).is_some_and(|own| own.kind == TransitionKind::Crossfade)
+    };
+    let Some(clip) = p.tracks[0].items[ii].clip_mut() else {
+        return Ok(());
+    };
+    if ii == 0 || clip.transition == was || !(fades(&clip.transition) || fades(&was)) {
+        return Ok(());
+    }
+    let wanted = std::mem::replace(&mut clip.transition, was);
+    p.normalize();
+    let id = p.main().items[ii].id.clone();
+    let change = one_cut(p, &id, wanted.as_ref());
+    if wanted.is_some() && change.cuts == 0 {
+        bail!(
+            "there is no room for this transition on the cut before {id}: a clip beside it is too short, or its file has nothing left to blend with"
+        );
+    }
+    for op in &change.ops {
+        apply_inner(p, op)?;
+        p.normalize();
+    }
+    Ok(())
 }
 
 /// Where the edit ends without its music, which plays under it and never makes it longer.
@@ -844,6 +890,14 @@ fn split_track_at(p: &mut Project, ti: usize, at: f64) -> Vec<String> {
     split_where(p, ti, at, |_| true)
 }
 
+/// Splits a track right there, also when next to nothing is left on one side: for a tool that needs
+/// one of the parts, and not an edit that has both.
+pub(crate) fn split_exactly(p: &mut Project, ti: usize, at: f64) -> Vec<String> {
+    let new = split_track_at(p, ti, at);
+    p.normalize();
+    new
+}
+
 /// [`split_track_at`] for the items `chosen` accepts.
 fn split_where(p: &mut Project, ti: usize, at: f64, chosen: impl Fn(&Item) -> bool) -> Vec<String> {
     let mut new_ids = Vec::new();
@@ -889,6 +943,29 @@ fn split_where(p: &mut Project, ti: usize, at: f64, chosen: impl Fn(&Item) -> bo
     new_ids
 }
 
+/// Where main clips start and where the last one ends.
+pub(crate) fn main_edges(p: &Project) -> Vec<f64> {
+    let items = &p.main().items;
+    let ends = items.iter().map(Item::end).reduce(f64::max);
+    items.iter().map(|item| item.start).chain(ends).collect()
+}
+
+/// `t`, or the nearest edge of a main clip that is less than `within` seconds from it. Times are
+/// written with three decimals, and what is left of a clip beside such a cut would flash by.
+fn on_edge(p: &Project, t: f64, within: f64) -> f64 {
+    let near = |edge: &f64| (edge - t).abs() < within;
+    let edges = main_edges(p).into_iter().filter(near);
+    edges
+        .min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
+        .unwrap_or(t)
+}
+
+/// Where a cut from `from` to `to` really goes: an edge within half a frame of a clip's is that one.
+fn cut_edges(p: &Project, from: f64, to: f64) -> (f64, f64) {
+    let within = p.canvas.frame() / 2.0;
+    (on_edge(p, from, within), on_edge(p, to, within))
+}
+
 fn cut_range(p: &mut Project, from: f64, to: f64) -> Result<Applied> {
     if !(from.is_finite() && to.is_finite() && from >= 0.0 && to - from > EPS) {
         bail!("cut_range needs finite times with 0 <= from < to (got {from}..{to})");
@@ -903,6 +980,10 @@ fn cut_range(p: &mut Project, from: f64, to: f64) -> Result<Applied> {
     } else {
         bail!("nothing to cut from {from:.3}s to {to:.3}s: the project is {length:.3}s long");
     };
+    let (from, to) = cut_edges(p, from, to);
+    if to - from <= EPS {
+        bail!("cut_range from {from:.3}s to {to:.3}s is less than a frame");
+    }
     let removed = cut_tracks(p, from, to, true);
     Ok(applied(
         format!(
@@ -1153,7 +1234,7 @@ fn set_speed(p: &mut Project, id: &str, speed: f64) -> Result<Applied> {
 }
 
 /// Gives a clip a new speed over the same part of its file.
-fn retime(item: &mut Item, speed: f64) {
+pub(crate) fn retime(item: &mut Item, speed: f64) {
     let clip = item.clip_mut().expect("the caller chose a clip");
     let ratio = clip.speed / speed;
     clip.speed = speed;
@@ -2483,14 +2564,14 @@ mod tests {
                 {"op": "delete", "item": "cap-1"},
                 {"op": "add_clip", "asset": "a", "src_in": 40.0, "duration": 6.0},
                 {"op": "patch", "item": "clip-2", "patch": {
-                    "transition": {"kind": "crossfade", "duration": 0.5},
+                    "transition": {"kind": "crossfade", "duration": 0.5}, "over_still": false,
                     "fade_in": 0.4, "fade_out": 1.0,
                     "zooms": [{"at": 2.0, "duration": 4.0, "scale": 1.2, "ease": 0.5}],
                     "ken_burns": {"from_scale": 1.0, "to_scale": 1.2},
                     "mask": {"asset": "matte", "offset": 20.0},
                     "motion": {"keys": [{"t": 1.0}, {"t": -1.0, "x": 0.1}]}}},
                 {"op": "patch", "item": "clip-3", "patch": {
-                    "transition": {"kind": "crossfade", "duration": 0.5}}},
+                    "transition": {"kind": "crossfade", "duration": 0.5}, "over_still": false}},
                 {"op": "patch", "item": "text-1", "patch": {"start": 13.5, "duration": 2.0}},
                 {"op": "add_item", "track": "broll", "item": {"id": "over", "start": 8.5, "duration": 3.0,
                     "type": "shape", "kind": "rect",

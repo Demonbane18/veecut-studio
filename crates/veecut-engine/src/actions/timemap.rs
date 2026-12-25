@@ -4,9 +4,9 @@
 use std::collections::HashSet;
 
 use anyhow::{Result, bail};
-use serde_json::json;
 
 use super::{Edit, nothing};
+use crate::derive::CUTAWAY;
 use crate::ops::{self, Crossfades, Op};
 use crate::project::{
     AssetKind, AssetRole, Caption, Item, ItemBody, Project, TextPreset, Track, TrackKind, Word,
@@ -16,8 +16,6 @@ use crate::{captions, voices};
 const EPS: f64 = 1e-6;
 /// An opening title or an end card within this of the start or the end belongs there.
 const ANCHOR: f64 = 0.75;
-/// Shorter leftovers of a cutaway only flash by.
-const MIN_OVERLAY: f64 = 0.4;
 /// The least time a text needs to be read, when it had that before.
 const MIN_TEXT: f64 = 2.0;
 /// A caption page shorter than this joins its neighbour.
@@ -87,6 +85,54 @@ pub(super) fn moved(spans: &[Span], t: f64) -> f64 {
     t + shift
 }
 
+/// `spans` without the slivers they would leave: less than two frames of a clip only flash by,
+/// and no transition fits beside them. An edge that a rounded time puts next to a clip's edge is
+/// that edge, and what is left of a clip next to a cut goes with it.
+fn settled(p: &Project, spans: &[Span]) -> Vec<Span> {
+    let frame = p.canvas.frame();
+    let sliver = 2.0 * frame - EPS;
+    let edges = ops::main_edges(p);
+    // The clip edge nearest to `t` that is less than `inside` into the span or a sliver outside it.
+    let edge = |t: f64, inside: f64, into: f64| {
+        let near = edges.iter().copied().filter(|edge| {
+            let deep = (edge - t) * into;
+            deep > -sliver && deep < inside
+        });
+        near.min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
+            .unwrap_or(t)
+    };
+    let mut out: Vec<Span> = Vec::new();
+    for span in spans {
+        let last = out.last().map_or(0.0, |last| last.to);
+        // What gets faster can become a sliver too.
+        let inside = match span.change {
+            Change::Cut => frame / 2.0,
+            Change::Speed { by, .. } => (sliver * by).max(frame / 2.0),
+        };
+        let from = edge(span.from, inside, 1.0).max(last);
+        let to = edge(span.to, inside, -1.0);
+        if to - from <= EPS {
+            continue;
+        }
+        let span = Span { from, to, ..*span };
+        match out.last_mut() {
+            Some(last) if span.from - last.to < sliver => {
+                if last.change == span.change {
+                    last.to = span.to;
+                } else if last.change == Change::Cut {
+                    last.to = span.from;
+                    out.push(span);
+                } else {
+                    let from = last.to;
+                    out.push(Span { from, ..span });
+                }
+            }
+            _ => out.push(span),
+        }
+    }
+    out
+}
+
 fn cut_away(spans: &[Span], t: f64) -> bool {
     spans
         .iter()
@@ -97,6 +143,10 @@ fn cut_away(spans: &[Span], t: f64) -> bool {
 /// everything laid over them keeps its place against what is said and shown. When what is cut is
 /// `silent`, a crossfade at its edge stays: the clips can blend with it unheard.
 pub(super) fn reshape(p: &mut Project, spans: &[Span], silent: bool) -> Result<()> {
+    let spans = &settled(p, spans)[..];
+    if spans.is_empty() {
+        return nothing("That part is too short to change.");
+    }
     let old_end = super::length(p);
     let new_end = moved(spans, old_end);
     if new_end < 0.5 {
@@ -142,6 +192,9 @@ pub(super) fn reshape(p: &mut Project, spans: &[Span], silent: bool) -> Result<(
     // From the last to the first, so the times of the others stay what they were.
     for span in spans.iter().rev() {
         match span.change {
+            // Everything that plays there was set aside.
+            Change::Cut
+                if p.duration() <= span.from && p.markers.iter().all(|m| m.at < span.from) => {}
             Change::Cut => {
                 ops::apply(
                     p,
@@ -261,45 +314,22 @@ fn retime(p: &mut Project, span: &Span, by: f64, mute: bool) -> Result<()> {
     let shift = span.len() - (span.to - span.from);
     let mut ops = Vec::new();
     for (ti, track) in p.tracks.iter().enumerate() {
-        for item in &track.items {
-            if item.start >= span.to - EPS {
-                if ti > 0 {
-                    ops.push(Op::Patch {
-                        item: item.id.clone(),
-                        patch: json!({ "start": item.start + shift }),
-                    });
-                }
-                continue;
+        let mut items = track.items.clone();
+        for item in &mut items {
+            let from = item.start;
+            if from >= span.to - EPS {
+                item.start += shift;
+            } else if from >= span.from - EPS
+                && let Some(clip) = item.clip_mut()
+            {
+                clip.muted |= mute;
+                let speed = clip.speed * by;
+                ops::retime(item, speed);
+                item.start = span.from + (from - span.from) / by;
             }
-            let Some(clip) = item.clip() else { continue };
-            if item.start < span.from - EPS {
-                continue;
-            }
-            let zooms: Vec<_> = clip
-                .zooms
-                .iter()
-                .map(|zoom| crate::project::Zoom {
-                    at: zoom.at / by,
-                    duration: zoom.duration / by,
-                    ease: zoom.ease / by,
-                    ..zoom.clone()
-                })
-                .collect();
-            let mut patch = json!({
-                "speed": clip.speed * by,
-                "duration": item.duration / by,
-                "muted": clip.muted || mute,
-            });
-            if !zooms.is_empty() {
-                patch["zooms"] = json!(zooms);
-            }
-            if ti > 0 {
-                patch["start"] = json!(span.from + (item.start - span.from) / by);
-            }
-            ops.push(Op::Patch {
-                item: item.id.clone(),
-                patch,
-            });
+        }
+        if items != track.items {
+            ops.push(set_items(ti, &items)?);
         }
     }
     ops::apply_all(p, &ops)?;
@@ -348,9 +378,9 @@ fn move_item(p: &Project, item: &Item, spans: &[Span], old_end: f64, new_end: f6
         out.duration = out
             .duration
             .min((asset.duration - clip.src_in) / clip.speed);
-        if !sound && out.duration < MIN_OVERLAY && out.duration < item.duration {
-            return None;
-        }
+    }
+    if out.clip().is_some() && !sound && out.duration < CUTAWAY && out.duration < item.duration {
+        return None;
     }
     out.duration = out.duration.min(new_end - out.start);
     if out.duration <= 0.02 {

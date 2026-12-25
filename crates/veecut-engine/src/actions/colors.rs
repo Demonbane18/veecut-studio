@@ -9,7 +9,8 @@ use super::{Edit, Report, clock, list, nothing};
 use crate::look;
 use crate::ops::{self, Op};
 use crate::project::{
-    Adjust, Asset, AssetRole, Clip, Effect, Filter, FilterLook, Fx, Item, ItemBody, TrackKind, Tune,
+    Adjust, Asset, AssetRole, Clip, Effect, Filter, FilterLook, Fx, Item, ItemBody, LookPreset,
+    TrackKind, Tune,
 };
 
 impl Edit<'_> {
@@ -155,6 +156,13 @@ pub(super) fn change(edit: &mut Edit) -> Result<Report> {
                 patch: json!({ "tune": (new != Tune::default()).then_some(new) }),
             });
         }
+    }
+    // The blue shadows of the cinematic look would take the warmth out of a dark shot again.
+    if change == "warmer" && chosen.whole && edit.p.look.preset == LookPreset::TealOrange {
+        ops.push(Op::Set {
+            path: "/look/preset".into(),
+            value: json!(LookPreset::Warm),
+        });
     }
     let label = list::choice_label("colors", "change", change);
     if ops.is_empty() {

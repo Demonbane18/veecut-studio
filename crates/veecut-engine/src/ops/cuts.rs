@@ -28,12 +28,17 @@ pub struct EveryCut {
 /// blends with what the file holds after the cut, so no clip, caption or sound moves. Where that was
 /// cut out, the last picture before the cut stands still instead, and nothing of it is heard.
 pub fn every_cut(project: &Project, transition: Option<&Transition>) -> EveryCut {
-    cuts(project, transition, None)
+    cuts(project, transition, None, 1)
+}
+
+/// [`every_cut`] for each `nth` cut, counted from the start. The others stay as they are.
+pub(crate) fn each_cut(project: &Project, nth: usize, transition: &Transition) -> EveryCut {
+    cuts(project, Some(transition), None, nth.max(1))
 }
 
 /// [`every_cut`] for the one cut that main clip `item` starts with. The others stay as they are.
 pub fn one_cut(project: &Project, item: &str, transition: Option<&Transition>) -> EveryCut {
-    cuts(project, transition, Some(item))
+    cuts(project, transition, Some(item), 1)
 }
 
 /// The most seconds a transition of this kind can last on the cut main clip `item` starts with.
@@ -57,7 +62,12 @@ pub fn longest(project: &Project, item: &str, kind: TransitionKind) -> f64 {
     .unwrap_or(0.0)
 }
 
-fn cuts(project: &Project, transition: Option<&Transition>, only: Option<&str>) -> EveryCut {
+fn cuts(
+    project: &Project,
+    transition: Option<&Transition>,
+    only: Option<&str>,
+    nth: usize,
+) -> EveryCut {
     let mut done = EveryCut::default();
     let items = &project.main().items;
     // What each clip becomes: its length, its transition and whether that blends with a still.
@@ -71,7 +81,7 @@ fn cuts(project: &Project, transition: Option<&Transition>, only: Option<&str>) 
         .collect();
     let mut flashed = f64::NEG_INFINITY;
     for i in 0..items.len() {
-        if only.is_some_and(|id| items[i].id != id) {
+        if only.is_some_and(|id| items[i].id != id) || i % nth != 0 {
             continue;
         }
         let Some(before) = i.checked_sub(1).map(|i| &items[i]) else {
@@ -92,7 +102,7 @@ fn cuts(project: &Project, transition: Option<&Transition>, only: Option<&str>) 
                 let fits = fitted(project, before, overlap, wanted, shorter);
                 let flashes = wanted.kind.flashes();
                 let near = cut - flashed < FLASH_GAP
-                    || only.is_some()
+                    || (only.is_some() || nth > 1)
                         && items.iter().enumerate().any(|(other, item)| {
                             let own = item.clip().and_then(|clip| clip.transition.as_ref());
                             other != i
@@ -134,10 +144,10 @@ fn cuts(project: &Project, transition: Option<&Transition>, only: Option<&str>) 
         if (duration - item.duration).abs() > EPS {
             patch.insert("duration".into(), json!(duration));
         }
-        if item.clip().is_some_and(|c| c.transition != transition) {
+        let Some(clip) = item.clip() else { continue };
+        if clip.transition != transition || clip.over_still != still {
+            // Together they are taken as they are, see `ops::blend`.
             patch.insert("transition".into(), json!(transition));
-        }
-        if item.clip().is_some_and(|c| c.over_still != still) {
             patch.insert("over_still".into(), json!(still));
         }
         if !patch.is_empty() {

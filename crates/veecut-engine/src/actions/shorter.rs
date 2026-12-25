@@ -10,6 +10,7 @@ use super::said::Said;
 use super::timemap::{Change, Span, merged, moved, set_items};
 use super::{Edit, Report, nothing, quote, seconds};
 use crate::analyze::{self, CutSettings};
+use crate::derive;
 use crate::ops::{self, Op};
 use crate::project::{
     AssetKind, AssetRole, CaptionMode, Item, ItemBody, Project, TextPreset, TrackKind, VideoKind,
@@ -92,7 +93,8 @@ pub(super) fn shorter(edit: &mut Edit) -> Result<Report> {
             if said.is_some() { "sentences" } else { "shots" }
         ));
     }
-    edit.look_at = Some(0.0);
+    // The titles have come in by then.
+    edit.look_at = Some(0.5);
     Ok((format!("Made it {}", seconds(after)), None))
 }
 
@@ -524,7 +526,8 @@ fn choose(units: &[Unit], target: f64) -> Option<Vec<bool>> {
 /// clip is seen are worth more.
 fn shorter_shots(edit: &mut Edit, target: f64) -> Result<Vec<Span>> {
     let items = &edit.p.main().items;
-    let last = items.len() - 1;
+    // Without any clip its pictures and texts lie over an empty track.
+    let last = items.len().saturating_sub(1);
     let mut seen = HashSet::new();
     let units: Vec<Unit> = items
         .iter()
@@ -622,6 +625,19 @@ fn fade_away(edit: &mut Edit) -> Result<()> {
     Ok(())
 }
 
+/// The beats of the music under the edit, when somebody listened for them before.
+fn known_beats(edit: &Edit) -> Vec<f64> {
+    let bed = super::sound::beds(&edit.p).next().and_then(Item::clip);
+    let Some(song) = bed.and_then(|clip| edit.p.asset(&clip.asset)) else {
+        return Vec::new();
+    };
+    let file = edit.p.asset_path(edit.scene.dir(), song);
+    let beats = derive::known_beats(edit.scene.ws, &file);
+    beats.map_or(Vec::new(), |beats| {
+        derive::on_timeline(&edit.p, &song.id, &beats)
+    })
+}
+
 /// Lines of text that tell a video, one after the other, all have their time in it again after it
 /// got shorter: in order, one at a time, with the last one at the end. A title over one shot stays
 /// with that shot.
@@ -629,6 +645,7 @@ fn retell(edit: &mut Edit, before: &Project) -> Result<()> {
     /// Between one line and the next.
     const GAP: f64 = 0.05;
     let (was, end) = (super::length(before), edit.length());
+    let beats = known_beats(edit);
     let mut cues: HashMap<String, Option<f64>> = HashMap::new();
     let on = |kind: TrackKind| {
         let tracks = before.tracks.iter();
@@ -673,12 +690,16 @@ fn retell(edit: &mut Edit, before: &Project) -> Result<()> {
         let mut starts = Vec::with_capacity(lines.len() + 1);
         let mut at = 0.0;
         for line in &lines {
-            // On a cut, when there is one near.
+            // On a cut, when there is one near, or else on a beat.
             let cuts = edit.p.main().items.iter().map(|item| item.start);
-            let near = cuts.min_by(|a, b| (a - at).abs().total_cmp(&(b - at).abs()));
-            let on = near.filter(|cut| (cut - at).abs() < 0.5);
+            let cuts: Vec<f64> = cuts.collect();
             let after = starts.last().map_or(0.0, |last| last + 0.8);
-            starts.push(on.filter(|cut| *cut >= after).unwrap_or(at));
+            let near = |marks: &[f64]| {
+                let marks = marks.iter().copied().filter(|mark| *mark >= after);
+                let near = marks.min_by(|a, b| (a - at).abs().total_cmp(&(b - at).abs()));
+                near.filter(|mark| (mark - at).abs() < 0.5)
+            };
+            starts.push(near(&cuts).or_else(|| near(&beats)).unwrap_or(at));
             at += (read(line) + spare * line.duration / told).max(0.8);
         }
         starts.push(end + GAP);

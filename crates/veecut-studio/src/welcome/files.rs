@@ -3,6 +3,7 @@
 
 use std::{
     path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
     sync::mpsc,
     thread,
 };
@@ -216,14 +217,26 @@ fn read(paths: Vec<PathBuf>, send: &mpsc::Sender<Found>) -> Result<(), mpsc::Sen
             Err(error) => Found::Problem(error.to_string()),
         })?;
     }
-    for path in all {
-        let seen = look(&path).map_err(|error| format!("{error:#}"));
-        let (seen, picture) = match seen {
-            Ok((seen, picture)) => (Ok(seen), picture),
-            Err(error) => (Err(error), None),
-        };
-        tell(Found::Seen(path, seen, picture))?;
-    }
+    // Mostly waiting for ffmpeg to start, so on a busy computer one after the other takes minutes.
+    let next = AtomicUsize::new(0);
+    let work = || {
+        while let Some(path) = all.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let (seen, picture) = match look(path) {
+                Ok((seen, picture)) => (Ok(seen), picture),
+                Err(error) => (Err(format!("{error:#}")), None),
+            };
+            tell(Found::Seen(path.clone(), seen, picture))?;
+        }
+        Ok(())
+    };
+    thread::scope(|scope| {
+        let hands: Vec<_> = (0..all.len().min(4)).map(|_| scope.spawn(work)).collect();
+        let done = hands.into_iter().map(|hand| match hand.join() {
+            Ok(done) => done,
+            Err(panic) => std::panic::resume_unwind(panic),
+        });
+        done.collect::<Result<(), _>>()
+    })?;
     tell(Found::Done)
 }
 
@@ -231,7 +244,7 @@ fn look(path: &Path) -> Result<(Seen, Option<egui::ColorImage>)> {
     let info = media::probe(path)?;
     let picture = if info.has_video || info.width > 0 {
         // Past titles and slates.
-        media::frame_rgba(path, info.duration / 3.0, PICTURE)
+        media::frame_of(path, &info, info.duration / 3.0, PICTURE)
             .ok()
             .map(|frame| {
                 let size = [frame.width() as usize, frame.height() as usize];

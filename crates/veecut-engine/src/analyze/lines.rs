@@ -314,6 +314,13 @@ pub fn stands_alone(text: &str) -> f64 {
     if rest.iter().take(4).any(|word| *word == "also") {
         worth -= 0.3;
     }
+    // "Pilipino pa lang" adds to something, and does not say to what.
+    let adds = ["pa", "lang", "din", "rin", "naman", "nga", "daw", "raw"];
+    let whole = ["ang", "si", "ay", "may", "ako", "tayo", "kayo", "ka"];
+    let any = |list: &[&str]| rest.iter().any(|word| list.contains(word));
+    if rest.len() < 5 && any(&adds) && !any(&whole) {
+        return 0.0;
+    }
     if word == next {
         worth -= 0.45;
     }

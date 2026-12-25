@@ -1421,7 +1421,12 @@ pub(crate) fn can_open(text: &str) -> bool {
 pub(crate) fn hook_from(transcript: &Transcript) -> Option<(String, f64)> {
     // A pause inside a sentence would make two of it, and the second is a broken piece.
     let sentences = analyze::whole_sentences(transcript);
-    let fits = |s: &&crate::transcript::Sentence| s.end_word - s.first <= 10 && can_open(&s.text);
+    // Where the speech model wrote no full stops, nobody knows for sure where a sentence begins.
+    let ends = |at: usize| analyze::ended(&transcript.words[at].text);
+    let fits = |s: &&crate::transcript::Sentence| {
+        let sure = ends(s.end_word - 1) && (s.first == 0 || ends(s.first - 1));
+        s.end_word - s.first <= 10 && sure && can_open(&s.text)
+    };
     let first = sentences.first()?;
     let said: Vec<&str> = (transcript.words[first.first..first.end_word].iter())
         .map(|word| word.text.as_str())
@@ -1952,6 +1957,9 @@ mod tests {
                 "{tail}"
             );
         }
+        // Without a full stop before it, this may be the end of a sentence.
+        let run = "we go on and on about the things we did in all of those years".repeat(3);
+        assert!(hook_from(&words(&format!("{run} so the best part is hard. We left."))).is_none());
         // A fragment that would have been the opener is skipped for the next whole sentence.
         let (text, _) = hook_from(&words("And then we left. Why do you always quit?")).unwrap();
         assert_eq!(text.replace('*', ""), "Why do you always quit?");
@@ -1972,6 +1980,7 @@ mod tests {
             "They did.",
             "No, I was an oddity.",
             "How do you feel about it?",
+            "Pilipino pa lang.",
         ] {
             assert!(!can_open(lost), "{lost}");
         }

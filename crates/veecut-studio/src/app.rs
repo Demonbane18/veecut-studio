@@ -1393,6 +1393,9 @@ mod tests {
             .unwrap();
             let ctx = egui::Context::default();
             theme::apply(&ctx);
+            // Frames take real time here, so on some computers the next click on the same thing
+            // would come soon enough to be a double click.
+            ctx.options_mut(|options| options.input_options.max_double_click_delay = 0.0);
             ctx.enable_accesskit();
             let mut rig = Self {
                 studio,

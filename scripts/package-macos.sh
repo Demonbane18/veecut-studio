@@ -74,9 +74,10 @@ chmod 755 "$contents/MacOS/studio"
 cat > "$payload/INSTALL.txt" <<'INSTALL'
 VeeCut Studio for Apple Silicon (macOS arm64)
 
-1. Install FFmpeg and ffprobe: brew install ffmpeg
-2. Unzip the download and move VeeCut Studio.app to Applications.
-3. Open the app. It uses the workspace ~/Movies/VeeCut on first launch.
+1. Unzip the download and move VeeCut Studio.app to Applications.
+2. Open the app. Your projects go in ~/Movies/VeeCut.
+3. If the start screen says that FFmpeg is missing, press Get it.
+   If you use Homebrew, "brew install ffmpeg" works too.
 
 The app is ad-hoc signed and not notarized. If macOS blocks it, try
 right-clicking it and choosing Open where available. On newer macOS,

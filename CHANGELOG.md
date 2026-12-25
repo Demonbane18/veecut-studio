@@ -2,6 +2,10 @@
 
 What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## Unreleased
+
+- The install notes inside the Mac and Windows downloads no longer ask you to install FFmpeg first. VeeCut offers to get it when it is missing.
+
 ## [0.4.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.4.0) - 2026-12-25
 
 VeeCut is a full editor now, with a box where you say what should change and voices that read a script, all on your own computer. Edits you made before open and look the same.

@@ -841,7 +841,10 @@ impl Services {
             let done = match agent::run_with_fallback(
                 &ws,
                 kind,
-                &prompt,
+                agent::Request {
+                    prompt: &prompt,
+                    project: Some(&path),
+                },
                 &selection,
                 &fallback,
                 &stop,

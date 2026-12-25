@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
-use veecut_engine::agent::AGENT_RUN_ENV;
+use veecut_engine::agent::{AGENT_PROJECT_ENV, AGENT_RUN_ENV};
 use veecut_engine::ops::{self, Op};
 use veecut_engine::project::{Canvas, PROJECT_FILE, Project, VideoKind};
 
@@ -33,7 +33,8 @@ fn command(root: &Path) -> Command {
         .env("VEECUT_HOME", root.with_file_name("home"))
         // Never the real one, which spends money. A test that needs a CLI writes a fake here.
         .env("VEECUT_HIGGSFIELD", root.with_file_name("higgsfield"))
-        .env_remove(AGENT_RUN_ENV);
+        .env_remove(AGENT_RUN_ENV)
+        .env_remove(AGENT_PROJECT_ENV);
     command
 }
 
@@ -238,6 +239,79 @@ fn check_frames_are_png_and_agents_name_files_inside_the_workspace() {
         );
         assert!(Path::new(&out).is_file());
     }
+}
+
+#[test]
+fn a_command_of_a_run_that_names_no_project_works_on_the_one_of_the_run() {
+    let (_temp, root) = setup();
+    titles(&root);
+    let titles = root.join("projects/titles");
+    let other = root.join("projects/other");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::copy(titles.join(PROJECT_FILE), other.join(PROJECT_FILE)).unwrap();
+    let texts = |dir: &Path| Project::load(&dir.join(PROJECT_FILE)).unwrap().tracks.len();
+    let track = json!({"op": "add_track", "kind": "text"});
+    // The other one was changed last.
+    let touch = veecut(&root, false, &["ops", "-p", "other", &track.to_string()]);
+    assert!(touch.status.success());
+    let before = (texts(&titles), texts(&other));
+
+    let of_the_run = || {
+        let mut command = command(&root);
+        command
+            .env(AGENT_RUN_ENV, "1")
+            .env(AGENT_PROJECT_ENV, &titles);
+        command
+    };
+    let shell = of_the_run()
+        .args(["ops", &track.to_string()])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&shell.stdout);
+    assert!(
+        said.contains("This was titles, the project this request"),
+        "{said}"
+    );
+    let tool = call(of_the_run(), "ops", &json!({"ops": [track]}));
+    assert!(answer(&tool).contains("This was titles"), "{tool}");
+    assert_eq!((texts(&titles), texts(&other)), (before.0 + 2, before.1));
+    // One that is named still goes first, and an agent of somebody else's has no such project.
+    let named = call(
+        of_the_run(),
+        "ops",
+        &json!({"ops": [track], "project": "other"}),
+    );
+    assert!(!answer(&named).contains("This was"), "{named}");
+    let mut elsewhere = command(&root);
+    elsewhere.env(AGENT_PROJECT_ENV, &titles);
+    let status = call(elsewhere, "status", &json!({}));
+    assert_eq!(status["structuredContent"]["project"], "projects/other");
+    let projects = &status["structuredContent"]["projects"];
+    assert_eq!(projects[1]["project"], "titles", "{projects}");
+}
+
+#[test]
+fn a_server_that_was_started_elsewhere_works_in_its_workspace_or_says_what_is_missing() {
+    let (temp, root) = setup();
+    titles(&root);
+    let elsewhere = temp.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let mut server = command(&root);
+    server.current_dir(&elsewhere);
+    let frame = call(server, "frame", &json!({"at": 0.2, "out": "mine.png"}));
+    assert_eq!(frame["isError"], false, "{frame}");
+    assert!(root.join("mine.png").is_file());
+
+    let mut lost = Command::new(env!("CARGO_BIN_EXE_veecut"));
+    lost.current_dir(&elsewhere)
+        .env("VEECUT_HOME", root.with_file_name("home"))
+        .env_remove(AGENT_RUN_ENV);
+    let status = call(lost, "status", &json!({}));
+    let said = answer(&status);
+    assert!(
+        said.contains("\"--workspace\"") && !said.contains("init"),
+        "{said}"
+    );
 }
 
 #[test]

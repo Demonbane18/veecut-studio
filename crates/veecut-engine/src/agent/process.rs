@@ -101,7 +101,7 @@ impl Stop {
             }
         }
         if let Some(group) = tree.group.take() {
-            group.kill();
+            group.kill_all();
         }
     }
 
@@ -113,7 +113,7 @@ impl Stop {
         tree.input = None;
         tree.cancel = None;
         if let Some(group) = tree.group.take() {
-            group.kill();
+            group.kill_all();
         }
     }
 
@@ -343,9 +343,8 @@ fn forward(stream: impl Read + Send + 'static, source: Stream, tx: mpsc::SyncSen
 /// Starts `command` in a group that [`Group::kill`] ends as a whole: a process group of its own on
 /// Unix, a job object on Windows (the program starts suspended and joins it before it runs).
 /// `hidden` keeps Windows from opening a console window for it.
-// On Unix a helper that makes its own group or session escapes the kill. `veecut` commands end
-// themselves then, see `Leash`.
-// ponytail: other programs the agent started that way go on; walk the process tree if one matters.
+// On Unix a helper that makes its own group or session is not in it: see `Group::kill_all`, and
+// `Leash` for `veecut` commands whose parent has gone already.
 pub(crate) fn spawn_group(command: &mut Command, hidden: bool) -> io::Result<(Child, Group)> {
     #[cfg(unix)]
     {
@@ -391,6 +390,41 @@ impl Group {
             libc::kill(-self.0, libc::SIGKILL);
         }
     }
+
+    /// [`Group::kill`] and what the program started in groups of their own, such as the shells
+    /// Claude Code leaves waiting for a command. Asked for before the kill, because a program
+    /// whose parent has ended belongs to nobody.
+    pub(crate) fn kill_all(&self) {
+        let started = descendants(self.0);
+        self.kill();
+        for pid in started {
+            // SAFETY: kill(2) takes plain integers.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+/// Every program that `root` started, and those they started. None without `ps`.
+#[cfg(unix)]
+fn descendants(root: libc::pid_t) -> Vec<libc::pid_t> {
+    let list = Command::new("ps").args(["-A", "-o", "pid=,ppid="]).output();
+    let list = list.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+    let list = list.unwrap_or_default();
+    let pair = |line: &str| {
+        let mut numbers = line.split_whitespace().map(str::parse::<libc::pid_t>);
+        Some((numbers.next()?.ok()?, numbers.next()?.ok()?))
+    };
+    let pairs: Vec<_> = list.lines().filter_map(pair).collect();
+    let mut found = vec![root];
+    let mut at = 0;
+    while let Some(&parent) = found.get(at) {
+        let children = pairs.iter().filter(|(_, of)| *of == parent);
+        found.extend(children.map(|(pid, _)| *pid));
+        at += 1;
+    }
+    found.split_off(1)
 }
 
 /// Ends the `veecut` commands of a run that the person stopped. An agent can start a command in a
@@ -526,6 +560,11 @@ impl Group {
         unsafe {
             TerminateJobObject(self.0, 1);
         }
+    }
+
+    /// The job has everything the program started.
+    pub(crate) fn kill_all(&self) {
+        self.kill();
     }
 }
 
@@ -1023,6 +1062,27 @@ mod tests {
             Some(libc::SIGKILL)
         );
         assert_eq!(left, None, "the agent ended by itself");
+    }
+
+    #[test]
+    fn stop_ends_what_the_agent_started_outside_its_group() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pid = Arc::new(AtomicU32::new(0));
+        let _cleanup = KillOnDrop(pid.clone());
+        let (seen, stop) = (pid.clone(), Stop::default());
+        let from_line = stop.clone();
+        // The shell in the middle has a group of its own, and so has what it waits for.
+        let outcome = run_sh(
+            tmp.path(),
+            "set -m; sh -c 'set -m; sleep 300 & echo helper $!; wait' & wait",
+            &stop,
+            move |line| {
+                note_helper(&seen, line);
+                from_line.stop();
+            },
+        );
+        assert!(matches!(outcome, Outcome::Stopped));
+        assert_gone(pid.load(Ordering::SeqCst));
     }
 
     #[test]

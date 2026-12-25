@@ -225,8 +225,8 @@ fn tools() -> &'static [Tool] {
         vec![
             Tool {
                 name: "status",
-                description: "What the current (or named) project holds: kind, length, tracks with item ids, times, volume and mute, assets, media waiting in inbox/ that no project uses, drafts, sections (range tests only), named finals, open notes, base_style and style_parts with source IDs, digests and installation state. Without a project it lists what waits in inbox/ and how to start. Start here.",
-                schema: input_schema::<ProjectArg>(),
+                description: "What the current (or named) project holds: kind, length, tracks with item ids, times, volume and mute, assets, media waiting in inbox/ that no project uses, drafts, sections (range tests only), named finals, open notes, base_style and style_parts with source IDs, digests and installation state. `projects` names every project here, last changed first. Caption words are left out; captions=true lists them. Without a project it lists what waits in inbox/ and how to start. Start here.",
+                schema: input_schema::<StatusArgs>(),
             },
             Tool {
                 name: "edit",
@@ -331,12 +331,12 @@ fn tools() -> &'static [Tool] {
             Tool {
                 name: "undo",
                 description: "Undo the last change to the project.",
-                schema: input_schema::<ProjectArg>(),
+                schema: input_schema::<UndoArgs>(),
             },
             Tool {
                 name: "redo",
                 description: "Restore the change replaced by the last undo.",
-                schema: input_schema::<ProjectArg>(),
+                schema: input_schema::<UndoArgs>(),
             },
             Tool {
                 name: "skills_search",
@@ -455,13 +455,29 @@ fn project_call<T: DeserializeOwned>(
     run: impl FnOnce(&Ctx, T) -> Result<Out>,
 ) -> Result<Out> {
     let args = parse(args)?;
-    run(&Ctx::open(workspace)?, args)
+    run(&open(workspace)?, args)
+}
+
+/// The workspace of this server. No tool can choose it: that is for the person who set it up.
+fn open(workspace: Option<&Path>) -> Result<Ctx> {
+    let start = match workspace {
+        Some(named) => named.to_path_buf(),
+        None => std::env::current_dir()?,
+    };
+    if veecut_engine::workspace::Workspace::open(&start).is_err() {
+        bail!(
+            "VeeCut was started in {}, which is no VeeCut workspace. No tool can change that. Ask the user to put the folder of their videos in your MCP settings, \"args\": [\"mcp\", \"--workspace\", \"/their/videos\"], and to start you again. In VeeCut Studio, Connections adds that entry by itself.",
+            start.display()
+        );
+    }
+    Ctx::open(workspace)
 }
 
 /// The one place a tool's output path is resolved: inside the workspace, never in inbox/ where
 /// originals stay unchanged, and never a file VeeCut or a project needs (`Workspace::check_output`).
 fn mcp_write_path(ctx: &Ctx, path: &Path) -> Result<PathBuf> {
-    let out = ctx.workspace_path(path)?;
+    // The server can have been started anywhere, so a relative path starts at the workspace.
+    let out = ctx.workspace_path(&ctx.ws.root.join(path))?;
     if out.starts_with(resolved(&ctx.ws.inbox())?) {
         bail!("MCP tools never write into inbox/; omit out to use the default place");
     }
@@ -471,11 +487,12 @@ fn mcp_write_path(ctx: &Ctx, path: &Path) -> Result<PathBuf> {
 
 /// Text a tool takes as such or as the name of a text file, which has to be in the workspace.
 fn mcp_text(ctx: &Ctx, text: String) -> Result<String> {
-    let file = Path::new(&text);
-    if file.is_file() {
-        return Ok(ctx.workspace_path(file)?.display().to_string());
+    let named = Path::new(&text).to_path_buf();
+    let places = [ctx.ws.root.join(&named), ctx.ws.inbox().join(&named), named];
+    match places.iter().find(|place| place.is_file()) {
+        Some(file) => Ok(ctx.workspace_path(file)?.display().to_string()),
+        None => Ok(text),
     }
-    Ok(text)
 }
 
 fn validate_args(name: &str, args: &Value) -> Result<()> {
@@ -681,7 +698,7 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
             args.folders = args
                 .folders
                 .iter()
-                .map(|folder| ctx.workspace_path(folder))
+                .map(|folder| ctx.workspace_path(&ctx.ws.root.join(folder)))
                 .collect::<Result<_>>()?;
             ctx.relink(args)
         }),
@@ -944,12 +961,35 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
     }
 }
 
+/// Commands that are a tool of their own.
+const TOOL_COMMANDS: [(&str, &str); 2] = [
+    ("veecut do --list", "actions"),
+    ("veecut skills list --installed", "skills_installed"),
+];
+
 /// What a command is called as a tool, where that is another name.
 const TOOL_NAMES: [(&str, &str); 3] = [
     ("find", "find_footage"),
     ("fetch", "fetch_footage"),
     ("copy", "copy_project"),
 ];
+
+/// What an option is called as an input, where that is another name.
+const INPUT_NAMES: [(&str, &str); 3] = [
+    ("p", "project"),
+    ("in", "folders"),
+    ("add", "add_to_project"),
+];
+
+/// The input that the word `-p` or `--kind` stands for.
+fn input_name(word: &str) -> Option<String> {
+    let option = match word {
+        "-p" => "p",
+        word => word.strip_prefix("--")?,
+    };
+    let known = INPUT_NAMES.iter().find(|(name, _)| *name == option);
+    Some(known.map_or_else(|| option.replace('-', "_"), |(_, input)| (*input).into()))
+}
 
 /// The input a command takes without a name.
 fn unnamed(tool: &str) -> Option<&'static str> {
@@ -961,6 +1001,9 @@ fn unnamed(tool: &str) -> Option<&'static str> {
         "music" | "skills_check" | "skills_apply" => "name",
         "status" | "actions" => "project",
         "schema" => "op",
+        "find_footage" => "idea",
+        "fetch_footage" => "item",
+        "generate_wait" => "job_id",
         _ => return None,
     })
 }
@@ -968,6 +1011,9 @@ fn unnamed(tool: &str) -> Option<&'static str> {
 /// "veecut captions --rebuild" as the call that does the same: `captions {"rebuild":true}`. None for
 /// a command without a tool, or with something the tool does not take: those are for a person.
 fn as_call(command: &str) -> Option<String> {
+    if let Some((_, tool)) = TOOL_COMMANDS.iter().find(|(known, _)| *known == command) {
+        return Some((*tool).into());
+    }
     let mut words = Vec::new();
     let (mut word, mut quote) = (None::<String>, None);
     for c in command.chars() {
@@ -987,8 +1033,8 @@ fn as_call(command: &str) -> Option<String> {
         .skip_while(|word| word == "veecut")
         .peekable();
     let mut name = words.next()?.replace('-', "_");
-    if name == "skills" {
-        name = format!("skills_{}", words.next()?);
+    if name == "skills" || name == "generate" && words.peek().is_some_and(|word| word == "wait") {
+        name = format!("{name}_{}", words.next()?);
     }
     if let Some((_, tool)) = TOOL_NAMES.iter().find(|(command, _)| *command == name) {
         name = (*tool).into();
@@ -1019,11 +1065,10 @@ fn as_call(command: &str) -> Option<String> {
     let mut inputs = serde_json::Map::new();
     let (mut switches, mut action) = (Vec::new(), None);
     while let Some(word) = words.next() {
-        let flag = match word.strip_prefix("--") {
-            Some("json") => continue,
-            Some(flag) => Some(flag.replace('-', "_")),
-            None => (word == "-p").then(|| "project".into()),
-        };
+        if word == "--json" {
+            continue;
+        }
+        let flag = input_name(&word);
         match flag {
             Some(flag) if !fields.contains_key(&flag) => return None,
             Some(flag) if is(&flag, "boolean") => switches.push(flag),
@@ -1054,9 +1099,9 @@ fn as_call(command: &str) -> Option<String> {
 }
 
 /// `text`, which was written for the command line, for somebody who has the tools and may have no
-/// shell: a command becomes the call that does the same. In an error (`flags`) an option becomes the
-/// input of that name too. A line about the person's own terminal stays.
-fn for_tools(text: &str, flags: bool) -> String {
+/// shell: a command becomes the call that does the same, and an option the input of that name. A
+/// line about the person's own terminal stays.
+fn for_tools(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
         if line.contains("terminal") {
@@ -1064,35 +1109,30 @@ fn for_tools(text: &str, flags: bool) -> String {
             continue;
         }
         for (at, part) in line.split('`').enumerate() {
-            let code = at % 2 == 1;
             if at > 0 {
                 out.push('`');
             }
-            if code {
-                let call = part.starts_with("veecut ").then(|| as_call(part)).flatten();
-                out.push_str(call.as_deref().unwrap_or(part));
+            if at % 2 == 1 {
+                out.push_str(&code_for_tools(part));
                 continue;
             }
-            // "This works: veecut edit a.mp4 --kind vlog"
+            // "This works: veecut edit a.mp4 --kind vlog", also on a line of its own.
             let (words, command) = match part.find(": veecut ") {
+                _ if at == 0 && part.starts_with("veecut ") => ("", part),
                 Some(at) => part.split_at(at + 2),
                 None => (part, ""),
             };
-            if flags {
-                for (at, word) in words.split(' ').enumerate() {
-                    if at > 0 {
-                        out.push(' ');
-                    }
-                    let name = word.strip_prefix("--").unwrap_or_default();
-                    let end = name.find(|c: char| !c.is_ascii_lowercase() && c != '-');
-                    let (name, rest) = name.split_at(end.unwrap_or(name.len()));
-                    match name.is_empty() {
-                        true => out.push_str(word),
-                        false => out.push_str(&format!("`{}`{rest}", name.replace('-', "_"))),
-                    }
+            for (at, word) in words.split(' ').enumerate() {
+                if at > 0 {
+                    out.push(' ');
                 }
-            } else {
-                out.push_str(words);
+                let end = word.find(|c: char| !c.is_ascii_lowercase() && c != '-');
+                let (option, rest) = word.split_at(end.unwrap_or(word.len()));
+                match input_name(option) {
+                    // What somebody said or called a file is no option.
+                    Some(name) if is_input(&name) => out.push_str(&format!("`{name}`{rest}")),
+                    _ => out.push_str(word),
+                }
             }
             let end = command.trim_end().len();
             match as_call(&command[..end]) {
@@ -1106,12 +1146,62 @@ fn for_tools(text: &str, flags: bool) -> String {
     out
 }
 
+/// Whether a tool takes an input of this name.
+fn is_input(name: &str) -> bool {
+    let mut tools = tools().iter();
+    tools.any(|tool| tool.schema["properties"].get(name).is_some())
+}
+
+/// What stands between two backticks: a command, an option with its value, or an input of `do` as
+/// it is typed.
+fn code_for_tools(code: &str) -> String {
+    let typed = |(name, value): (&str, &str)| {
+        let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '_');
+        (plain && !value.contains(' ')).then(|| json!({ "inputs": { name: value } }).to_string())
+    };
+    let option = || {
+        let (option, value) = code.split_once(' ')?;
+        let name = input_name(option).filter(|name| is_input(name))?;
+        Some(json!({ name: value }).to_string())
+    };
+    match () {
+        () if code.starts_with("veecut ") => as_call(code),
+        () if code.starts_with("--") => option(),
+        () => code.split_once('=').and_then(typed),
+    }
+    .unwrap_or_else(|| code.to_owned())
+}
+
+/// The same for the sentences in an answer's data. Names, words and paths stay as they are.
+fn sentences_for_tools(data: &mut Value) {
+    fn translate(value: &mut Value) {
+        match value {
+            Value::String(text) => *text = for_tools(text),
+            Value::Array(texts) => texts.iter_mut().for_each(translate),
+            _ => {}
+        }
+    }
+    match data {
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                match name.as_str() {
+                    "summary" | "review" | "left_out" => translate(value),
+                    _ => sentences_for_tools(value),
+                }
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(sentences_for_tools),
+        _ => {}
+    }
+}
+
 fn tool_result(out: Result<Out>) -> Value {
     match out {
-        Ok(out) => {
+        Ok(mut out) => {
+            sentences_for_tools(&mut out.json);
             let text = match out.text.is_empty() {
                 true => "done".into(),
-                false => for_tools(&out.text, false),
+                false => for_tools(&out.text),
             };
             let mut content = vec![json!({ "type": "text", "text": text })];
             if let Some(png) = out.png {
@@ -1126,7 +1216,7 @@ fn tool_result(out: Result<Out>) -> Value {
             result
         }
         Err(e) => {
-            let text = for_tools(&crate::fix_cmd::printed(&e), true);
+            let text = for_tools(&crate::fix_cmd::printed(&e));
             json!({ "content": [{ "type": "text", "text": text }], "isError": true })
         }
     }
@@ -1430,8 +1520,28 @@ mod tests {
                 "Run `veecut cutout --at 3.50 --dur 2.00 --mega MOON`.",
                 "Run `cutout {\"at\":3.5,\"dur\":2.0,\"mega\":\"MOON\"}`.",
             ),
+            (
+                "Run it for each:\nveecut edit a.mp4 --kind clips\nveecut edit 'b c.mp4' --kind clips",
+                "Run it for each:\n`edit {\"files\":[\"a.mp4\"],\"kind\":\"clips\"}`\n`edit {\"files\":[\"b c.mp4\"],\"kind\":\"clips\"}`",
+            ),
+            (
+                "Run `veecut generate wait job-1 -p talk --add --at 2.50`. Look in another folder with --in DIR.",
+                "Run `generate_wait {\"add_to_project\":true,\"at\":2.5,\"job_id\":\"job-1\",\"project\":\"talk\"}`. Look in another folder with `folders` DIR.",
+            ),
+            (
+                "For something else add --kind, for example `--kind promo`.",
+                "For something else add `kind`, for example `{\"kind\":\"promo\"}`.",
+            ),
+            (
+                "For a song of your own add `file=SONG`.",
+                "For a song of your own add `{\"inputs\":{\"file\":\"SONG\"}}`.",
+            ),
+            (
+                "`veecut skills list --installed` shows what is; run `veecut find \"IDEA\"` first",
+                "`skills_installed` shows what is; run `find_footage {\"idea\":\"IDEA\"}` first",
+            ),
         ] {
-            assert_eq!(for_tools(shell, true), tools);
+            assert_eq!(for_tools(shell), tools);
         }
         // What only the person can do stays a command for the person.
         for own in [
@@ -1439,10 +1549,15 @@ mod tests {
             "They run `veecut sources --approve asset-4`.",
             "or run `veecut say` with --download in their own terminal",
         ] {
-            assert_eq!(for_tools(own, true), own);
+            assert_eq!(for_tools(own), own);
         }
         // Something somebody said is not an option.
-        assert_eq!(for_tools("well --you know", false), "well --you know");
+        assert_eq!(for_tools("well --you know a = b"), "well --you know a = b");
+        // An agent may read the data instead of the text.
+        let mut data = json!({"name": "`veecut undo`", "tracks": [{"left_out": "`veecut status --captions` lists them"}], "summary": ["Add --kind"]});
+        sentences_for_tools(&mut data);
+        let said = json!({"name": "`veecut undo`", "tracks": [{"left_out": "`status {\"captions\":true}` lists them"}], "summary": ["Add `kind`"]});
+        assert_eq!(data, said);
     }
 
     #[test]

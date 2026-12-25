@@ -113,6 +113,7 @@ pub(super) fn setup(selection: &Selection) -> Setup {
         model: model.map(str::to_owned),
         free: &FREE,
         effort: effort.map(str::to_owned),
+        project: None,
     }
 }
 
@@ -389,7 +390,8 @@ mod tests {
             Setup {
                 model: Some("vendor/paid".into()),
                 free: &FREE,
-                effort: Some("max".into())
+                effort: Some("max".into()),
+                project: None,
             }
         );
         assert_eq!(chosen(Some(" "), None).model, None);

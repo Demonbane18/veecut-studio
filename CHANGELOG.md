@@ -6,6 +6,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Added
 
+- `veecut agent` says at the end which model answered and how many changes there were, and `veecut undo --times 3` takes them back at once.
 - Clips about something: `veecut edit talk.mp4 --kind clips --about "navigation, descent"` makes clips only of moments in which one of these words is said. Agents have the same as `about`.
 - Search a whole recording from a clip of it: `veecut transcript-search "words" --source`, and `veecut transcript --source`. When a clip does not say something, the search tells you where the recording does.
 - VeeCut has a logo: one long take on the left, the same take cut into clips on the right. The Dock and the taskbar show it while VeeCut runs.
@@ -109,6 +110,11 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Fixed
 
+- An agent works on the project you asked about, also when it forgets to name it. A name that fits no project is answered with those that do.
+- Claude Code finishes a long first cut instead of answering that it is still running, and Stop also ends the shells it left waiting.
+- A first cut that is stopped, or whose window is closed, leaves no empty project behind.
+- `veecut ops` refuses a title or clip that starts after the end of the video, names the fields there are when one does not exist, and says when the last seconds have no picture.
+- `veecut status --json` is short enough for an agent to read on a long video. `--captions` adds the caption pages.
 - Effects work on titles, and the **Neon** title can be added.
 - No message talks about ops, tracks and items any more. **Copy** still has the whole error.
 - **Export** names everything the number at the top counts, also what your last request left to check, with a button that shows a cut-off picture whole.

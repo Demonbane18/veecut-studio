@@ -1344,7 +1344,8 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         100.0
     };
     if pictures > 0 {
-        let face = if narrated {
+        // Next to nothing would read as "0%", or as "-0%" when nothing was added up.
+        let face = if narrated || face_share < 0.5 {
             String::new()
         } else {
             format!(", and you for {face_share:.0}% of the time")
@@ -1364,8 +1365,8 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
     if reused > 0 {
         job.report.check(
             format!(
-                "Some pictures show more than once: there were {} for {pictures} places. Add more.",
-                materials.len()
+                "Some pictures show more than once: {} for {pictures} places. Add more.",
+                super::count(materials.len(), "picture")
             ),
             Fix::Pictures,
         );

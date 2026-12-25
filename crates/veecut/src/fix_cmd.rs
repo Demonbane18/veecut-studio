@@ -6,10 +6,22 @@ use veecut_engine::recipes::quoted;
 
 /// An error as it is printed, with the command that helps.
 pub fn printed(error: &Error) -> String {
+    let said = without_codes(&format!("{error:#}"));
     match error.downcast_ref::<Stuck>() {
-        Some(stuck) => format!("{error:#}\n{}", how(&stuck.fix)),
-        None => format!("{error:#}"),
+        Some(stuck) => format!("{said}\n{}", how(&stuck.fix)),
+        None => said,
     }
+}
+
+/// `text` without the "(os error 2)" that Rust puts behind what the system says.
+fn without_codes(text: &str) -> String {
+    let mut parts = text.split(" (os error ");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let rest = part.trim_start_matches(|c: char| c.is_ascii_digit() || c == '-');
+        out.push_str(rest.strip_prefix(')').unwrap_or(rest));
+    }
+    out
 }
 
 pub fn how(fix: &Fix) -> String {

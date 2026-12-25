@@ -230,10 +230,11 @@ impl Ctx {
         let id = match item.parse::<usize>() {
             Ok(n) => {
                 let file = find_dir(&self.ws).join("last.json");
-                let last: LastFind = serde_json::from_slice(&std::fs::read(&file).with_context(
-                    || "no earlier search to pick from; run `veecut find \"IDEA\"` first",
-                )?)
-                .context("the last search list is unreadable; run `veecut find` again")?;
+                let Ok(last) = std::fs::read(&file) else {
+                    bail!("there is no search to pick from yet; run `veecut find \"IDEA\"` first");
+                };
+                let last: LastFind = serde_json::from_slice(&last)
+                    .context("the last search list is unreadable; run `veecut find` again")?;
                 n.checked_sub(1)
                     .and_then(|i| last.candidates.get(i))
                     .with_context(|| {

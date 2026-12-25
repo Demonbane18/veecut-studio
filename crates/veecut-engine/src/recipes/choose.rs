@@ -185,7 +185,7 @@ pub fn choose(
             let wide = Style::load(&ws.style_path())?.format == Format::Horizontal;
             let (kind, because) = decide(&given, &texts, wide, same_talk(&given)?);
             lines.push(format!(
-                "Chose {}: {because}. For something else add --kind, for example --kind {}",
+                "Chose {}: {because}. For something else add --kind, for example `--kind {}`",
                 kind.slug(),
                 alternative(kind).slug()
             ));

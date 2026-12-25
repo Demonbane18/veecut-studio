@@ -39,6 +39,31 @@ fn heights(p: &Project) -> Vec<f32> {
 }
 
 #[test]
+fn a_title_moves_off_the_face_that_a_picture_covered() {
+    let mut desk = desk();
+    let added = desk.keep("picture_here file=earth.jpg at=4");
+    let whole = json!({ "op": "patch", "item": added.changed[0], "patch": { "frame": null } });
+    apply(&mut desk.p, whole);
+    desk.p.save(&desk.file).unwrap();
+    desk.keep("add_title text=Hello there at=4.5");
+    let title = |p: &Project| texts(p, TextPreset::Title)[0].clone();
+    // Where the face is that nobody sees under the picture.
+    let mut bare = desk.p.clone();
+    bare.tracks.retain(|track| track.kind != TrackKind::Overlay);
+    let face = crate::graphics::faces_between(&bare, 4.5, 5.5)[0];
+    let middle = json!({ "x": 0.5, "y": face.y + face.h / 2.0 });
+    let patch = json!({ "position": middle });
+    let id = title(&desk.p).id;
+    apply(
+        &mut desk.p,
+        json!({ "op": "patch", "item": id, "patch": patch }),
+    );
+    desk.p.save(&desk.file).unwrap();
+    desk.keep("remove what=picture");
+    off_the_face(&desk.p, &title(&desk.p));
+}
+
+#[test]
 fn what_was_added_comes_off_again_and_nothing_else_does() {
     let mut desk = desk();
     desk.keep("name_tag name=Ana Reyes at=20");

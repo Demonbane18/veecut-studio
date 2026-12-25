@@ -210,9 +210,18 @@ pub(super) fn remove(edit: &mut Edit) -> Result<Report> {
         }
     };
     let starts: Vec<f64> = items.iter().map(|item| item.start).collect();
+    let covered: Vec<(f64, f64)> = (items.iter())
+        .filter(|item| what == "picture" && item.clip().is_some_and(|clip| clip.frame.is_none()))
+        .map(|item| (item.start, item.end()))
+        .collect();
     delete(edit, ids)?;
     if what != "sounds" {
         quiet_again(edit, &starts)?;
+    }
+    if !covered.is_empty() {
+        // Whoever was under it is seen now, and a title may lie on the face.
+        edit.find_faces()?;
+        picture::keep_clear(edit, &covered)?;
     }
     edit.look_at = starts.first().copied();
     Ok((title, Some(String::new())))

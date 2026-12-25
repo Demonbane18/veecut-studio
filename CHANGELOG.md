@@ -81,6 +81,8 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Suggestions fit the kind of video: blend the shots of a vlog, cut them to the beat, blur empty sides, clean a voice when there is noise behind it, save a podcast's sound.
 - Nine voices for a clip: deep, high, robot, phone, megaphone, radio, echo, cave and underwater. The words stay on the picture.
 - "Make the cuts faster" cuts a vlog, a promo or a music video twice as often, on the beat, with footage it has not shown yet.
+- Say it the way you talk: "when she says dramatic, zoom in", "cut the last sentence", "putulin mo sa 45 seconds", "mas chill na music", "add follow for more tips at the end".
+- `veecut do "make the background blue"` colors the moving background of a faceless video, "stop the background from moving" holds it still.
 
 ### Changed
 
@@ -109,6 +111,13 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Fixed
 
+- "Cut 2 seconds at 0:20" cuts two seconds, and not everything between 0:02 and 0:20. The same for mute, slow, reverse, zoom and effects.
+- A typed title keeps every word that is yours: "5 tips in 5 minutes", "For you", "I Do Not Have an Entry". Without words VeeCut no longer leaves "Your title" in a video made from the terminal.
+- "Put the text at the bottom" moves the text that is there, and "move the title Day 1 up", "make the rocket bigger" or "make the name tag bigger" find the one you name.
+- "Change Built piece by piece to Built by hand" finds a whole line, also one that ends with a full stop.
+- "Unmute everything" brings back all that was muted, also the music and the voice of a faceless video.
+- A caption look no longer makes the words small in a video that is only words.
+- When VeeCut can't do what you typed it says what is wrong: "There is no staton.jpg here. There is only station.jpg.", "0:50 comes after 0:10.", "There is no clip 40." It never offers to cut or mute something by a guess.
 - Effects work on titles, and the **Neon** title can be added.
 - No message talks about ops, tracks and items any more. **Copy** still has the whole error.
 - **Export** names everything the number at the top counts, also what your last request left to check, with a button that shows a cut-off picture whole.

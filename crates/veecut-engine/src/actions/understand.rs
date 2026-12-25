@@ -1823,9 +1823,6 @@ impl Reader<'_> {
             // The nineties, not ninety seconds.
             let decade = here[0].word == "90s" && meaning(here).1 > 1;
             let time = (!decade).then(|| self.time(here)).flatten();
-            // "Change the first line to …" is about a line of a title.
-            let rewrites = clause.meanings.contains("REWRITE");
-            let time = time.filter(|(slot, _)| !(rewrites && matches!(slot, Slot::Line(_))));
             if let Some((slot, used)) = time.or_else(|| self.value(here)) {
                 // "Cut it to the first 30 seconds" keeps them.
                 if matches!(slot, Slot::Range(..)) && points(&words[..i], &["to"]) {
@@ -4070,9 +4067,10 @@ fn moves(words: &[Lexeme], clause: &Clause) -> bool {
         return false;
     }
     let things = ["TEXT", "TITLE", "HOOK", "NAMETAG", "ENDCARD", "STICKER"];
-    let bare = !clause.meanings.is_empty()
-        && (clause.meanings.iter()).all(|m| things.contains(&m.as_str()));
-    bare || clause.meanings.contains("ADD") && words.windows(2).any(the_text)
+    let named = clause.meanings.iter().any(|m| things.contains(&m.as_str()));
+    let bare = named && (clause.meanings.iter()).all(|m| things.contains(&m.as_str()));
+    let all = named && clause.meanings.contains("ALL");
+    bare || clause.meanings.contains("ADD") && (all || words.windows(2).any(the_text))
 }
 
 /// A web address or the name of a page: "nasa.gov/artemis", "@veecut".
@@ -4136,8 +4134,8 @@ fn rewrites(words: &[Lexeme]) -> bool {
         .any(|w| ["say", "says", "read"].contains(&w.word.as_str()));
     let says = says && words.get(at + 1).is_some_and(the);
     let quoted = words[at].word != "make" && words[at..].iter().any(|w| w.quoted);
-    let line = quoted && words[at + 1..].iter().any(|w| w.word == "line");
-    let named = line || any_meaning(&words[at + 1..], &HOLDS_TEXT[..9]);
+    let line = |w: &Lexeme| ["line", "linya"].contains(&w.word.as_str());
+    let named = words[at + 1..].iter().any(line) || any_meaning(&words[at + 1..], &HOLDS_TEXT[..9]);
     named && (says || quoted || rewritten(words).is_some())
 }
 
@@ -4160,7 +4158,8 @@ fn rewritten(words: &[Lexeme]) -> Option<usize> {
             return is_text(rest).then_some(i + 1);
         }
         let (found, used) = known(&words[i..]);
-        thing |= matches!(found, Known::Meaning(m) if HOLDS_TEXT[..9].contains(&m));
+        thing |= ["line", "linya"].contains(&word)
+            || matches!(found, Known::Meaning(m) if HOLDS_TEXT[..9].contains(&m));
         i += used;
     }
     None

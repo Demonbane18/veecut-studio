@@ -577,6 +577,9 @@ fn remove(reader: &Reader, ask: &mut Ask) -> bool {
         let Some(line) = lines.get(nth).filter(|_| reader.said().is_none()) else {
             return false;
         };
+        if let ItemBody::Text(text) = &line.body {
+            ask.set("name", text.text.clone());
+        }
         ask.set("what", "text".into());
         ask.set("at", time(line.start));
         return true;
@@ -628,7 +631,26 @@ fn change_text(reader: &Reader, ask: &mut Ask) -> bool {
     }
     let captions = ask.take("CAPTION") | ask.take("LYRIC");
     // "The first line"
-    let line = ask.take("line").then_some("text");
+    let line = match ask.pull(|s| matches!(s, Slot::Line(_))) {
+        Some(Slot::Line(1)) => {
+            ask.set("which", "first".into());
+            true
+        }
+        Some(Slot::Line(0)) => {
+            ask.set("which", "last".into());
+            true
+        }
+        Some(Slot::Line(nth)) => {
+            let lines = super::added::named(reader.scene.project, "text");
+            let Some(line) = lines.get(nth - 1) else {
+                return false;
+            };
+            ask.set("at", time(line.start));
+            true
+        }
+        _ => ask.take("line") | ask.take("linya"),
+    };
+    let line = line.then_some("text");
     let what = match captions {
         true => Some("captions"),
         false => thing(ask)

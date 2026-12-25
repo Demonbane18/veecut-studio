@@ -5,6 +5,7 @@ use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
@@ -25,6 +26,8 @@ pub mod relink;
 const MARKER: &str = ".veecut/workspace.toml";
 /// Undo snapshots kept per project.
 const HISTORY_KEEP: usize = 50;
+/// In the folder of an edit that is not saved yet. The program that makes it holds its lock.
+const BEGUN: &str = ".begun";
 /// Sidecar file in each project folder whose lock lets one writer at a time touch the project.
 const PROJECT_LOCK: &str = ".project.lock";
 
@@ -343,27 +346,54 @@ impl Workspace {
         kind: VideoKind,
         canvas: Canvas,
     ) -> Result<(PathBuf, Project)> {
-        let (dir, project) = self.begin_project(name, kind, canvas)?;
+        let project = Project::new(or_untitled(name), kind, canvas);
+        let dir = self.new_project_dir(&project.name)?;
         self.save_project(&dir, &project)?;
         Ok((dir, project))
     }
 
-    /// [`Workspace::create_project`] without the project file. Until somebody saves it, the folder
-    /// is no project, so work that ends halfway leaves no empty one in the list.
+    /// [`Workspace::create_project`] for work that takes a while. The folder is no project until
+    /// somebody saves one in it, and [`Workspace::take_back`] removes it when the program that
+    /// makes it is ended before.
     pub fn begin_project(
         &self,
         name: &str,
         kind: VideoKind,
         canvas: Canvas,
-    ) -> Result<(PathBuf, Project)> {
-        let name = match name.trim() {
-            "" => "Untitled",
-            n => n,
-        };
-        Ok((
-            self.new_project_dir(name)?,
-            Project::new(name, kind, canvas),
-        ))
+    ) -> Result<(Begun, Project)> {
+        self.take_back();
+        let project = Project::new(or_untitled(name), kind, canvas);
+        loop {
+            let dir = self.new_project_dir(&project.name)?;
+            let file = dir.join(BEGUN);
+            let lock = fsutil::lock(&file)?;
+            // Another program can take the folder for a left one before it is locked.
+            if file.exists() {
+                let lock = lock.map(Arc::new);
+                return Ok((Begun { lock, dir }, project));
+            }
+        }
+    }
+
+    /// Removes the folders of edits whose program was ended in the middle. True while somebody
+    /// still makes one.
+    pub fn take_back(&self) -> bool {
+        let mut busy = false;
+        for entry in read_dir_or_empty(&self.projects()).into_iter().flatten() {
+            let dir = entry.path();
+            let begun = fs::OpenOptions::new().write(true).open(dir.join(BEGUN));
+            let Ok(lock) = begun.map(|file| file.try_lock()) else {
+                continue;
+            };
+            match lock {
+                Ok(()) if !dir.join(PROJECT_FILE).exists() => {
+                    let _ = fs::remove_dir_all(dir);
+                }
+                Err(fs::TryLockError::WouldBlock) => busy = true,
+                _ => {}
+            }
+        }
+        busy
     }
 
     /// A new empty folder in `projects/` named for `name` and today's date, with `-2`, `-3`...
@@ -1364,6 +1394,28 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
         fs::copy(from, to).with_context(|| format!("copying to {}", to.display()))?;
     }
     Ok(())
+}
+
+/// The folder of an edit that is being made.
+#[derive(Clone, Debug)]
+pub struct Begun {
+    lock: Option<Arc<fs::File>>,
+    pub dir: PathBuf,
+}
+
+impl Begun {
+    /// The project is saved, so the folder stays.
+    pub fn done(self) {
+        drop(self.lock);
+        let _ = fs::remove_file(self.dir.join(BEGUN));
+    }
+}
+
+fn or_untitled(name: &str) -> &str {
+    match name.trim() {
+        "" => "Untitled",
+        name => name,
+    }
 }
 
 /// A project by its folder in `projects/`, which every command takes, and by the name a person gave

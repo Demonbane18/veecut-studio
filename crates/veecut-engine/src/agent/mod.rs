@@ -611,8 +611,16 @@ pub fn run(
     } else {
         drive(&spawn, stop, format, model, Some(kind), on_output)
     };
-    if let (Some(leash), Ok(Outcome::Finished(_))) = (leash, &outcome) {
-        leash.finish();
+    match (leash, &outcome) {
+        (leash, Ok(Outcome::Finished(_))) => leash.into_iter().for_each(Leash::finish),
+        // The first cut it was making ends with it, in a moment.
+        (leash, _) => {
+            drop(leash);
+            let mut looks = 0..20;
+            while ws.take_back() && looks.next().is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
     }
     outcome
 }

@@ -289,6 +289,30 @@ fn a_command_of_a_run_that_names_no_project_works_on_the_one_of_the_run() {
 }
 
 #[test]
+fn a_server_that_was_started_elsewhere_works_in_its_workspace_or_says_what_is_missing() {
+    let (temp, root) = setup();
+    titles(&root);
+    let elsewhere = temp.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let mut server = command(&root);
+    server.current_dir(&elsewhere);
+    let frame = call(server, "frame", &json!({"at": 0.2, "out": "mine.png"}));
+    assert_eq!(frame["isError"], false, "{frame}");
+    assert!(root.join("mine.png").is_file());
+
+    let mut lost = Command::new(env!("CARGO_BIN_EXE_veecut"));
+    lost.current_dir(&elsewhere)
+        .env("VEECUT_HOME", root.with_file_name("home"))
+        .env_remove(AGENT_RUN_ENV);
+    let status = call(lost, "status", &json!({}));
+    let said = answer(&status);
+    assert!(
+        said.contains("\"--workspace\"") && !said.contains("init"),
+        "{said}"
+    );
+}
+
+#[test]
 fn an_agent_cannot_change_the_installed_skills() {
     let (temp, root) = setup();
     let source = temp.path().join("community");

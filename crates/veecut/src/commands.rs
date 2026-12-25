@@ -308,6 +308,43 @@ impl NamedProject {
     }
 }
 
+/// `veecut status`.
+#[derive(Args, Default)]
+pub struct StatusCommand {
+    /// Also list the caption pages with their words. They are most of a long edit.
+    #[arg(long)]
+    captions: bool,
+    #[command(flatten)]
+    project: NamedProject,
+}
+
+impl StatusCommand {
+    pub fn args(self) -> StatusArgs {
+        StatusArgs {
+            captions: self.captions,
+            project: self.project.arg(),
+        }
+    }
+}
+
+#[derive(Deserialize, JsonSchema, Default)]
+#[serde(default)]
+pub struct StatusArgs {
+    /// Also list the caption pages with their words. They are most of a long edit.
+    pub captions: bool,
+    #[serde(flatten)]
+    pub project: ProjectArg,
+}
+
+impl From<ProjectArg> for StatusArgs {
+    fn from(project: ProjectArg) -> Self {
+        Self {
+            captions: false,
+            project,
+        }
+    }
+}
+
 // Command line only: MCP takes the ops as JSON (`mcp::OpsCallArgs`), never from a file.
 #[derive(Args, Default)]
 pub struct OpsArgs {
@@ -1721,11 +1758,11 @@ impl Ctx {
         ))
     }
 
-    pub fn status(&self, args: ProjectArg) -> Result<Out> {
-        if args.project.is_none() && self.ws.list_projects()?.is_empty() {
+    pub fn status(&self, args: StatusArgs) -> Result<Out> {
+        if args.project.project.is_none() && self.ws.list_projects()?.is_empty() {
             return self.first_steps();
         }
-        let (dir, p) = self.project(&args)?;
+        let (dir, p) = self.project(&args.project)?;
         let slug = dir
             .file_name()
             .unwrap_or_default()
@@ -1756,8 +1793,23 @@ impl Ctx {
                 t.kind,
                 t.items.len()
             );
-            if let (TrackKind::Captions, [first, .., last]) = (t.kind, t.items.as_slice()) {
+            // Words of captions would be most of the answer, and more than an agent can read at once.
+            let mut left_out = None;
+            if t.kind == TrackKind::Captions
+                && !args.captions
+                && let [first, .., last] = t.items.as_slice()
+            {
                 let _ = writeln!(text, "    {} to {}", first.id, last.id);
+                left_out = Some(format!(
+                    "{} caption pages, {} to {}: `veecut status --captions` lists them with their words",
+                    t.items.len(),
+                    first.id,
+                    last.id
+                ));
+            } else if t.kind == TrackKind::Captions {
+                for item in &t.items {
+                    let _ = writeln!(text, "    {}", item_line(&p, item));
+                }
             } else {
                 for item in t.items.iter().take(STATUS_ITEMS) {
                     let _ = writeln!(text, "    {}", item_line(&p, item));
@@ -1766,8 +1818,13 @@ impl Ctx {
                     let _ = writeln!(text, "    {more} more in `veecut status --json`");
                 }
             }
-            let items: Vec<Value> = t
-                .items
+            let listed = if left_out.is_some() {
+                &[][..]
+            } else {
+                &t.items[..]
+            };
+            let ms = |seconds: f64| (seconds * 1000.0).round() / 1000.0;
+            let items: Vec<Value> = listed
                 .iter()
                 .map(|i| {
                     let what = match &i.body {
@@ -1780,10 +1837,14 @@ impl Ctx {
                         ItemBody::Shape(shape) => json!({ "type": "shape", "kind": shape.kind }),
                         ItemBody::Adjust(_) => json!({ "type": "adjust" }),
                     };
-                    json!({ "id": i.id, "start": i.start, "duration": i.duration, "item": what })
+                    json!({ "id": i.id, "start": ms(i.start), "duration": ms(i.duration), "item": what })
                 })
                 .collect();
-            tracks.push(json!({ "id": t.id, "kind": t.kind, "name": t.name, "muted": t.muted, "hidden": t.hidden, "items": items }));
+            let mut track = json!({ "id": t.id, "kind": t.kind, "name": t.name, "muted": t.muted, "hidden": t.hidden, "items": items });
+            if let Some(left_out) = left_out {
+                track["left_out"] = left_out.into();
+            }
+            tracks.push(track);
         }
         let covering = covering(&p);
         for on in &covering {
@@ -4150,7 +4211,7 @@ pub(crate) mod tests {
         ] {
             std::fs::write(out.join(file), []).unwrap();
         }
-        let result = ctx.status(ProjectArg::default()).unwrap();
+        let result = ctx.status(StatusArgs::default()).unwrap();
         let relative = |name: &str| rel(&ctx.ws, &out.join(name));
         assert_eq!(
             result.json["drafts"],
@@ -4184,7 +4245,7 @@ pub(crate) mod tests {
         };
         project.cameras.insert(id, camera);
         project.save(&file).unwrap();
-        let status = ctx.status(ProjectArg::default()).unwrap();
+        let status = ctx.status(StatusArgs::default()).unwrap();
         assert_eq!(status.json["assets"][0]["offset"], json!(-1.3));
         assert!(status.text.contains("offset -1.30 s"), "{}", status.text);
     }
@@ -4214,7 +4275,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         std::fs::write(&file, b"{").unwrap();
-        let error = ctx.status(ProjectArg::default()).err().unwrap();
+        let error = ctx.status(StatusArgs::default()).err().unwrap();
         let error = format!("{error:#}");
         // Named by its folder, not its whole path: a temp folder is spelled differently once
         // resolved (`/private/var` on macOS, a short name on Windows).
@@ -4498,7 +4559,7 @@ pub(crate) mod tests {
         ] {
             std::fs::write(ctx.ws.inbox().join(name), "x").unwrap();
         }
-        let status = ctx.status(ProjectArg::default()).unwrap();
+        let status = ctx.status(StatusArgs::default()).unwrap();
         for shown in [
             "clip-1 0:00.0-0:04.0 speech.mp4 from 0:00.0, volume 0.25",
             "clip-2 0:04.0-0:10.0 speech.mp4 from 0:04.0, muted",
@@ -4517,7 +4578,7 @@ pub(crate) mod tests {
         // What an edit uses no longer waits.
         project.assets[0].path = ctx.ws.inbox().join("take 2.mp4");
         project.save(&dir.join(PROJECT_FILE)).unwrap();
-        let status = ctx.status(ProjectArg::default()).unwrap();
+        let status = ctx.status(StatusArgs::default()).unwrap();
         assert_eq!(
             status.json["waiting"],
             json!(["inbox/trip/a.jpg", "inbox/trip/b.mov"])
@@ -4550,7 +4611,7 @@ pub(crate) mod tests {
         let over = ops(json!([picture("one", 1.0, json!({}))]));
         ops::apply_all(&mut project, &over).unwrap();
         project.save(&file).unwrap();
-        let status = ctx.status(ProjectArg::default()).unwrap();
+        let status = ctx.status(StatusArgs::default()).unwrap();
         assert_eq!(status.json["covering"], json!([]));
 
         let more = ops(json!([
@@ -4561,7 +4622,7 @@ pub(crate) mod tests {
         ]));
         ops::apply_all(&mut project, &more).unwrap();
         project.save(&file).unwrap();
-        let status = ctx.status(ProjectArg::default()).unwrap();
+        let status = ctx.status(StatusArgs::default()).unwrap();
         let covering = &status.json["covering"];
         assert_eq!(covering.as_array().unwrap().len(), 1, "{covering}");
         assert_eq!(covering[0]["files"], json!(["one.png"]));
@@ -4651,7 +4712,7 @@ pub(crate) mod tests {
         let ctx = Ctx {
             ws: Workspace::init(temp.path()).unwrap(),
         };
-        let status = || ctx.status(ProjectArg::default()).unwrap();
+        let status = || ctx.status(StatusArgs::default()).unwrap();
         assert!(status().text.contains("veecut sample"), "{}", status().text);
         let trip = ctx.ws.inbox().join("our trip");
         std::fs::create_dir_all(&trip).unwrap();
@@ -4665,7 +4726,7 @@ pub(crate) mod tests {
         let named = ProjectArg {
             project: Some("nope".into()),
         };
-        assert!(ctx.status(named).is_err());
+        assert!(ctx.status(named.into()).is_err());
     }
 
     #[test]
@@ -4899,6 +4960,68 @@ pub(crate) mod tests {
         assert!(!quieter(0.7, named).contains("This was"));
     }
 
+    #[test]
+    fn status_leaves_the_words_of_captions_out_until_somebody_asks() {
+        let (_temp, ctx, _dir) = speech_project();
+        let page = |n: usize| {
+            json!({"op": "add_item", "track": "captions", "item": {"id": format!("cap-{n}"),
+                "type": "caption", "start": n as f64, "duration": 1.0,
+                "words": [{"text": format!("word{n}"), "start": 0.0, "end": 1.0}]}})
+        };
+        let pages: Vec<Value> = (1..=3).map(page).collect();
+        ctx.apply_ops(&json!(pages).to_string(), &Default::default())
+            .unwrap();
+        let status = |captions| {
+            let args = StatusArgs {
+                captions,
+                ..Default::default()
+            };
+            let out = ctx.status(args).unwrap();
+            let tracks = out.json["tracks"].as_array().unwrap().clone();
+            let captions = tracks.into_iter().find(|t| t["kind"] == "captions");
+            (out.text, captions.unwrap())
+        };
+        let (text, track) = status(false);
+        assert!(
+            text.contains("cap-1 to cap-3") && !text.contains("word2"),
+            "{text}"
+        );
+        assert_eq!(track["items"], json!([]));
+        assert!(
+            track["left_out"]
+                .as_str()
+                .unwrap()
+                .starts_with("3 caption pages")
+        );
+        let (text, track) = status(true);
+        assert!(text.contains("cap-2 0:02.0-0:03.0 \"word2\""), "{text}");
+        assert_eq!(track["items"][1]["item"]["words"], "word2");
+        assert!(track.get("left_out").is_none());
+    }
+
+    #[test]
+    fn a_whole_request_is_taken_back_with_one_undo() {
+        let (_temp, ctx, dir) = speech_project();
+        let file = dir.join(PROJECT_FILE);
+        let before = std::fs::read(&file).unwrap();
+        assert_eq!(ctx.ws.undos_to(&dir, &before).unwrap(), Some(0));
+        for volume in [0.5, 0.6, 0.7] {
+            let op = json!({"op": "patch", "item": "clip-1", "patch": {"volume": volume}});
+            ctx.apply_ops(&op.to_string(), &Default::default()).unwrap();
+        }
+        assert_eq!(ctx.ws.undos_to(&dir, &before).unwrap(), Some(3));
+        assert_eq!(ctx.ws.undos_to(&dir, b"another").unwrap(), None);
+        let undo = |times| UndoArgs {
+            times: Some(times),
+            ..Default::default()
+        };
+        let out = ctx.undo(undo(3), false).unwrap();
+        assert!(out.text.contains("the last 3 changes"), "{}", out.text);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        // As many as there are.
+        assert_eq!(ctx.undo(undo(9), true).unwrap().json["changes"], 3);
+    }
+
     /// The sample is one clip of 10 s.
     #[test]
     fn ops_put_nothing_behind_the_end_and_say_when_the_picture_is_gone() {
@@ -5075,7 +5198,7 @@ pub(crate) mod tests {
         let result = ctx.render(args(None), &mut |_| {}).unwrap();
         let section = out.join(format!("{slug}-v4-1x1-section.mp4"));
         assert!(section.is_file());
-        let status = ctx.status(ProjectArg::default()).unwrap();
+        let status = ctx.status(StatusArgs::default()).unwrap();
         assert_eq!(result.json["path"], status.json["sections"][1]);
         assert_eq!(
             ctx.ws.root.join(result.json["path"].as_str().unwrap()),
@@ -5318,10 +5441,7 @@ pub(crate) mod tests {
         )
         .unwrap_err()
         .to_string();
-        assert!(
-            error.contains("--project projects/my-edit/project.json"),
-            "{error}"
-        );
+        assert!(error.contains("`veecut captions --rebuild`"), "{error}");
     }
 
     #[test]
@@ -5778,7 +5898,7 @@ pub(crate) mod tests {
         assert_eq!(after.captions, original.captions);
         assert_eq!(after.style, original.style);
         let state =
-            || ctx.status(ProjectArg::default()).unwrap().json["style_parts"]["canvas"].clone();
+            || ctx.status(StatusArgs::default()).unwrap().json["style_parts"]["canvas"].clone();
         assert_eq!(state()["id"], "local/parts");
         assert_eq!(state()["state"], "current");
         assert_eq!(

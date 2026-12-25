@@ -88,6 +88,7 @@ pub fn studio_prompt(
          2. To remove spoken words, run veecut cut-phrase \"exact words\" -p {name} (add --occurrence N when the words repeat; veecut transcript-search \"exact words\" lists the matches).\n\
          3. New clips of a long recording are projects of their own: veecut edit inbox/FILE --kind clips --about \"words said in them\" --clips N --no-render makes them.\n\
          4. For anything else use veecut ops. veecut status --json has the ids and values, veecut schema every op with its fields on one page.\n\
+         Run each veecut command by itself, without cd, echo or python: nothing else is allowed.\n\
          To check the result you may run veecut frame, which saves a PNG in the project's .cache folder.\n\
          Do not run veecut render and do not open any file unless the note asks for a video.\n\
          Answer in one or two lines, then stop.\n\

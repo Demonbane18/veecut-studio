@@ -225,8 +225,8 @@ fn tools() -> &'static [Tool] {
         vec![
             Tool {
                 name: "status",
-                description: "What the current (or named) project holds: kind, length, tracks with item ids, times, volume and mute, assets, media waiting in inbox/ that no project uses, drafts, sections (range tests only), named finals, open notes, base_style and style_parts with source IDs, digests and installation state. Without a project it lists what waits in inbox/ and how to start. Start here.",
-                schema: input_schema::<ProjectArg>(),
+                description: "What the current (or named) project holds: kind, length, tracks with item ids, times, volume and mute, assets, media waiting in inbox/ that no project uses, drafts, sections (range tests only), named finals, open notes, base_style and style_parts with source IDs, digests and installation state. `projects` names every project here, last changed first. Caption words are left out; captions=true lists them. Without a project it lists what waits in inbox/ and how to start. Start here.",
+                schema: input_schema::<StatusArgs>(),
             },
             Tool {
                 name: "edit",

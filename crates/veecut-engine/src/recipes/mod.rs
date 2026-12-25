@@ -32,7 +32,6 @@ pub(crate) use speaker::{SOFT, follow, note_people, unsure_note};
 pub(crate) use speech::{Camera, below_pictures, line_up, punch_between, speed_label, speed_place};
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context, Result, bail};
 
@@ -44,8 +43,7 @@ use crate::graphics::{self, FaceFit, Graphics};
 use crate::ops::{self, Op};
 use crate::project::{
     Anim, Asset, AssetKind, AssetRole, Canvas, CaptionMode, FaceSample, Fit, Item, ItemBody,
-    KenBurns, PROJECT_FILE, Point, Project, Rect, Text, TextPreset, TextStyle, TrackKind,
-    VideoKind,
+    KenBurns, Point, Project, Rect, Text, TextPreset, TextStyle, TrackKind, VideoKind,
 };
 use crate::render::{self, Quality, RenderOptions};
 use crate::sfx::Bed;
@@ -53,7 +51,7 @@ use crate::speak::{self, Speak};
 use crate::style::{Format, Pace, Sound, Style};
 use crate::transcribe::{self, Provider, TranscribeOptions};
 use crate::transcript::Transcript;
-use crate::workspace::Workspace;
+use crate::workspace::{Begun, Workspace};
 use crate::{captions, look, media, qa, sfx};
 
 /// Restrained native camera motion for faceless explainers.
@@ -192,6 +190,9 @@ pub struct EditReport {
     /// Folders `Job::start` created, finished or not; failed runs delete the unfinished ones.
     #[serde(skip)]
     started: Vec<PathBuf>,
+    /// Those that are not saved yet.
+    #[serde(skip)]
+    begun: Vec<Begun>,
 }
 
 impl EditReport {
@@ -294,13 +295,13 @@ pub fn edit_until(
         VideoKind::Documentary => documentary::edit(&mut job, &mut forward),
     };
     if cancel.is_stopped() {
-        discard_unfinished(ws, &job.report);
+        discard_unfinished(ws, &mut job.report);
         bail!(CANCELLED);
     }
     let report = match result {
         Ok(()) => job.report,
         Err(e) => {
-            discard_unfinished(ws, &job.report);
+            discard_unfinished(ws, &mut job.report);
             return Err(e);
         }
     };
@@ -388,24 +389,10 @@ fn narrate(
 
 /// A failed edit must not leave an empty project behind: drops every folder the run created and
 /// never finished (finished ones are valid projects and stay).
-fn discard_unfinished(ws: &Workspace, report: &EditReport) {
+fn discard_unfinished(ws: &Workspace, report: &mut EditReport) {
+    report.begun.clear();
     for dir in &report.started {
         if !report.projects.contains(dir) && dir.starts_with(ws.projects()) {
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    }
-}
-
-/// The folders of edits this program has begun and not saved yet.
-fn unfinished() -> MutexGuard<'static, Vec<PathBuf>> {
-    static BEGUN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-    BEGUN.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Takes back the folders of edits this program will not finish, because it is about to end.
-pub fn take_back() {
-    for dir in std::mem::take(&mut *unfinished()) {
-        if !dir.join(PROJECT_FILE).exists() {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
@@ -566,8 +553,9 @@ impl Job<'_> {
     /// Creates the project with the user's style applied and the chosen canvas.
     fn start(&mut self, name: &str, canvas: Canvas) -> Result<(PathBuf, Project)> {
         self.gate()?;
-        let (dir, mut project) = self.ws.begin_project(name, self.req.kind, canvas.clone())?;
-        unfinished().push(dir.clone());
+        let (begun, mut project) = self.ws.begin_project(name, self.req.kind, canvas.clone())?;
+        let dir = begun.dir.clone();
+        self.report.begun.push(begun);
         self.style.apply_to(&mut project);
         project.canvas = canvas;
         self.report.started.push(dir.clone());
@@ -679,7 +667,9 @@ impl Job<'_> {
             .context("the recipe built an invalid project")?;
         self.gate()?;
         self.ws.save_project(dir, project)?;
-        unfinished().retain(|begun| begun != dir);
+        if let Some(at) = self.report.begun.iter().position(|begun| begun.dir == dir) {
+            self.report.begun.remove(at).done();
+        }
         self.report.projects.push(dir.to_path_buf());
         if !self.req.render {
             return self.check_words(dir, project, None, progress);
@@ -2013,9 +2003,10 @@ mod tests {
         job.report.projects.push(done.clone());
         let (half, _) = job.start("half", Canvas::vertical()).unwrap();
         assert!(half.exists());
-        // Until it is finished no command takes it for a project.
+        // Until it is finished no command takes it for a project, and none for one that was left.
         assert!(ws.list_projects().unwrap().is_empty());
-        discard_unfinished(&ws, &job.report);
+        assert!(ws.take_back() && half.exists());
+        discard_unfinished(&ws, &mut job.report);
         assert!(!half.exists());
         assert!(done.exists());
     }

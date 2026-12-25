@@ -75,7 +75,7 @@ enum Command {
     /// Edit recordings with the recipe for a kind of video and render a draft.
     Edit(EditArgs),
     /// What a project holds: length, tracks, drafts, open notes.
-    Status(NamedProject),
+    Status(StatusCommand),
     /// Copy a project to a new folder (for another version or shape); media is not duplicated.
     Copy(CopyArgs),
     /// Bring files (B-roll, music, sound effects, images) into a project so ops can place them.
@@ -196,10 +196,6 @@ fn main() -> ExitCode {
         veecut_engine::agent::end_with_the_run(matches!(cli.command, Command::Mcp));
     }
     let open_project = || Ctx::open_project(ws, cli.project.as_deref());
-    let named = |args: NamedProject| {
-        let args = args.arg();
-        Ctx::open_project(ws, args.project.as_deref()).map(|ctx| (ctx, args))
-    };
     let mut progress = |msg: &str| {
         if worth_a_line(msg) {
             let _ = writeln!(std::io::stderr(), "  {msg}");
@@ -211,17 +207,13 @@ fn main() -> ExitCode {
         Command::Connect(args) => connect_cmd::connect(args, cli.json, ws),
         Command::Disconnect { agent } => connect_cmd::disconnect(&agent),
         Command::Sample => Ctx::open(ws).and_then(|c| c.sample(&mut progress)),
-        Command::Edit(args) => {
-            // Without this handler the edit would only end, and leave its folder behind.
-            let _ = ctrlc::set_handler(|| {
-                veecut_engine::recipes::take_back();
-                std::process::exit(130);
-            });
-            Ctx::open(ws)
-                .and_then(|c| c.edit(args, &mut progress))
-                .map_err(speak_cmd::ask_first)
+        Command::Edit(args) => Ctx::open(ws)
+            .and_then(|c| c.edit(args, &mut progress))
+            .map_err(speak_cmd::ask_first),
+        Command::Status(args) => {
+            let args = args.args();
+            Ctx::open_project(ws, args.project.project.as_deref()).and_then(|c| c.status(args))
         }
-        Command::Status(args) => named(args).and_then(|(c, args)| c.status(args)),
         Command::Transcript(args) => open_project().and_then(|c| c.transcript(args)),
         Command::Handoff(args) => open_project().and_then(|c| c.handoff(args)),
         Command::TranscriptSearch(args) => open_project().and_then(|c| c.transcript_search(args)),
@@ -293,8 +285,6 @@ fn main() -> ExitCode {
         Command::Studio(args) => open_project().and_then(|c| c.studio(args)),
         Command::Fonts => fonts(),
     };
-    // The editor can be closed in the middle of a first cut.
-    veecut_engine::recipes::take_back();
     print_result(
         &result,
         cli.json,
@@ -312,7 +302,10 @@ fn print_result(
 ) -> ExitCode {
     let (written, status) = match result {
         Ok(out) => (
-            if json {
+            if json && in_agent_run() {
+                // It reads the same without the spaces, and pays for each of them.
+                writeln!(stdout, "{}", out.json)
+            } else if json {
                 writeln!(stdout, "{:#}", out.json)
             } else if !out.text.is_empty() {
                 writeln!(stdout, "{}", out.text.trim_end())
@@ -476,7 +469,7 @@ mod tests {
                 let Command::Status(args) = cli.command else {
                     panic!("expected status")
                 };
-                let status = selected.status(args.arg()).unwrap();
+                let status = selected.status(args.args()).unwrap();
                 assert_eq!(status.json["name"], "My edit");
             }
         }
@@ -502,9 +495,9 @@ mod tests {
         );
         if commands::tests::symlink(&other_dir, &ctx.ws.projects().join("foreign")) {
             let error = ctx
-                .status(ProjectArg {
+                .status(StatusArgs::from(ProjectArg {
                     project: Some("foreign".into()),
-                })
+                }))
                 .err()
                 .unwrap()
                 .to_string();
@@ -527,14 +520,16 @@ mod tests {
             let Command::Status(args) = cli.command else {
                 panic!("expected status")
             };
-            assert_eq!(ctx.status(args.arg()).unwrap().json["name"], "My edit");
+            assert_eq!(ctx.status(args.args()).unwrap().json["name"], "My edit");
             // Right behind the command, as agents write it.
             for command in ["status", "actions"] {
                 let cli = Cli::try_parse_from(["veecut", command, &selector]).unwrap();
-                let (Command::Status(args) | Command::Actions(args)) = cli.command else {
-                    panic!("expected {command}")
+                let named = match cli.command {
+                    Command::Status(args) => args.args().project,
+                    Command::Actions(args) => args.arg(),
+                    _ => panic!("expected {command}"),
                 };
-                assert_eq!(args.arg().project.as_deref(), Some(&*selector));
+                assert_eq!(named.project.as_deref(), Some(&*selector));
             }
         }
         let cli = Cli::try_parse_from([
@@ -572,11 +567,8 @@ mod tests {
         let Command::Status(args) = cli.command else {
             panic!("expected status")
         };
-        let error = ctx.status(args.arg()).err().unwrap().to_string();
-        assert!(
-            error.contains("veecut status -p projects/my-edit/project.json"),
-            "{error}"
-        );
+        let error = ctx.status(args.args()).err().unwrap().to_string();
+        assert!(error.contains("There are: my-edit."), "{error}");
     }
 
     #[test]

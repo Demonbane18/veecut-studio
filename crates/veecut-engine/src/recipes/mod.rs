@@ -32,6 +32,7 @@ pub(crate) use speaker::{SOFT, follow, note_people, unsure_note};
 pub(crate) use speech::{Camera, below_pictures, line_up, punch_between, speed_label, speed_place};
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context, Result, bail};
 
@@ -43,7 +44,8 @@ use crate::graphics::{self, FaceFit, Graphics};
 use crate::ops::{self, Op};
 use crate::project::{
     Anim, Asset, AssetKind, AssetRole, Canvas, CaptionMode, FaceSample, Fit, Item, ItemBody,
-    KenBurns, Point, Project, Rect, Text, TextPreset, TextStyle, TrackKind, VideoKind,
+    KenBurns, PROJECT_FILE, Point, Project, Rect, Text, TextPreset, TextStyle, TrackKind,
+    VideoKind,
 };
 use crate::render::{self, Quality, RenderOptions};
 use crate::sfx::Bed;
@@ -394,6 +396,21 @@ fn discard_unfinished(ws: &Workspace, report: &EditReport) {
     }
 }
 
+/// The folders of edits this program has begun and not saved yet.
+fn unfinished() -> MutexGuard<'static, Vec<PathBuf>> {
+    static BEGUN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    BEGUN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Takes back the folders of edits this program will not finish, because it is about to end.
+pub fn take_back() {
+    for dir in std::mem::take(&mut *unfinished()) {
+        if !dir.join(PROJECT_FILE).exists() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
 /// The shape most of the footage was filmed in, from the width and height of each file. None when
 /// nothing says.
 pub fn footage_canvas(footage: impl IntoIterator<Item = (u32, u32)>) -> Option<Canvas> {
@@ -549,9 +566,8 @@ impl Job<'_> {
     /// Creates the project with the user's style applied and the chosen canvas.
     fn start(&mut self, name: &str, canvas: Canvas) -> Result<(PathBuf, Project)> {
         self.gate()?;
-        let (dir, mut project) = self
-            .ws
-            .create_project(name, self.req.kind, canvas.clone())?;
+        let (dir, mut project) = self.ws.begin_project(name, self.req.kind, canvas.clone())?;
+        unfinished().push(dir.clone());
         self.style.apply_to(&mut project);
         project.canvas = canvas;
         self.report.started.push(dir.clone());
@@ -663,6 +679,7 @@ impl Job<'_> {
             .context("the recipe built an invalid project")?;
         self.gate()?;
         self.ws.save_project(dir, project)?;
+        unfinished().retain(|begun| begun != dir);
         self.report.projects.push(dir.to_path_buf());
         if !self.req.render {
             return self.check_words(dir, project, None, progress);
@@ -1996,6 +2013,8 @@ mod tests {
         job.report.projects.push(done.clone());
         let (half, _) = job.start("half", Canvas::vertical()).unwrap();
         assert!(half.exists());
+        // Until it is finished no command takes it for a project.
+        assert!(ws.list_projects().unwrap().is_empty());
         discard_unfinished(&ws, &job.report);
         assert!(!half.exists());
         assert!(done.exists());

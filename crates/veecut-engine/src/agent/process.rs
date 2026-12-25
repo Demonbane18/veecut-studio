@@ -429,10 +429,11 @@ impl Leash {
 /// starts without the path of the run's file: it is of no use to anybody once the agent is gone.
 #[cfg(unix)]
 pub fn end_with_the_run(server: bool) {
-    // SAFETY: kill(2) and getppid(2) take and give plain integers. The group belongs to the run:
-    // the agent leads it, or made it for this command.
-    let end = || unsafe {
-        libc::kill(0, libc::SIGKILL);
+    // SAFETY of all calls here: kill(2) and getppid(2) take and give plain integers. The group
+    // belongs to the run: the agent leads it, or made it for this command.
+    let end = || {
+        crate::recipes::take_back();
+        unsafe { libc::kill(0, libc::SIGKILL) };
     };
     if !super::started_by_veecut() {
         return;

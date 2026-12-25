@@ -540,7 +540,14 @@ pub fn run(spec: RunSpec<'_>) -> Result<Row> {
         let outcome = agent::run(
             &ws,
             agent,
-            &prompt,
+            agent::Request {
+                prompt: &prompt,
+                // As Studio gives the project that is open.
+                project: paths
+                    .first()
+                    .filter(|_| task.level > 1)
+                    .map(PathBuf::as_path),
+            },
             selection,
             &stop,
             &mut |event| match event {
@@ -774,7 +781,7 @@ fn probe(root: &Path, model: &str, seconds: u64) -> Result<Option<Probe>> {
     let outcome = agent::run(
         &ws,
         AgentKind::OpenCode,
-        PROBE_PROMPT,
+        PROBE_PROMPT.into(),
         &ladder::selection(model, None),
         &stop,
         &mut |event| match event {

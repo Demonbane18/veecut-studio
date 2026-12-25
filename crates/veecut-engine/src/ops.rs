@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 use crate::graphics;
 use crate::project::{
     Anim, AssetKind, AssetRole, Clip, Item, ItemBody, MAX_MOTION_KEYS, Marker, Point, Project,
-    Rect, Text, TextPreset, TextStyle, Track, TrackKind, Word, Zoom, check_speed,
+    Rect, SCENERY, Text, TextPreset, TextStyle, Track, TrackKind, Word, Zoom, check_speed,
 };
 use crate::render::math::pose_at;
 use crate::voices;
@@ -245,6 +245,52 @@ pub fn apply_all(project: &mut Project, ops: &[Op]) -> Result<Vec<Applied>> {
     next.version = next.save_version();
     *project = next;
     Ok(out)
+}
+
+/// Refuses what a list of ops put behind the end of the video, where it would only make a long
+/// stretch without a picture. `touched` are the items the list named. An item may start where the
+/// one before it ends, so a title or an end card can follow the last clip.
+pub fn check_starts(before: &Project, after: &Project, touched: &[String]) -> Result<()> {
+    if after.main().items.is_empty() {
+        return Ok(());
+    }
+    let moved = |item: &&Item| {
+        let was = before.item(&item.id).map(|was| was.start);
+        touched.contains(&item.id) && was.is_none_or(|was| (was - item.start).abs() > EPS)
+    };
+    let others = after.tracks.iter().skip(1).filter(|t| t.id != SCENERY);
+    let others = others.flat_map(|track| &track.items);
+    // Times are shown with one decimal, so the end may have been read a little late.
+    const LATE: f64 = 0.1;
+    let (mut placed, there): (Vec<&Item>, Vec<&Item>) = others.partition(moved);
+    placed.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let ends = there.iter().map(|item| item.end());
+    let mut end = ends.fold(main_end(after), f64::max);
+    for item in placed {
+        if item.start > end + LATE {
+            bail!(
+                "{} would start at {:.1} s, past the end of the video, which is {end:.1} s long",
+                item.id,
+                item.start
+            );
+        }
+        end = end.max(item.end());
+    }
+    Ok(())
+}
+
+/// How long the video goes on after its last picture. 0 for an edit without any, which is made of
+/// text on a plain ground.
+pub fn without_picture(p: &Project) -> f64 {
+    let pictures = p.tracks.iter().filter(|track| !track.hidden);
+    let pictures = pictures.filter(|t| matches!(t.kind, TrackKind::Main | TrackKind::Overlay));
+    let pictures = pictures.filter(|t| t.id != SCENERY);
+    let pictures = pictures.flat_map(|track| &track.items);
+    let pictures = pictures.filter(|item| !matches!(item.body, ItemBody::Adjust(_)));
+    pictures
+        .map(Item::end)
+        .reduce(f64::max)
+        .map_or(0.0, |end| p.duration() - end)
 }
 
 /// Whether an op can cut, move or stretch time on the main track.
@@ -630,6 +676,7 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
             Ok(applied(format!("patched {item}"), vec![item.clone()]))
         }
         Op::Set { path, value } => {
+            check_path(path)?;
             let mut doc = serde_json::to_value(&*p)?;
             set_pointer(&mut doc, path, value.clone())?;
             *p =
@@ -1511,6 +1558,52 @@ fn validate_patch_fields(patch: &Value, schema: &Value, root: &Value, path: &str
     Ok(())
 }
 
+/// Refuses the path of a field the project does not have, and names those there are. Serde would
+/// leave it out without a word.
+fn check_path(path: &str) -> Result<()> {
+    static SCHEMA: LazyLock<Value> = LazyLock::new(|| {
+        serde_json::to_value(schemars::schema_for!(Project)).expect("project schema is JSON")
+    });
+    let mut node = &*SCHEMA;
+    let mut parent = String::new();
+    for key in path.split('/').skip(1).filter(|key| !key.is_empty()) {
+        node = patch_schema_node(node, &SCHEMA);
+        // A clip and a text have fields of their own beside those of every item.
+        let variants = node["oneOf"].as_array().into_iter().flatten();
+        let variants = variants.flat_map(|one| [one, patch_schema_node(one, &SCHEMA)]);
+        let known: Vec<_> = (std::iter::once(node).chain(variants))
+            .filter_map(|of| of["properties"].as_object())
+            .collect();
+        let name = key.replace("~1", "/").replace("~0", "~");
+        node = if let Some(field) = known.iter().find_map(|fields| fields.get(&name)) {
+            field
+        } else if node["items"].is_object() {
+            &node["items"]
+        } else if node["additionalProperties"].is_object() {
+            &node["additionalProperties"]
+        } else if known.is_empty() {
+            return Ok(());
+        } else {
+            let mut names: Vec<&str> = known
+                .iter()
+                .flat_map(|f| f.keys())
+                .map(String::as_str)
+                .collect();
+            names.sort_unstable();
+            names.dedup();
+            if parent.is_empty() {
+                parent = "the project".into();
+            }
+            bail!(
+                "{parent} has no field {name:?}; it has: {}",
+                names.join(", ")
+            );
+        };
+        parent = format!("{parent}/{key}");
+    }
+    Ok(())
+}
+
 /// RFC 7386 JSON merge patch.
 pub fn merge_patch(target: &mut Value, patch: &Value) {
     let Value::Object(patch) = patch else {
@@ -1607,6 +1700,54 @@ mod tests {
         };
         assert_eq!(anims(&id), (Anim::Pop, Anim::None));
         assert_eq!(anims(&right), (Anim::None, Anim::Fade));
+    }
+
+    #[test]
+    fn a_path_is_refused_when_no_project_has_the_field() {
+        for (path, says) in [
+            (
+                "/captions/sise",
+                "/captions has no field \"sise\"; it has: ",
+            ),
+            ("/look/lut", "it has: "),
+            ("/caption/size", "the project has no field \"caption\""),
+            ("/tracks/0/items/0/volum", "volume"),
+            ("/tracks/0/items/0/position/z", "it has: x, y"),
+        ] {
+            let error = check_path(path).unwrap_err().to_string();
+            assert!(error.contains(says), "{error}");
+        }
+        // Every field a project is saved with, and some that are left out while they are empty.
+        let example: Value =
+            serde_json::from_str(include_str!("testdata/project-v4.json")).unwrap();
+        fn walk(value: &Value, path: String) {
+            check_path(&path).unwrap_or_else(|error| panic!("{error:#}"));
+            let escaped = |key: &str| key.replace('~', "~0").replace('/', "~1");
+            match value {
+                Value::Object(fields) => {
+                    fields
+                        .iter()
+                        .for_each(|(k, v)| walk(v, format!("{path}/{}", escaped(k))));
+                }
+                Value::Array(items) => {
+                    items
+                        .iter()
+                        .enumerate()
+                        .for_each(|(i, v)| walk(v, format!("{path}/{i}")));
+                }
+                _ => {}
+            }
+        }
+        walk(&example, String::new());
+        walk(&serde_json::to_value(blended()).unwrap(), String::new());
+        for path in [
+            "/markers/-",
+            "/audio/duck_db",
+            "/style_parts/captions",
+            "/faces/asset-1/0/x",
+        ] {
+            assert!(check_path(path).is_ok(), "{path}");
+        }
     }
 
     #[test]

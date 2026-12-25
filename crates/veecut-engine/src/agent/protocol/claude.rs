@@ -106,6 +106,11 @@ impl State {
                 usage.input_tokens = self.messages.values().map(|u| u.input_tokens).sum();
                 usage.output_tokens = self.messages.values().map(|u| u.output_tokens).sum();
                 usage.cached_tokens = self.messages.values().map(|u| u.cached_tokens).sum();
+                if json["parent_tool_use_id"].is_null()
+                    && let Some(model) = message["model"].as_str()
+                {
+                    usage.model = Some(model.to_owned());
+                }
                 let first = claude_usage(&message["usage"]);
                 if usage.first_request_input_tokens.is_none()
                     && json["parent_tool_use_id"].is_null()

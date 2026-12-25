@@ -108,9 +108,9 @@ enum Command {
     /// Names to use in an edit: transitions, effects, filters, animations, shapes, stickers or fonts.
     List(list_cmd::ListArgs),
     /// Restore the project as it was before the last change.
-    Undo(ProjectArg),
+    Undo(UndoArgs),
     /// Bring back what the last undo replaced.
-    Redo(ProjectArg),
+    Redo(UndoArgs),
     /// Render a draft, a section test (--range) or the full video (--final).
     Render(RenderArgs),
     /// Go on in Final Cut Pro or DaVinci Resolve: the cuts, layers and sound as FCPXML, the
@@ -211,9 +211,16 @@ fn main() -> ExitCode {
         Command::Connect(args) => connect_cmd::connect(args, cli.json, ws),
         Command::Disconnect { agent } => connect_cmd::disconnect(&agent),
         Command::Sample => Ctx::open(ws).and_then(|c| c.sample(&mut progress)),
-        Command::Edit(args) => Ctx::open(ws)
-            .and_then(|c| c.edit(args, &mut progress))
-            .map_err(speak_cmd::ask_first),
+        Command::Edit(args) => {
+            // Without this handler the edit would only end, and leave its folder behind.
+            let _ = ctrlc::set_handler(|| {
+                veecut_engine::recipes::take_back();
+                std::process::exit(130);
+            });
+            Ctx::open(ws)
+                .and_then(|c| c.edit(args, &mut progress))
+                .map_err(speak_cmd::ask_first)
+        }
         Command::Status(args) => named(args).and_then(|(c, args)| c.status(args)),
         Command::Transcript(args) => open_project().and_then(|c| c.transcript(args)),
         Command::Handoff(args) => open_project().and_then(|c| c.handoff(args)),
@@ -286,6 +293,8 @@ fn main() -> ExitCode {
         Command::Studio(args) => open_project().and_then(|c| c.studio(args)),
         Command::Fonts => fonts(),
     };
+    // The editor can be closed in the middle of a first cut.
+    veecut_engine::recipes::take_back();
     print_result(
         &result,
         cli.json,
@@ -557,7 +566,7 @@ mod tests {
         assert_eq!(cut.json["cut"]["occurrence"], 1);
         assert_ne!(before, std::fs::read(dir.join("project.json")).unwrap());
         assert_eq!(std::fs::read_dir(dir.join(".history")).unwrap().count(), 1);
-        ctx.undo(ProjectArg::default(), false).unwrap();
+        ctx.undo(UndoArgs::default(), false).unwrap();
         assert_eq!(before, std::fs::read(dir.join("project.json")).unwrap());
         let cli = Cli::try_parse_from(["veecut", "status", "-p", "missing"]).unwrap();
         let Command::Status(args) = cli.command else {

@@ -132,6 +132,10 @@ pub struct Usage {
     /// Context window capacity when the agent reports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_capacity: Option<u64>,
+    /// The model that answered last, as the agent calls it. An agent can go on with another one
+    /// than was asked for. `None` when it does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 impl Usage {
@@ -205,6 +209,7 @@ impl Usage {
             first_request_input_tokens: later.first_request_input_tokens,
             context_tokens: later.context_tokens,
             context_capacity: later.context_capacity,
+            model: later.model.clone(),
         }
     }
 }
@@ -466,6 +471,45 @@ pub const AGENT_RUN_ENV: &str = "VEECUT_AGENT_RUN";
 /// it. That agent can ask its person something, which one in a run cannot.
 pub const OUTSIDE_AGENT: &str = "mcp";
 
+/// The project a run is about, in the environment of the agent and of its MCP server, so that a
+/// command which names none works on that one and not on the project that was changed last.
+pub const AGENT_PROJECT_ENV: &str = "VEECUT_AGENT_PROJECT";
+
+/// The folder of the project that the agent run around this command is about.
+pub fn run_project() -> Option<PathBuf> {
+    let dir = std::env::var_os(AGENT_PROJECT_ENV).filter(|dir| !dir.is_empty());
+    dir.map(PathBuf::from).filter(|_| started_by_veecut())
+}
+
+/// What an agent is asked to do.
+#[derive(Clone, Copy, Debug)]
+pub struct Request<'a> {
+    pub prompt: &'a str,
+    /// The project it is about, its folder or its file. None when that is for the agent to find.
+    pub project: Option<&'a Path>,
+}
+
+impl<'a> From<&'a str> for Request<'a> {
+    fn from(prompt: &'a str) -> Self {
+        Self {
+            prompt,
+            project: None,
+        }
+    }
+}
+
+impl Request<'_> {
+    /// The project's folder, as a command finds it from anywhere.
+    fn folder(&self) -> Option<PathBuf> {
+        let project = self.project?;
+        let folder = match project.file_name() {
+            Some(name) if name == PROJECT_FILE => project.parent()?,
+            _ => project,
+        };
+        std::path::absolute(folder).ok()
+    }
+}
+
 /// Whether an agent runs this command: VeeCut started that agent, or this process is the MCP
 /// server, which only agents call.
 pub fn in_agent_run() -> bool {
@@ -477,7 +521,7 @@ pub fn started_by_veecut() -> bool {
     std::env::var_os(AGENT_RUN_ENV).is_some_and(|value| !value.is_empty() && value != OUTSIDE_AGENT)
 }
 
-/// Runs the agent with `prompt` in the workspace root, with the model and effort in
+/// Runs the agent with `request` in the workspace root, with the model and effort in
 /// `selection`. Assistant replies and raw logs stay separate. ACP keeps its wire format even
 /// with a custom command; other custom commands use plain stdout as the reply. [`Output::Usage`]
 /// reports the agent's usage and cost. Blocks until the turn ends, exit or Stop; use a UI worker.
@@ -497,7 +541,7 @@ pub fn started_by_veecut() -> bool {
 pub fn run(
     ws: &Workspace,
     kind: AgentKind,
-    prompt: &str,
+    request: Request<'_>,
     selection: &Selection,
     stop: &Stop,
     on_output: &mut dyn FnMut(Output),
@@ -515,11 +559,15 @@ pub fn run(
             kind.install_hint()
         );
     }
-    let (mut argv, format) = build_command(kind, custom, selection, prompt);
+    let project = request.folder();
+    let (mut argv, format) = build_command(kind, custom, selection, request.prompt);
     let name = agent_program(&config, kind);
     let program = find_program(name).ok_or_else(|| Unavailable::not_installed(kind, name))?;
     if custom.is_none() {
         (kind.spec().prepare)(&mut argv, &ws.root);
+        if let Some(project) = &project {
+            tell_server(&mut argv, project);
+        }
     }
     // The model a default command runs with, named in failure messages.
     let model = match custom {
@@ -533,7 +581,12 @@ pub fn run(
     };
     let leash = Leash::new();
     let mark = leash.as_ref().map_or_else(|| "1".into(), Leash::mark);
-    let env = run_env(kind, custom.is_some(), &ws.root, mark);
+    let mut env = run_env(kind, custom.is_some(), &ws.root, mark);
+    env.extend(
+        project
+            .iter()
+            .map(|dir| (AGENT_PROJECT_ENV, dir.to_string_lossy().into_owned())),
+    );
     let spawn = Spawn {
         program: &program,
         args: &argv[1..],
@@ -548,11 +601,12 @@ pub fn run(
         let mut decoder = Decoder::new(format);
         decoder.common.agent = Some(kind);
         decoder.common.model = model.map(str::to_owned);
-        let setup = match kind {
+        let mut setup = match kind {
             AgentKind::OpenCode if custom.is_none() => opencode::setup(selection),
             _ => Setup::default(),
         };
-        decoder.start_acp(&root, &veecut, setup, prompt);
+        setup.project = project;
+        decoder.start_acp(&root, &veecut, setup, request.prompt);
         drive_decoder(&spawn, stop, decoder, on_output)
     } else {
         drive(&spawn, stop, format, model, Some(kind), on_output)
@@ -591,6 +645,24 @@ fn run_env(
     env
 }
 
+/// Names the run's project to the MCP server in the arguments of a default command, which some
+/// agents start without their own environment.
+fn tell_server(argv: &mut [String], project: &Path) {
+    // JSON text is a TOML string too.
+    let project = serde_json::Value::from(project.to_string_lossy()).to_string();
+    for arg in argv {
+        let (is, equals) = match arg.as_str() {
+            VEECUT_MCP_JSON => (r#""VEECUT_AGENT_RUN":"1""#, ':'),
+            CODEX_VEECUT_MCP => (r#"VEECUT_AGENT_RUN="1""#, '='),
+            _ => continue,
+        };
+        *arg = arg.replace(
+            is,
+            &format!("{is},\"{AGENT_PROJECT_ENV}\"{equals}{project}"),
+        );
+    }
+}
+
 /// The program [`run`] starts for `kind`: the first word of its custom command, else its CLI.
 fn agent_program(config: &Config, kind: AgentKind) -> &str {
     match config
@@ -620,7 +692,7 @@ fn agent_program(config: &Config, kind: AgentKind) -> &str {
 pub fn run_with_fallback(
     ws: &Workspace,
     kind: AgentKind,
-    prompt: &str,
+    request: Request<'_>,
     selection: &Selection,
     fallback: &[AgentKind],
     stop: &Stop,
@@ -643,7 +715,7 @@ pub fn run_with_fallback(
                 saved = config.agent_selection(agent);
                 &saved
             };
-            run(ws, agent, prompt, selection, stop, emit)
+            run(ws, agent, request, selection, stop, emit)
         },
     )
 }
@@ -938,7 +1010,7 @@ mod acp_process_tests {
                 let result = run(
                     &ws,
                     kind,
-                    "make captions bigger\nkeep the words",
+                    "make captions bigger\nkeep the words".into(),
                     &Selection::default(),
                     &stop,
                     &mut |event| output.push(event),
@@ -965,7 +1037,7 @@ mod acp_process_tests {
             let setup = run(
                 &ws,
                 AgentKind::Acp,
-                "unused",
+                "unused".into(),
                 &Selection::default(),
                 &Stop::default(),
                 &mut |_| {},
@@ -977,7 +1049,7 @@ mod acp_process_tests {
             let error = run_with_fallback(
                 &ws,
                 AgentKind::OhMyPi,
-                "unused",
+                "unused".into(),
                 &Selection::default(),
                 &[AgentKind::Acp],
                 &Stop::default(),
@@ -1005,7 +1077,7 @@ mod acp_process_tests {
             let error = run(
                 &ws,
                 AgentKind::Acp,
-                "unused",
+                "unused".into(),
                 &Selection::default(),
                 &Stop::default(),
                 &mut |_| {},
@@ -1353,6 +1425,33 @@ mod output_tests {
             env.iter()
                 .all(|(key, _)| *key != "XDG_DATA_HOME" && *key != "HOME")
         );
+    }
+
+    #[test]
+    fn the_server_of_a_run_is_told_its_project() {
+        let project = Path::new("/my videos/projects/say \"hi\"");
+        let after = |kind, flag: &str| {
+            let mut argv = argv(kind, None, None);
+            tell_server(&mut argv, project);
+            let at = argv.iter().rposition(|arg| arg == flag).unwrap();
+            argv[at + 1].clone()
+        };
+        let claude: serde_json::Value =
+            serde_json::from_str(&after(AgentKind::Claude, "--mcp-config")).unwrap();
+        let env = &claude["mcpServers"]["veecut"]["env"];
+        assert_eq!(env[AGENT_RUN_ENV], "1");
+        assert_eq!(env[AGENT_PROJECT_ENV], project.to_str().unwrap());
+        let codex = argv(AgentKind::Codex, None, None);
+        let server = codex
+            .iter()
+            .position(|arg| arg == CODEX_VEECUT_MCP)
+            .unwrap();
+        let mut codex = codex[server..=server].to_vec();
+        tell_server(&mut codex, project);
+        let table: toml::Table = toml::from_str(&codex[0]).unwrap();
+        let env = &table["mcp_servers"]["veecut"]["env"];
+        assert_eq!(env[AGENT_RUN_ENV].as_str(), Some("1"));
+        assert_eq!(env[AGENT_PROJECT_ENV].as_str(), project.to_str());
     }
 
     #[test]

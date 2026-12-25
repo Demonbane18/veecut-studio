@@ -45,6 +45,23 @@ struct Unit {
     owes: bool,
     /// When it was last said what it points at.
     named: Option<f64>,
+    /// One of a list that is counted out loud: "Second, …", "Pangalawa, …", "Tip 2".
+    counted: bool,
+}
+
+/// Whether a line is one of a list that is counted out loud.
+fn counts(text: &str) -> bool {
+    const PLACES: &str = " first second third fourth fifth una pangalawa ikalawa pangatlo ikatlo \
+        pang-apat ikaapat panlima ikalima ";
+    const THINGS: &str = " tip step number rule reason mistake hakbang paraan ";
+    const NUMBERS: &str = " one two three four five 1 2 3 4 5 isa dalawa tatlo apat lima ";
+    let mut words = text.split_whitespace().map(|word| {
+        let bare = word.trim_matches(|c: char| !c.is_alphanumeric());
+        format!(" {} ", bare.to_lowercase())
+    });
+    let first = words.next().unwrap_or_default();
+    PLACES.contains(&first)
+        || THINGS.contains(&first) && words.next().is_some_and(|word| NUMBERS.contains(&word))
 }
 
 /// What it costs to leave something out, in the worth of seconds.
@@ -441,6 +458,8 @@ fn lines(
     const LINES: usize = 2;
     const WORDS: usize = 12;
     let mut answer = (0, 0);
+    // One "First, …" alone counts nothing.
+    let list = sentences.iter().filter(|s| counts(&s.text)).count() > 1;
     let mut units = Vec::new();
     for (at, (sentence, line)) in sentences.iter().zip(&lines).enumerate() {
         // "Yeah, absolutely." is not the whole answer yet.
@@ -497,6 +516,7 @@ fn lines(
                 asked,
                 owes,
                 named: line.names.map(|word| said.time(&(word..word + 1)).0),
+                counted: list && first == sentence.first && counts(&sentence.text),
             });
             first = i + 1;
         }
@@ -574,6 +594,8 @@ fn choose(units: &[Unit], target: f64, costs: &Costs) -> Option<Vec<bool>> {
     const LED: f64 = 4.0;
     /// The last thing people hear is the middle of an answer.
     const HANGS: f64 = 9.0;
+    /// "Third, …" right after "First, …".
+    const SKIPS: f64 = 12.0;
     /// Seconds from a question into its answer.
     const ANSWER: f64 = 15.0;
     /// Seconds that make a stretch between two cuts worth looking at.
@@ -616,7 +638,12 @@ fn choose(units: &[Unit], target: f64, costs: &Costs) -> Option<Vec<bool>> {
         let near = units[at..].iter().take(8);
         let named = near.filter(|unit| unit.named.as_ref().is_some_and(gone));
         let unasked = units[at].asked.as_ref().is_some_and(gone);
-        UNNAMED * named.count() as f64 + if unasked { UNASKED } else { 0.0 }
+        let counted = |unit: &Unit| unit.counted;
+        let skips = units[..at].iter().any(|u| counted(u) && gone(&u.from))
+            && units[at..].iter().any(counted);
+        UNNAMED * named.count() as f64
+            + if unasked { UNASKED } else { 0.0 }
+            + if skips { SKIPS } else { 0.0 }
     };
 
     // The most a choice of `bin` seconds is worth that is about to go on with a unit, and one that
@@ -1174,6 +1201,25 @@ mod tests {
         assert_eq!((took[0], *took.last().unwrap()), (0, 89));
         let widest = took.windows(2).map(|pair| pair[1] - pair[0]).max();
         assert!(widest.unwrap() < 30, "{took:?}");
+    }
+
+    #[test]
+    fn a_list_loses_its_end_and_not_its_middle() {
+        assert!(counts(
+            "Pangalawa, ilagay mo ang alarm clock malayo sa kama."
+        ));
+        assert!(counts("Tip 2: put it by the door.") && !counts("One day I was late."));
+        // A hook, three tips of two lines, and what to do now.
+        let mut units = row(&[(0.4, false, false); 8]);
+        for (at, unit) in units.iter_mut().enumerate() {
+            unit.counted = [1, 3, 5].contains(&at);
+        }
+        // The last tip is the best.
+        (units[5].worth, units[6].worth) = (0.9, 0.9);
+        let whole = units.last().unwrap().to;
+        let costs = Costs::of(VideoKind::Explainer, 0.6 * whole);
+        let kept = choose(&units, 0.6 * whole, &costs).unwrap();
+        assert!(!kept[5] || kept[1] && kept[3], "{kept:?}");
     }
 
     #[test]

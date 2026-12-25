@@ -1036,7 +1036,8 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
   without that one, and a question or an announcement ("they fall into two categories") never without
   what is said next. Each cut costs something: most in the middle of a thought, more the further it
   jumps, and so much into an answer whose question went that it does not happen. Ending in the middle
-  of an answer costs nearly as much. A jump costs most in a lesson, so in short it still goes from its
+  of an answer costs nearly as much, and so does leaving out one of a counted list ("Second, …",
+  "Pangalawa, …") when a later one stays. A jump costs most in a lesson, so in short it still goes from its
   first step to its result (`Costs::of`). Calls ("how do you hear me?") are worth nothing. Answers
   given twice are in it once. A video that plays to music and in which nobody talks keeps its
   beginning and ends after a sung line or on a cut, with the song. Lines of text that tell the whole

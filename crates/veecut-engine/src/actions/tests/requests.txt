@@ -1125,7 +1125,7 @@ undo that | -
 # Things by their place in a row
 change the last line to Order now | change_text text=Order now what=text which=last
 palitan yung unang linya ng Bili na! | change_text text=Bili na! what=text which=first
-ilagay sa gitna yung lahat ng text | -
+ilagay sa gitna yung lahat ng text | move to=middle what=captions
 can you shave 3 seconds off the start | cut_part from=0 to=3
 put my name under me, Shannon Greer, scientist | name_tag name=Shannon Greer role=scientist
 delete everything except the first 10 seconds | cut_part from=10 to=27.867

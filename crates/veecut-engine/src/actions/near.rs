@@ -687,7 +687,9 @@ fn in_times(text: &str, asked: &BTreeSet<String>, scene: &Scene) -> Vec<String> 
     let none = Inputs::new();
     let reader = Reader::new(scene, &none);
     // "Cut the black at the start" is about the black.
-    let plain = ["middle", "center", "gitna", "clip", "clips"];
+    let plain = [
+        "middle", "center", "gitna", "clip", "clips", "until", "till", "hanggang",
+    ];
     let known = |m: &String| {
         m.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit())
             || plain.contains(&m.as_str())

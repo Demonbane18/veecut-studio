@@ -321,6 +321,9 @@ fn colours(cells: &[u8], part: Rect) -> Profile {
     if sorted[sorted.len() - 1] - usual < 3.0 {
         return out;
     }
+    // A lamp at the edge has the strongest colour of all, and is not what the shot is about: what
+    // is smaller than a twentieth of the picture counts no more than what comes next.
+    let most = (sorted[sorted.len() * 95 / 100] - usual).max(3.0);
     let mut sum = 0.0;
     for (i, rare) in rare.iter().enumerate().filter(|(i, _)| inside(*i)) {
         let (x, y) = (i % BINS, i / BINS);
@@ -329,7 +332,7 @@ fn colours(cells: &[u8], part: Rect) -> Profile {
         // Whoever framed it had the subject nearer the middle than the edge.
         let (dx, dy) = (off(x, part.x, part.w), off(y, part.y, part.h));
         let aimed = (-(dx.powi(2) + dy.powi(2)) / 0.22).exp();
-        let much = (rare - usual).max(0.0).powi(2) * aimed;
+        let much = (rare - usual).clamp(0.0, most).powi(2) * aimed;
         out[0][x] += much;
         out[1][y] += much;
         sum += much;
@@ -381,8 +384,10 @@ fn best_way<'a>(
         return steps.map(|_| center).collect();
     }
     let place = |k: usize| from + half + (len - 2.0 * half) * k as f32 / (PLACES - 1) as f32;
-    // Crossing the whole picture has to be worth about a second of all there is to see.
+    // Crossing the whole picture has to be worth about a second of all there is to see, and half
+    // of it has to be seen better at the side than in the middle, where somebody aimed the camera.
     let effort = 1.0 / STEP as f32;
+    const ASIDE: f32 = 0.5;
     let mut gained = [0f32; PLACES];
     let mut came_from: Vec<[usize; PLACES]> = Vec::new();
     for step in steps {
@@ -395,15 +400,20 @@ fn best_way<'a>(
                 .enumerate()
                 .map(|(i, change)| {
                     let off = ((i as f32 + 0.5) / BINS as f32 - middle).abs() / half;
-                    // Action in the middle of the window counts most.
-                    change * (1.0 - 0.5 * off * off) * f32::from(off < 1.0)
+                    // What is in the middle of the window counts most, and what is just out of it
+                    // a little: something wider is shown from its middle, and not one side of it.
+                    change
+                        * match off {
+                            ..1.0 => 1.0 - 0.5 * off * off,
+                            _ => (0.75 - 0.25 * off).max(0.0),
+                        }
                 })
                 .sum();
             let (best, before) = (0..PLACES)
                 .map(|j| (gained[j] - effort * (place(j) - middle).abs(), j))
                 .max_by(|a, b| a.0.total_cmp(&b.0))
                 .expect("there are places");
-            next[k] = best + view - 0.02 * (middle - center).abs();
+            next[k] = best + view - ASIDE * (middle - center).abs();
             from[k] = before;
         }
         gained = next;
@@ -773,4 +783,47 @@ pub(super) fn unfollow(
         Point::new((p.x - 0.5) * w as f32 + at.x, (p.y - 0.5) * h as f32 + at.y)
     });
     Ok(TimeMap::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where a tall crop of a wide picture goes: cells with this colour in boxes of columns and
+    /// rows, on a grey wall.
+    fn aimed(things: &[((usize, usize), (usize, usize), [u8; 3])]) -> f32 {
+        let mut cells = vec![128u8; BINS * BINS * 3];
+        for &(columns, rows, colour) in things {
+            for y in rows.0..rows.1 {
+                for x in columns.0..columns.1 {
+                    for (plane, value) in colour.into_iter().enumerate() {
+                        cells[plane * BINS * BINS + y * BINS + x] = value;
+                    }
+                }
+            }
+        }
+        let profile = colours(&cells, Rect::FULL);
+        best_way([&profile[0]].into_iter(), 0.316, (0.0, 1.0))[0]
+    }
+
+    #[test]
+    fn a_shot_is_aimed_at_what_it_is_about_and_not_at_the_brightest_lamp() {
+        let machine = ((16, 32), (10, 38), [70, 118, 142]);
+        let lamp = ((43, 46), (30, 42), [200, 210, 90]);
+        let at = aimed(&[machine, lamp]);
+        assert!((at - 0.5).abs() < 0.08, "{at}");
+        // A ring wider than the crop is shown from its middle, and not one side of it.
+        let ring = [
+            ((12, 16), (8, 40), [220, 118, 138]),
+            ((32, 36), (8, 40), [220, 118, 138]),
+            ((16, 32), (8, 12), [220, 118, 138]),
+            ((16, 32), (36, 40), [220, 118, 138]),
+        ];
+        let at = aimed(&ring);
+        assert!((at - 0.5).abs() < 0.08, "{at}");
+        // A person at the side is still what the picture is about.
+        let person = ((33, 42), (14, 44), [90, 100, 190]);
+        let at = aimed(&[person]);
+        assert!((0.68..0.82).contains(&at), "{at}");
+    }
 }

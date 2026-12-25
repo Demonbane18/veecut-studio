@@ -654,7 +654,9 @@ looked at in parts of 16 by 6 pixels at 480 pixels width: a part with many sharp
 has letters on it. When most frames have a main shade (a page or a window, no camera) and more than a
 fifth of them have writing where captions go, `make_room` puts the captions at the top, or, when that is
 written on as well, makes the screen 0.84 of its size (`motion` on every main clip, a soft backdrop) and
-puts the captions under it. `fill_again` takes that back before another shape. `between` gives the blocks
+puts the captions under it. One line has room there, so larger letters mean shorter pages (`has_room`).
+In another shape captions under the picture get smaller until none of their pages reaches into it.
+`fill_again` takes that back before another shape. `between` gives the blocks
 of writing for the time of one title. Nothing of it is saved but the result.
 
 **Lines and sizes** (`graphics/wrap.rs`). Every caption page is set in the size the style asks for. Its
@@ -904,8 +906,10 @@ pub fn changes(base: &Project, next: &Project) -> Vec<Op>;
   as much as the worst frame needs. It handles cuts inside a clip. The shake is measured before and on
   the finished file; a shot that is steady already, or that has too little to hold on to, is refused.
 - **Follow** aims the crop at the face (`project.faces`, else `face_track`), or without one at what
-  moves apart from the camera and what stands out by its colour. When that stays in place it only sets
-  the clip's focus. When it moves, it makes a cropped file whose window glides along. That file has
+  moves apart from the camera and what stands out by its colour. What is smaller than a twentieth of
+  the picture, such as a lamp, counts no more than what comes next, something wider than the crop is
+  shown from its middle, and a place at the side has to show clearly more than the middle does. When
+  that stays in place it only sets the clip's focus. When it moves, it makes a cropped file whose window glides along. That file has
   one shape: whoever changes `canvas` calls `let_go`, which gives those clips their whole picture
   back and names them. A frozen picture beside such a clip gets the same framing (`stills`).
 - **Beats** come from `analyze::beats` and are kept in `.veecut/beats/`. `snap` rolls main-track cuts,
@@ -1031,11 +1035,12 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
   video is about and the one its title quotes stay, a line that leans on the one before it never comes
   without that one, and a question or an announcement ("they fall into two categories") never without
   what is said next. Each cut costs something: most in the middle of a thought, more the further it
-  jumps, and so much into an answer whose question went that it does not happen. A jump costs most in a
-  lesson, so in short it still goes from its first step to its result (`Costs::of`). Calls ("how do you
-  hear me?") are worth nothing. Answers given twice are in it once. A video that plays to music and in which nobody talks keeps its beginning and
-  ends after a sung line or on a cut, with the song. Lines of text that tell the whole video share
-  the new length in order.
+  jumps, and so much into an answer whose question went that it does not happen. Ending in the middle
+  of an answer costs nearly as much. A jump costs most in a lesson, so in short it still goes from its
+  first step to its result (`Costs::of`). Calls ("how do you hear me?") are worth nothing. Answers
+  given twice are in it once. A video that plays to music and in which nobody talks keeps its
+  beginning and ends after a sung line or on a cut, with the song. Lines of text that tell the whole
+  video share the new length in order.
 - `change_shape` without `fill` shows a recording of a screen whole, with soft sides and the captions
   below it, and aims other footage at what there is to see. Large words behind a head for which there
   is no room in the new shape go with their cut-out, and a warning says so.

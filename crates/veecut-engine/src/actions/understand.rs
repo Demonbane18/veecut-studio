@@ -3678,8 +3678,10 @@ impl Reader<'_> {
             .then_some(ask.inputs)
     }
 
-    /// "change “Cold” to “GOLD”", "it says “Cold” but I said “GOLD”", "it's “GOLD”, not “Cold”".
+    /// "change “Cold” to “GOLD”", "it says “Cold” but I said “GOLD”", "it's “GOLD”, not “Cold”". With
+    /// the voice in it, as in "have the voice say “GOLD” instead of “Cold”", it reads that again.
     fn respelled_quotes(&self, words: &[Lexeme]) -> Option<Match> {
+        const VOICE: &[&str] = &["voice", "narrator", "boses"];
         const ABOUT: &[&str] = &[
             "change",
             "replace",
@@ -3720,6 +3722,10 @@ impl Reader<'_> {
             "all",
             "salitang",
             "sinabi",
+            "sabi",
+            "sabihin",
+            "what",
+            "have",
         ];
         const TURNED: &[&str] = &["not", "hindi", "instead"];
         let quotes: Vec<usize> = (0..words.len()).filter(|&i| words[i].quoted).collect();
@@ -3727,9 +3733,9 @@ impl Reader<'_> {
             return None;
         };
         let around = || words.iter().filter(|w| !w.quoted).map(|w| w.word.as_str());
-        if !around().all(|w| ABOUT.contains(&w) || FILLING.contains(&w))
-            || !around().any(|w| ABOUT.contains(&w))
-        {
+        let voiced = around().any(|w| VOICE.contains(&w));
+        let known = |w| ABOUT.contains(&w) || FILLING.contains(&w) || VOICE.contains(&w);
+        if !around().all(known) || !around().any(|w| ABOUT.contains(&w)) {
             return None;
         }
         // "GOLD, not Cold" names the right word first, and so does "it heard GOLD as Cold".
@@ -3742,7 +3748,7 @@ impl Reader<'_> {
             (first, second)
         };
         Some(self.matched(
-            "fix_word",
+            if voiced { "say_instead" } else { "fix_word" },
             Inputs::from([
                 ("wrong".into(), words[wrong].raw.clone()),
                 ("right".into(), words[right].raw.clone()),

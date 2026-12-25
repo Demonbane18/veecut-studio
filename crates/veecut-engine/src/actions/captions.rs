@@ -753,6 +753,12 @@ fn replace(p: &mut Project, pages: Vec<Item>) -> Result<()> {
 /// The words on the captions track of `from` in new pages for the caption settings of `p`, mostly of
 /// `rows` lines. The words stay as they are, with every correction and time.
 fn regrouped(from: &Project, p: &Project, rows: usize) -> Result<Vec<Item>> {
+    // Under a screen that was made smaller for them there is room for one line.
+    let rows = if recipes::writing::has_room(p) {
+        1
+    } else {
+        rows
+    };
     if p.kind == VideoKind::MusicVideo {
         // A page of a song is a sung line, or a part of one.
         let lines: Vec<captions::Line> = (captions::current(from).iter())
@@ -860,15 +866,30 @@ pub(super) fn in_new_shape(edit: &mut Edit) -> Result<()> {
     };
     let bottom = p.main().items.iter().filter_map(bottom);
     let bottom = bottom.fold(0.0, f32::max);
-    if !next.fixed && next.mode != CaptionMode::Subtitle {
-        if bottom > 0.5 && floor - bottom > 2.5 * next.size {
-            next.position = (bottom + floor) / 2.0;
-        } else if p.kind == VideoKind::Tutorial {
-            next.position = 0.88;
-        }
+    let free = !next.fixed && next.mode != CaptionMode::Subtitle;
+    let under = free && bottom > 0.5 && floor - bottom > 2.5 * next.size;
+    if under {
+        next.position = (bottom + floor) / 2.0;
+    } else if free && p.kind == VideoKind::Tutorial {
+        next.position = 0.88;
     }
     set_all(&mut edit.p, &next)?;
-    settle(&mut edit.p)
+    settle(&mut edit.p)?;
+    // One page of three lines lifts all of them onto the picture, so the letters give way first.
+    let on_it = |p: &Project| {
+        let pages = graphics::placed_captions(p);
+        pages.iter().any(|page| page.bounds.y < bottom - 0.002)
+    };
+    for _ in 0..5 {
+        if !under || !on_it(&edit.p) {
+            break;
+        }
+        next.size = edit.p.captions.size * 0.92;
+        next.position = edit.p.captions.position;
+        set_all(&mut edit.p, &next)?;
+        settle(&mut edit.p)?;
+    }
+    Ok(())
 }
 
 fn set_all(p: &mut Project, captions: &CaptionStyle) -> Result<()> {
@@ -914,6 +935,11 @@ pub(super) fn size(edit: &mut Edit) -> Result<Report> {
     let old = edit.p.clone();
     let steps = if exact { 100_000.0 } else { 1000.0 };
     set(edit, "size", json!((next * steps).round() / steps))?;
+    if recipes::writing::has_room(&edit.p) {
+        // One line has room under the screen, so the larger the letters, the fewer of them.
+        let chars = edit.p.captions.max_chars as f32 * now / next;
+        set(edit, "max_chars", json!(chars.round().max(12.0) as usize))?;
+    }
     match exact {
         true => repage(&mut edit.p).and_then(|()| in_one_place(&mut edit.p))?,
         false => settle(&mut edit.p)?,

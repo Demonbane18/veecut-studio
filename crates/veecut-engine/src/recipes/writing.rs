@@ -242,13 +242,26 @@ pub(crate) fn make_room(project: &mut Project, dir: &Path) -> Result<Option<&'st
     ))
 }
 
+/// Whether a clip was made smaller for the captions under it.
+fn leaves_room(item: &Item) -> bool {
+    let keys = item.motion.as_ref().map(|motion| motion.keys.as_slice());
+    matches!(keys, Some([key]) if key.scale == ROOM && key.x == 0.0 && key.y < 0.0)
+}
+
+/// Whether the captions are in the room under a screen, where one line fits.
+pub(crate) fn has_room(project: &Project) -> bool {
+    let captions = &project.captions;
+    captions.position > 0.9 && !captions.fixed && project.main().items.iter().any(leaves_room)
+}
+
 /// Takes that room away again, for a shape in which the captions go somewhere else.
 pub(crate) fn fill_again(project: &mut Project) -> Result<()> {
-    let made = |item: &&Item| {
-        let keys = item.motion.as_ref().map(|motion| motion.keys.as_slice());
-        matches!(keys, Some([key]) if key.scale == ROOM && key.x == 0.0 && key.y < 0.0)
-    };
-    let items = project.main().items.iter().filter(made);
+    if has_room(project) {
+        // As long as in a first cut without it.
+        project.captions.max_words = 10;
+        project.captions.max_chars = 42;
+    }
+    let items = project.main().items.iter().filter(|item| leaves_room(item));
     let changes: Vec<Op> = items
         .map(|item| Op::Patch {
             item: item.id.clone(),

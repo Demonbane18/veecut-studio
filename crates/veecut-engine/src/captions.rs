@@ -388,6 +388,11 @@ pub(crate) fn build_in(
     if project.kind == VideoKind::MusicVideo {
         return lyrics(project, &sung(&placed), rows);
     }
+    // Under a screen that was made smaller for them there is room for one line.
+    let rows = match crate::recipes::writing::has_room(project) {
+        true => 1,
+        false => rows,
+    };
     let taste = Taste {
         words: usize::from(project.captions.max_words).max(2),
         letters: usize::from(project.captions.max_chars).max(1) * 2,

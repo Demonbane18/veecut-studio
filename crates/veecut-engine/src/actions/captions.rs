@@ -353,7 +353,32 @@ pub(super) fn wear(p: &mut Project, look: &CaptionStyle) -> Result<()> {
     if regroup {
         settle(p)?;
     }
-    off_the_heads(p)
+    off_the_heads(p)?;
+    in_one_place(p)
+}
+
+/// Says that the camera gave way to the captions, if it did since `before`.
+fn note_zooms(edit: &mut Edit, before: &Project) {
+    let zooms = |item: &Item| item.clip().map(|clip| (clip.zooms.clone(), clip.focus));
+    let pairs = edit.p.main().items.iter().zip(&before.main().items);
+    match pairs.filter(|(new, old)| zooms(new) != zooms(old)).count() {
+        0 => {}
+        n => edit.warnings.push(format!(
+            "The camera moves less in {}, so that the captions stay in one place.",
+            count(n, "shot")
+        )),
+    }
+}
+
+/// Takes back the zooms that keep a caption from the height of the others, since a caption that
+/// jumps over the face disturbs more than a camera that stays where it is.
+pub(super) fn in_one_place(p: &mut Project) -> Result<()> {
+    if p.captions.fixed || !shown(p) {
+        return Ok(());
+    }
+    let ops = Graphics::new().caption_reframes(p, true);
+    ops::apply_all(p, &ops)?;
+    Ok(())
 }
 
 /// How far the hair goes over a detected face, as a part of the face's height.
@@ -522,12 +547,7 @@ fn covering(p: &Project, graphics: &mut Graphics) -> (usize, usize) {
     for page in pages.iter().filter(|page| page.face == FaceFit::Kept) {
         let busy = super::place::busy(p, graphics, page.start, page.end, "");
         let lies = |r: &Rect| super::place::overlap(page.bounds, *r) > 1e-4;
-        // A forehead or a chin is no loss, eyes and a mouth are.
-        let mut looks = busy.faces.iter().map(|face| Rect {
-            y: face.y + 0.2 * face.h,
-            h: 0.68 * face.h,
-            ..*face
-        });
+        let mut looks = (busy.faces.iter()).map(|face| graphics::eyes_to_mouth(*face));
         if looks.any(|part| lies(&part)) {
             on.0 += 1;
         } else if busy.texts.iter().any(lies) {
@@ -651,11 +671,13 @@ pub(super) fn style(edit: &mut Edit) -> Result<Report> {
     if next == before {
         return nothing("The captions already look like that.");
     }
+    let old = edit.p.clone();
     wear(&mut edit.p, &next)?;
     if edit.p.captions == before {
         // The same look, which had found its place already.
         return nothing("The captions already look like that.");
     }
+    note_zooms(edit, &old);
     look_at_page(edit);
     let name = super::understand::color_name;
     let title = match (named, color, highlight) {
@@ -695,6 +717,22 @@ pub(super) fn repage(p: &mut Project) -> Result<()> {
 /// The same for new letters, all in one size: the largest up to the one of the settings that nearly
 /// every page has room for.
 pub(super) fn settle(p: &mut Project) -> Result<()> {
+    let before = p.clone();
+    fit(p)?;
+    if p.captions.size < 0.99 * before.captions.size && !p.faces.is_empty() {
+        // The camera gives way before the letters do.
+        let mut calm = before;
+        repage(&mut calm)?;
+        in_one_place(&mut calm)?;
+        fit(&mut calm)?;
+        if calm.captions.size > 1.02 * p.captions.size {
+            *p = calm;
+        }
+    }
+    in_one_place(p)
+}
+
+fn fit(p: &mut Project) -> Result<()> {
     let (size, pages) = captions::settle(p, |at, rows| regrouped(p, at, rows))?;
     if size != p.captions.size {
         let path = "/captions/size".into();
@@ -715,6 +753,12 @@ fn replace(p: &mut Project, pages: Vec<Item>) -> Result<()> {
 /// The words on the captions track of `from` in new pages for the caption settings of `p`, mostly of
 /// `rows` lines. The words stay as they are, with every correction and time.
 fn regrouped(from: &Project, p: &Project, rows: usize) -> Result<Vec<Item>> {
+    // Under a screen that was made smaller for them there is room for one line.
+    let rows = if recipes::writing::has_room(p) {
+        1
+    } else {
+        rows
+    };
     if p.kind == VideoKind::MusicVideo {
         // A page of a song is a sung line, or a part of one.
         let lines: Vec<captions::Line> = (captions::current(from).iter())
@@ -822,15 +866,30 @@ pub(super) fn in_new_shape(edit: &mut Edit) -> Result<()> {
     };
     let bottom = p.main().items.iter().filter_map(bottom);
     let bottom = bottom.fold(0.0, f32::max);
-    if !next.fixed && next.mode != CaptionMode::Subtitle {
-        if bottom > 0.5 && floor - bottom > 2.5 * next.size {
-            next.position = (bottom + floor) / 2.0;
-        } else if p.kind == VideoKind::Tutorial {
-            next.position = 0.88;
-        }
+    let free = !next.fixed && next.mode != CaptionMode::Subtitle;
+    let under = free && bottom > 0.5 && floor - bottom > 2.5 * next.size;
+    if under {
+        next.position = (bottom + floor) / 2.0;
+    } else if free && p.kind == VideoKind::Tutorial {
+        next.position = 0.88;
     }
     set_all(&mut edit.p, &next)?;
-    settle(&mut edit.p)
+    settle(&mut edit.p)?;
+    // One page of three lines lifts all of them onto the picture, so the letters give way first.
+    let on_it = |p: &Project| {
+        let pages = graphics::placed_captions(p);
+        pages.iter().any(|page| page.bounds.y < bottom - 0.002)
+    };
+    for _ in 0..5 {
+        if !under || !on_it(&edit.p) {
+            break;
+        }
+        next.size = edit.p.captions.size * 0.92;
+        next.position = edit.p.captions.position;
+        set_all(&mut edit.p, &next)?;
+        settle(&mut edit.p)?;
+    }
+    Ok(())
 }
 
 fn set_all(p: &mut Project, captions: &CaptionStyle) -> Result<()> {
@@ -873,10 +932,16 @@ pub(super) fn size(edit: &mut Edit) -> Result<Report> {
     let mut graphics = Graphics::new();
     graphics.load_project_fonts(&edit.p, dir);
     let before = drawn(&mut graphics, &edit.p);
+    let old = edit.p.clone();
     let steps = if exact { 100_000.0 } else { 1000.0 };
     set(edit, "size", json!((next * steps).round() / steps))?;
+    if recipes::writing::has_room(&edit.p) {
+        // One line has room under the screen, so the larger the letters, the fewer of them.
+        let chars = edit.p.captions.max_chars as f32 * now / next;
+        set(edit, "max_chars", json!(chars.round().max(12.0) as usize))?;
+    }
     match exact {
-        true => repage(&mut edit.p)?,
+        true => repage(&mut edit.p).and_then(|()| in_one_place(&mut edit.p))?,
         false => settle(&mut edit.p)?,
     }
     // Letters that have no room to grow stay as they are drawn.
@@ -888,6 +953,7 @@ pub(super) fn size(edit: &mut Edit) -> Result<Report> {
             "The captions have no room to get bigger. “Big yellow” has narrower letters."
         });
     }
+    note_zooms(edit, &old);
     look_at_page(edit);
     Ok((
         if bigger {

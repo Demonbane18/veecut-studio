@@ -649,7 +649,7 @@ pub(super) static ACTIONS: &[Action] = &[
         about: "Changes words in the script and reads it again",
         icon: "chat-circle-text",
         group: Group::Sound,
-        words: &[],
+        words: &["change what the voice says", "palitan ang sabi ng boses"],
         inputs: &[
             text("wrong", "Instead of", true),
             text("right", "Say", true),

@@ -136,6 +136,9 @@ it's demo, not sample | fix_word wrong=sample right=demo
 palitan ang sample ng demo | fix_word wrong=sample right=demo
 the caption says "sample" but I said "simple" | fix_word right=simple wrong=sample
 dapat "VeeCut" hindi "Bikat" | fix_word right=VeeCut wrong=Bikat
+have the voice say "45 minutes" instead of "40 minutes" | say_instead wrong=40 minutes right=45 minutes
+change what the voice says "forty" to "forty-five" | say_instead wrong=forty right=forty-five
+palitan ang sabi ng boses "Luzon" to "Visayas" | say_instead wrong=Luzon right=Visayas
 change banana to mango | -
 
 # Text

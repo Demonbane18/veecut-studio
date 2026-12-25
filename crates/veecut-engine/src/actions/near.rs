@@ -802,6 +802,7 @@ fn example(action: &str, scene: &Scene) -> Option<String> {
     Some(match action {
         "cut_phrase" => "cut the part where I say \"you know\"".into(),
         "fix_word" => "change \"old word\" to \"new word\"".into(),
+        "say_instead" => "have the voice say \"new words\" instead of \"old words\"".into(),
         "add_sticker" => "add a fire sticker".into(),
         "name_tag" => "add a name tag \"Maria Santos\"".into(),
         "voice_over" => "add a voice-over \"Hello and welcome\"".into(),

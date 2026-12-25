@@ -611,9 +611,14 @@ pub fn clear_frame(project: &Project, item: &Item, frame: Rect) -> Rect;
 Captions prefer one slot across the edit, clear of detected face boxes and on-screen text.
 With `captions.fixed`, which Studio sets when somebody picks a place or drags them, every page stays at
 `position` whatever is under it (`FaceFit::Kept`).
-An obstructed page tries the nearest free vertical band at its size, first with the room for its
-shadow and then without, then the largest size that fits, on fewer lines where that helps, within one
-canvas pixel. Face/text fitting stops at 0.025 of the canvas height
+Where no slot is clear for all pages, `one_height` looks for the height at which the letters of the most
+pages are clear, zoomed shots included, without the room for their shadow. The other side of the face has
+to be better for more than one page in twenty. A page that is still obstructed moves on its own side
+first, then takes fewer lines, then gets down to 0.77 of its size, and only then goes to the other side,
+at the largest size that fits, within one canvas pixel. `caption_reframes` with `steady` takes the zooms
+back that keep a page from the height of the others: a recipe does that when it finishes, and the actions
+for the size, the look and the shape do (`actions::captions::in_one_place`), which say so. A zoom somebody
+asks for is not taken back. Face/text fitting stops at 0.025 of the canvas height
 (or the existing fitted size if smaller). Already-clear pages keep their layout. If no band
 fits, the page stays hidden; recipe finalization then tries reframing, with the face as far inside the
 picture as it was and at most 1.3 times as large, and saves a Needs review
@@ -635,7 +640,9 @@ clear of the faces seen in that time, of the captions as they are drawn then, an
 stickers and pictures over the video. So captions stay where they are when something is added;
 they move aside only for a text that somebody put on them, or when no place is left. A text whose
 size nobody chose gets up to 40 % smaller to find room, but a title, a hook and an end card stay at least
-1.15 times as large as the captions, and 0.03 of the height away from them where they can. A shape
+1.15 times as large as the captions, and 0.03 of the height away from them where they can. Where a title
+or an end card would lie on a face, it also tries Anton in capitals (`NARROW`), which needs fewer lines
+and may be 0.82 of that size, since its capitals are taller. A shape
 without a fill takes only the room of its lines, so the bars of a cinema screen are no place. The
 forehead is a worse place than the hair and a better one than the eyes, the mouth or the captions.
 `clear_of` keeps a text off writing in the picture too, and near its old place when only its words changed.
@@ -647,7 +654,9 @@ looked at in parts of 16 by 6 pixels at 480 pixels width: a part with many sharp
 has letters on it. When most frames have a main shade (a page or a window, no camera) and more than a
 fifth of them have writing where captions go, `make_room` puts the captions at the top, or, when that is
 written on as well, makes the screen 0.84 of its size (`motion` on every main clip, a soft backdrop) and
-puts the captions under it. `fill_again` takes that back before another shape. `between` gives the blocks
+puts the captions under it. One line has room there, so larger letters mean shorter pages (`has_room`).
+In another shape captions under the picture get smaller until none of their pages reaches into it.
+`fill_again` takes that back before another shape. `between` gives the blocks
 of writing for the time of one title. Nothing of it is saved but the result.
 
 **Lines and sizes** (`graphics/wrap.rs`). Every caption page is set in the size the style asks for. Its
@@ -897,8 +906,10 @@ pub fn changes(base: &Project, next: &Project) -> Vec<Op>;
   as much as the worst frame needs. It handles cuts inside a clip. The shake is measured before and on
   the finished file; a shot that is steady already, or that has too little to hold on to, is refused.
 - **Follow** aims the crop at the face (`project.faces`, else `face_track`), or without one at what
-  moves apart from the camera and what stands out by its colour. When that stays in place it only sets
-  the clip's focus. When it moves, it makes a cropped file whose window glides along. That file has
+  moves apart from the camera and what stands out by its colour. What is smaller than a twentieth of
+  the picture, such as a lamp, counts no more than what comes next, something wider than the crop is
+  shown from its middle, and a place at the side has to show clearly more than the middle does. When
+  that stays in place it only sets the clip's focus. When it moves, it makes a cropped file whose window glides along. That file has
   one shape: whoever changes `canvas` calls `let_go`, which gives those clips their whole picture
   back and names them. A frozen picture beside such a clip gets the same framing (`stills`).
 - **Beats** come from `analyze::beats` and are kept in `.veecut/beats/`. `snap` rolls main-track cuts,
@@ -1024,11 +1035,12 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
   video is about and the one its title quotes stay, a line that leans on the one before it never comes
   without that one, and a question or an announcement ("they fall into two categories") never without
   what is said next. Each cut costs something: most in the middle of a thought, more the further it
-  jumps, and so much into an answer whose question went that it does not happen. A jump costs most in a
-  lesson, so in short it still goes from its first step to its result (`Costs::of`). Calls ("how do you
-  hear me?") are worth nothing. Answers given twice are in it once. A video that plays to music and in which nobody talks keeps its beginning and
-  ends after a sung line or on a cut, with the song. Lines of text that tell the whole video share
-  the new length in order.
+  jumps, and so much into an answer whose question went that it does not happen. Ending in the middle
+  of an answer costs nearly as much. A jump costs most in a lesson, so in short it still goes from its
+  first step to its result (`Costs::of`). Calls ("how do you hear me?") are worth nothing. Answers
+  given twice are in it once. A video that plays to music and in which nobody talks keeps its
+  beginning and ends after a sung line or on a cut, with the song. Lines of text that tell the whole
+  video share the new length in order.
 - `change_shape` without `fill` shows a recording of a screen whole, with soft sides and the captions
   below it, and aims other footage at what there is to see. Large words behind a head for which there
   is no room in the new shape go with their cut-out, and a warning says so.

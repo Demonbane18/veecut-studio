@@ -572,6 +572,8 @@ fn choose(units: &[Unit], target: f64, costs: &Costs) -> Option<Vec<bool>> {
     const UNANSWERED: f64 = 6.0;
     /// A line without the one that leads up to it.
     const LED: f64 = 4.0;
+    /// The last thing people hear is the middle of an answer.
+    const HANGS: f64 = 9.0;
     /// Seconds from a question into its answer.
     const ANSWER: f64 = 15.0;
     /// Seconds that make a stretch between two cuts worth looking at.
@@ -695,7 +697,9 @@ fn choose(units: &[Unit], target: f64, costs: &Costs) -> Option<Vec<bool>> {
         let cost = if to_the_end {
             0.0
         } else {
-            leave(at) + costs.end + far(units[at].to, end)
+            let hangs = units[at].asked.is_some() && units[at + 1].asked == units[at].asked;
+            let hangs = if hangs { HANGS } else { 0.0 };
+            leave(at) + costs.end + hangs + far(units[at].to, end)
         };
         for bin in 1..bins {
             let value = until[at * bins + bin];
@@ -1196,5 +1200,16 @@ mod tests {
         (units[1].owes, units[2].worth) = (true, -0.5);
         let kept = choose(&units, 30.0, &costs).unwrap();
         assert!(!kept[1] || kept[2], "{kept:?}");
+        // The last thing people hear is the end of an answer, though its first half is the better.
+        let mut units = row(&[(0.4, false, false); 12]);
+        question(&mut units, 0);
+        question(&mut units, 6);
+        units[0].opens = true;
+        (units[7].worth, units[8].worth) = (0.6, 0.6);
+        let whole = units.last().unwrap().to;
+        let costs = Costs::of(VideoKind::Podcast, 0.75 * whole);
+        let kept = choose(&units, 0.75 * whole, &costs).unwrap();
+        let last = kept.iter().rposition(|kept| *kept);
+        assert!(matches!(last, Some(5 | 11)), "{kept:?}");
     }
 }

@@ -250,11 +250,17 @@ impl Ctx {
         if steps.is_empty() {
             // "cut_pauses tight"
             if let Some((action, more)) = ask.words.split_once(' ')
+                && action.contains('_')
                 && actions::find(action).is_some()
             {
                 bail!("{more:?} is not an input; write them as name=value, for example pace=tight");
             }
             bail!(not_understood(&ask.words, &scene, place.mcp));
+        }
+        // The app opens a title without words for typing. Here nobody could.
+        let empty = |step: &Match| step.action == "add_title" && !step.inputs.contains_key("text");
+        if steps.iter().any(empty) && actions::title_line(&scene).is_none() {
+            bail!("Say what the title says, for example: add a title \"Day 1\"");
         }
         if place.dry_run && steps.iter().any(|step| step.action == "save_sound") {
             bail!("Saving the sound writes a file, so there is nothing to try out first.");

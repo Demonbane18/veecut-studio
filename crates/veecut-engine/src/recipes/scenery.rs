@@ -196,6 +196,59 @@ pub(crate) fn lay(p: &mut Project, words: &[&str], starts: &[f64], total: f64) -
     Ok(())
 }
 
+/// Gives the background shades of `color`, and lets its circles stand `still` or takes them away
+/// with `none`.
+pub(crate) fn change(p: &mut Project, color: Option<Color>, circles: &str) -> Result<()> {
+    let mut tracks = p.tracks.clone();
+    let Some(track) = tracks.iter_mut().find(|track| track.id == SCENERY) else {
+        return Ok(());
+    };
+    track.hidden |= circles == "none";
+    if circles == "still" {
+        for motion in track
+            .items
+            .iter_mut()
+            .filter_map(|item| item.motion.as_mut())
+        {
+            motion.keys.truncate(1);
+        }
+    }
+    let set = |path: &str, value| Op::Set {
+        path: path.into(),
+        value,
+    };
+    let mut ops = Vec::new();
+    if let Some(color) = color {
+        // As far to white as the circles of the other colors are brighter than what is behind them.
+        const BRIGHTER: [f32; 3] = [0.1, 0.24, 0.45];
+        for (item, by) in track.items.iter_mut().zip(BRIGHTER) {
+            if let ItemBody::Shape(Shape {
+                fill: Some(Fill::Gradient { from, to, .. }),
+                ..
+            }) = &mut item.body
+            {
+                (*from, *to) = (toward(color, 255, by), toward(color, 255, by * 0.5));
+            }
+        }
+        let backdrop = Backdrop::Gradient {
+            from: color,
+            to: toward(color, 0, 0.35),
+            angle: 90.0,
+        };
+        ops.push(set("/canvas/background", json!(color)));
+        ops.push(set("/canvas/backdrop", json!(backdrop)));
+    }
+    ops.push(set("/tracks", json!(tracks)));
+    ops::apply_all(p, &ops)?;
+    Ok(())
+}
+
+/// `color` that part of the way to black, 0, or white, 255.
+fn toward(color: Color, end: u8, by: f32) -> Color {
+    let mix = |c: u8| (f32::from(c) + (f32::from(end) - f32::from(c)) * by).round() as u8;
+    Color::rgb(mix(color.r), mix(color.g), mix(color.b))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

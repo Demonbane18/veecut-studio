@@ -53,10 +53,11 @@ pub use captions::named_looks as caption_looks;
 pub use downloads::{Download, Model, agree, download_first};
 pub use inputs::{check, parse_seconds};
 pub use loudness::measure;
-pub use near::{Closest, closest};
+pub use near::{Closest, Open, closest, places};
 pub use pictures::without_pictures;
 pub use spoken::{Spoken, cut, regroup_captions, restyle_captions, spoken};
 pub use suggest::suggest;
+pub use text::title_line;
 pub use understand::{understand, understand_with};
 
 use inputs::Values;
@@ -367,6 +368,7 @@ fn run_after(
         "hide_this" => picture::hide(&mut edit),
         "blur_background" => background::blur(&mut edit),
         "remove_background" => background::remove(&mut edit),
+        "background" => background::own(&mut edit),
         "cinematic" => picture::cinematic(&mut edit),
         "apply_style" => picture::apply_style(&mut edit),
         "filter" => colors::filter(&mut edit),

@@ -1036,9 +1036,11 @@ fn everything_the_prompt_box_offers_is_understood() {
             if action.inputs.iter().any(|input| input.required) {
                 continue;
             }
-            // These need a clip to be chosen, and that one a place in the picture.
+            // These need a clip to be chosen, that one a place in the picture, and the last a video
+            // without pictures.
             let slower = ["slow_motion", "speed_up"].contains(&action.id);
-            if (slower && selection.is_empty()) || action.id == "hide_this" {
+            if (slower && selection.is_empty()) || ["hide_this", "background"].contains(&action.id)
+            {
                 continue;
             }
             for way in action.words {

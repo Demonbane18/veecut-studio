@@ -49,7 +49,7 @@ pub(in crate::app) struct Answer {
 #[derive(Default)]
 pub(in crate::app) struct Near {
     /// Why it does not do that, when it knows.
-    pub why: Option<&'static str>,
+    pub why: Option<String>,
     /// Requests close to it that work, by what they do.
     pub say: Vec<Vec<Step>>,
     pub actions: Vec<&'static Action>,

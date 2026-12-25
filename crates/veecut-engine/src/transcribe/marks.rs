@@ -69,12 +69,16 @@ pub(super) fn lend(words: &mut [TranscriptWord], part: Range<usize>, again: &str
     while i < had.len() && j < heard.len() {
         if had[i] == heard[j] && !had[i].is_empty() {
             let at = part.start + i;
-            // The model takes the part for the whole: it begins with a capital and ends with a full
-            // stop, also in the middle of a sentence.
-            let goes_on = at > 0 && !words[at - 1].text.ends_with(END);
             let mut text = again[j].to_owned();
-            if i == 0 && goes_on && !text.starts_with("I'") && text != "I" {
-                text = words[at].text.clone();
+            // The model takes the part for the whole: it begins with a capital and ends with a full
+            // stop, also in the middle of a sentence. Another capital goes with a full stop that
+            // stood on a word heard differently.
+            let begins = j == 0 || again[j - 1].ends_with(END);
+            let goes_on = at > 0 && !words[at - 1].text.ends_with(END);
+            if begins && goes_on && words[at].text.starts_with(char::is_lowercase) && had[i] != "i"
+            {
+                let rest = text.split_off(text.chars().next().map_or(0, char::len_utf8));
+                text = text.to_lowercase() + &rest;
             }
             let breath = words.get(at + 1);
             let breath = breath.is_none_or(|next| next.start - words[at].end >= BREATH);
@@ -130,12 +134,12 @@ mod tests {
         lend(
             &mut words,
             1..15,
-            "And we click Save. Now the infobox is there. I think it is done.",
+            "And we click Save. Now the infobox. Is there? I think it is done.",
         );
         let text: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
         assert_eq!(
             text.join(" "),
-            "So, and we click Save. Now the info box is there. I think it's done."
+            "So, and we click Save. Now the info box is there? I think it's done."
         );
     }
 }

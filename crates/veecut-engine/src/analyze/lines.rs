@@ -37,6 +37,8 @@ const LEANS: &[&str] = &[
     "therefore",
     "otherwise",
     "anyway",
+    "except",
+    "unless",
     "it",
     "its",
     "it's",
@@ -316,6 +318,10 @@ pub fn stands_alone(text: &str) -> f64 {
     }
     if word == next {
         worth -= 0.45;
+    }
+    // "How much sample we might pick up" is the end of a sentence, or a question.
+    if word == "how" && ["much", "many", "far", "long", "often"].contains(&next) && !asks(text) {
+        return 0.0;
     }
     // "I wonder if they are going to shake": nobody knows who they are.
     let opens = [
@@ -602,6 +608,17 @@ impl Line {
         let words = &self.tokens[mild(&self.tokens)..];
         let word = |at: usize| words.get(at).map_or("", String::as_str);
         if JOINS.contains(&first) || (word(0), word(1)) == ("only", "then") {
+            return true;
+        }
+        // "When you orbit a larger body, that's in the noise": what is?
+        let text = self.sentence.text.to_lowercase();
+        let when = ["when", "if", "once", "with", "for"].contains(&word(0));
+        let points = |rest: &str| {
+            ["that's ", "that is ", "those "]
+                .iter()
+                .any(|w| rest.starts_with(w))
+        };
+        if when && text.split_once(", ").is_some_and(|(_, rest)| points(rest)) {
             return true;
         }
         // The first word that says what it is about, or the first that points.

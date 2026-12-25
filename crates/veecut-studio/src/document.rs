@@ -411,7 +411,7 @@ mod tests {
             "Possible retake kept at 17.00-19.00s of the source.".into(),
             "Caption hidden at timeline 2.0 s.".into(),
         ];
-        save_edit_receipt(&ws, &dir, &[], &review).unwrap();
+        save_edit_receipt(&ws, &dir, &[], &review, &[]).unwrap();
         let mut doc = document(Project::load(&path).unwrap());
         assert!(
             doc.undo.is_empty(),
@@ -475,7 +475,7 @@ mod tests {
             "receipt: Talking head, short at 1080x1920, 21.5 s, 6 clips".to_string(),
         ];
         let review = ["Automatic hook: \"Hi!\". Check that it works as the opener.".to_string()];
-        save_edit_receipt(&ws, &dir, &summary, &review).unwrap();
+        save_edit_receipt(&ws, &dir, &summary, &review, &[]).unwrap();
 
         let project = Project::load(&dir.join(PROJECT_FILE)).unwrap();
         let stored: Vec<&str> = project

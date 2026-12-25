@@ -24,7 +24,7 @@ pub(crate) use edges::{Breath, SLIVER, by_fours};
 pub use listen::{NobodySpeaks, heard, listen, unheard, whole};
 pub(crate) use listen::{known, listen_downloads, no_words, speakers};
 pub use named::{chosen_name, video_name};
-pub(crate) use receipt::{REVIEW_PREFIX, SUMMARY_PREFIX};
+pub(crate) use receipt::{REVIEW_PREFIX, SUMMARY_PREFIX, cut_off, retime};
 pub use receipt::{open_notes, save_edit_receipt};
 #[cfg(test)]
 pub(crate) use scenery::lay as lay_scenery;
@@ -42,8 +42,8 @@ use crate::generate::{self, PictureLine, PictureQuote};
 use crate::graphics::{self, FaceFit, Graphics};
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, Asset, AssetKind, AssetRole, Canvas, CaptionMode, FaceSample, Fit, Item, ItemBody,
-    KenBurns, Point, Project, Rect, Text, TextPreset, TextStyle, TrackKind, VideoKind,
+    Anim, Asset, AssetKind, AssetRole, Canvas, CaptionMode, FaceSample, Fit, HeardWord, Item,
+    ItemBody, KenBurns, Point, Project, Rect, Text, TextPreset, TextStyle, TrackKind, VideoKind,
 };
 use crate::render::{self, Quality, RenderOptions};
 use crate::sfx::Bed;
@@ -194,6 +194,9 @@ pub struct EditReport {
     /// `projects`. Empty when all of it is about the one project.
     #[serde(skip)]
     told: Vec<(Vec<String>, Vec<String>)>,
+    /// The words that may be cut off in each of `projects`.
+    #[serde(skip)]
+    cut_off: Vec<Vec<HeardWord>>,
 }
 
 impl EditReport {
@@ -336,7 +339,8 @@ fn save_receipts(ws: &Workspace, report: &EditReport) {
             Some((summary, review)) => (summary, review),
             None => (&report.summary, &report.review),
         };
-        if let Err(error) = save_edit_receipt(ws, dir, summary, review) {
+        let words = report.cut_off.get(at).map_or(&[][..], Vec::as_slice);
+        if let Err(error) = save_edit_receipt(ws, dir, summary, review, words) {
             eprintln!(
                 "Could not save the review notes with {}: {error:#}",
                 dir.display()
@@ -741,6 +745,7 @@ impl Job<'_> {
         draft: Option<&Path>,
         progress: &mut dyn FnMut(&str),
     ) -> Result<()> {
+        self.report.cut_off.push(Vec::new());
         if matches!(
             self.req.kind,
             VideoKind::Vlog | VideoKind::Promo | VideoKind::MusicVideo
@@ -764,13 +769,19 @@ impl Job<'_> {
         })();
         self.gate()?;
         match checked {
-            Ok(words) => match words.lost() {
-                Some(lost) => self.report.review.push(lost),
-                None => self.report.summary.push(format!(
-                    "Checked the words: all {} are in the edit",
-                    words.expected
-                )),
-            },
+            Ok(checked) => {
+                let words = checked.cut_off();
+                match cut_off(project, &words) {
+                    Some(says) => self.report.review.push(says),
+                    None => self.report.summary.push(format!(
+                        "Checked the words: all {} are in the edit",
+                        checked.expected
+                    )),
+                }
+                if let Some(last) = self.report.cut_off.last_mut() {
+                    *last = words;
+                }
+            }
             Err(e) => self.report.review.push(format!(
                 "VeeCut could not check that no word was lost ({e:#}). Listen to the whole edit once."
             )),

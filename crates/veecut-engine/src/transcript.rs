@@ -154,6 +154,15 @@ fn norm(text: &str) -> String {
         .collect()
 }
 
+/// A sentence of a recording in an edit, in seconds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditedSentence {
+    /// Where it begins and ends in the edit. `None` when all of it was cut.
+    pub timeline: Option<(f64, f64)>,
+    pub source: (f64, f64),
+    pub text: String,
+}
+
 /// A transcript word that plays on the timeline. Seconds, rounded to the millisecond.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PlacedWord {
@@ -423,6 +432,45 @@ impl Transcript {
             .iter()
             .map(|r| self.placed_word(r))
             .collect()
+    }
+
+    /// Every sentence of the recording the way the edit has it: without the words that were cut out
+    /// of it, and with those that were corrected in the captions. One that is cut whole keeps its
+    /// words and has no time on the timeline.
+    pub fn as_edited(&self, project: &Project) -> Vec<EditedSentence> {
+        let mut played = self.raw_placed(project);
+        // The first time a word plays counts.
+        played.sort_by(|a, b| a.index.cmp(&b.index).then(a.t_start.total_cmp(&b.t_start)));
+        played.dedup_by_key(|word| word.index);
+        played.sort_by(|a, b| a.t_start.total_cmp(&b.t_start));
+        let words = played.iter().map(|word| TranscriptWord {
+            start: word.t_start,
+            end: word.t_end,
+            ..self.words[word.index].clone()
+        });
+        let mut words: Vec<TranscriptWord> = words.collect();
+        crate::actions::correct(project, &mut words);
+        let mut heard: Vec<Option<TranscriptWord>> = vec![None; self.words.len()];
+        for (word, raw) in words.into_iter().zip(&played) {
+            heard[raw.index] = Some(word);
+        }
+        let sentences = self.sentences().into_iter();
+        let edited = sentences.map(|sentence| {
+            let kept = heard[sentence.first..sentence.end_word].iter().flatten();
+            let kept: Vec<&TranscriptWord> = kept.collect();
+            let says: Vec<&str> = kept.iter().map(|word| word.text.as_str()).collect();
+            EditedSentence {
+                timeline: (kept.first().zip(kept.last()))
+                    .map(|(first, last)| (ms(first.start), ms(last.end))),
+                source: (ms(sentence.start), ms(sentence.end)),
+                text: if says.is_empty() {
+                    sentence.text
+                } else {
+                    says.join(" ")
+                },
+            }
+        });
+        edited.collect()
     }
 
     pub fn speech_index(&self, project: &Project) -> SpeechIndex {

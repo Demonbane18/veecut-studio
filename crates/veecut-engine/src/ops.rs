@@ -294,6 +294,7 @@ fn apply_checked(project: &mut Project, op: &Op) -> Result<Applied> {
     }
     fades.put_back(project);
     project.normalize();
+    crate::recipes::retime(project);
     project.validate().with_context(|| {
         let mut problem = format!("{} would leave the project invalid", op.name());
         // A new speed over the old length asks for more or less of the file than before.
@@ -643,6 +644,7 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
                 done: false,
                 region: None,
                 items: Vec::new(),
+                words: Vec::new(),
             });
             Ok(applied(format!("marker at {at:.3}s"), Vec::new()))
         }

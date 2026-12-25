@@ -1760,6 +1760,7 @@ mod tests {
                 h: 0.4,
             }),
             items: vec![],
+            words: Vec::new(),
         });
         project.style_parts.insert(
             "captions".into(),
@@ -2310,6 +2311,7 @@ mod tests {
             done: false,
             region: None,
             items: Vec::new(),
+            words: Vec::new(),
         });
         let good = project.to_json().unwrap();
         let file = Path::new("project.json");

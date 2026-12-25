@@ -551,6 +551,7 @@ impl Notes {
                 done: false,
                 region: draft.region,
                 items: request.items,
+                words: Vec::new(),
             },
             fps,
             revision: request.revision,

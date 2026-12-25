@@ -484,11 +484,15 @@ fn lines(
             first = i + 1;
         }
     }
-    // A recording that stops in the middle of a sentence.
-    if let Some(unit) = units.last_mut()
-        && (sentences.last()).is_some_and(|last| last.text.trim_end().ends_with(','))
-    {
-        unit.worth = -1.0;
+    // A recording that stops in the middle of a sentence ends with the one before.
+    let open = |sentence: &Sentence| {
+        let text = sentence.text.trim_end();
+        let last = text.rsplit(' ').next().unwrap_or_default();
+        let on = ["and", "but", "so", "or", "the", "a", "of", "to", "because"];
+        text.ends_with(',') || on.contains(&last)
+    };
+    if units.len() > 1 && sentences.last().is_some_and(open) {
+        units.pop();
     }
     // Of what is said twice the later take is usually the better one.
     let content = |unit: &Unit| -> HashSet<String> {

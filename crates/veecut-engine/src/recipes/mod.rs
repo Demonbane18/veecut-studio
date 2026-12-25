@@ -972,11 +972,12 @@ fn hear(
 /// how it is listened to.
 fn heard_key(recording: &Recording, opts: &TranscribeOptions) -> Result<String> {
     use sha2::{Digest, Sha256};
-    /// Raise it when word times are worked out another way, so that old ones are not used again.
-    const WORD_TIMES: u32 = 2;
+    /// Raise it when words or their times are worked out another way, so that old ones are not used
+    /// again.
+    const HEARD: u32 = 3;
     let mut hash = Sha256::new();
     hash.update(serde_json::to_vec(&(
-        WORD_TIMES,
+        HEARD,
         opts,
         transcribe::resolved_mode(opts),
     ))?);

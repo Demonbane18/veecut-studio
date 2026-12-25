@@ -72,10 +72,10 @@ impl Costs {
     /// A lesson in short still goes all the way from the first step to the result. A talk may dwell
     /// on its best part, and a conversation on its best answers.
     fn of(kind: VideoKind, target: f64) -> Self {
-        let (cut, far, end) = match kind {
-            VideoKind::Tutorial => (1.3, 1.6, 20.0),
-            VideoKind::Podcast => (2.0, 0.3, 5.0),
-            _ => (1.8, 0.6, 12.0),
+        let (cut, far, end, short) = match kind {
+            VideoKind::Tutorial => (1.3, 1.6, 20.0, 2.5),
+            VideoKind::Podcast => (2.0, 0.3, 5.0, 5.0),
+            _ => (1.8, 0.6, 12.0, 5.0),
         };
         // In half a minute there is room for one thought.
         let room = (target / 120.0).clamp(0.2, 1.0);
@@ -84,7 +84,7 @@ impl Costs {
             far: far * target,
             start: 8.0 * room,
             end: end * room,
-            short: 5.0 * room,
+            short: short * room,
         }
     }
 }
@@ -570,9 +570,9 @@ fn choose(units: &[Unit], target: f64, costs: &Costs) -> Option<Vec<bool>> {
             + if next.joins { JOINS / 2.0 } else { 0.0 }
             + if short { UNANSWERED } else { 0.0 }
     };
-    // What the lines from `at` on miss that was said between unit `last` and them.
-    let misses = |last: usize, at: usize| {
-        let gone = |time: &f64| (units[last].to - 0.01..units[at].from - 0.01).contains(time);
+    // What the lines from `at` on miss that was said after the time `since` and before them.
+    let misses = |since: f64, at: usize| {
+        let gone = |time: &f64| (since - 0.01..units[at].from - 0.01).contains(time);
         let near = units[at..].iter().take(8);
         let named = near.filter(|unit| unit.named.as_ref().is_some_and(gone));
         let unasked = units[at].asked.as_ref().is_some_and(gone);
@@ -599,7 +599,7 @@ fn choose(units: &[Unit], target: f64, costs: &Costs) -> Option<Vec<bool>> {
             } else if at == 0 && (free || units.iter().all(|unit| !unit.opens)) {
                 0.0
             } else {
-                enter(at) + 1.3 * costs.start
+                enter(at) + 1.3 * costs.start + misses(begin, at)
             };
             ahead[row] = -start - far(begin, units[at].from);
         }
@@ -610,7 +610,7 @@ fn choose(units: &[Unit], target: f64, costs: &Costs) -> Option<Vec<bool>> {
                 }
                 let cost = enter(at)
                     + leave(last)
-                    + misses(last, at)
+                    + misses(units[last].to, at)
                     + far(units[last].to, units[at].from);
                 let ends = &until[last * bins..][..bins];
                 let ahead = &mut ahead[row..][..bins];

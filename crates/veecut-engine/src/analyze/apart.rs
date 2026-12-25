@@ -71,7 +71,7 @@ pub(super) fn opens(word: &str, next: &str) -> f64 {
         "but" => 0.45,
         "and" => 0.4,
         "let's" => 0.35,
-        "then" | "there's" | "kasi" => 0.3,
+        "then" | "kasi" => 0.3,
         _ => 0.0,
     }
 }

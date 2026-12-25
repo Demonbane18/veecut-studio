@@ -124,6 +124,14 @@ impl Files {
         *self = Self::new();
     }
 
+    /// The pictures of the files, for the project that is made of them.
+    pub fn pictures(&self) -> Vec<(PathBuf, egui::TextureHandle)> {
+        let files = self.list.iter();
+        files
+            .filter_map(|file| Some((file.path.clone(), file.picture.clone()?)))
+            .collect()
+    }
+
     /// Takes in what the worker found. Returns the words of text files, and problems to tell.
     pub fn poll(&mut self, ctx: &egui::Context) -> (Option<String>, Vec<String>) {
         let (mut words, mut problems) = (None, Vec::new());

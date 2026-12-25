@@ -4,11 +4,12 @@
 use std::sync::Arc;
 
 use veecut_engine::{
-    actions::{self, Action, Group, InputKind, Match, Scene, Suggestion},
+    actions::{self, Action, Group, InputKind, Match, Open, Scene, Suggestion},
     generate::Stop,
 };
 
 use super::super::*;
+use super::orders::{self, Order};
 use crate::notes::{Step, Thing, What};
 
 /// As many next steps as the open box can show.
@@ -39,6 +40,11 @@ pub(in crate::app) struct Answer {
     suggestions: Vec<Suggestion>,
     /// What the words ask for, all of it. Empty when an agent has to read them.
     pub matches: Vec<Match>,
+    /// What comes after that: the button the request ends with.
+    pub then: Option<Order>,
+    /// The request once for each place it could mean, latest first, when words in it are said more
+    /// than once.
+    pub places: Vec<(f64, Vec<Match>)>,
     /// What VeeCut could do of a longer request.
     pub part: Vec<Match>,
     /// What comes closest when it can do none of it.
@@ -52,6 +58,8 @@ pub(in crate::app) struct Near {
     pub why: Option<String>,
     /// Requests close to it that work, by what they do.
     pub say: Vec<Vec<Step>>,
+    /// Where it is picked by hand.
+    pub open: Option<Open>,
     pub actions: Vec<&'static Action>,
 }
 
@@ -65,12 +73,13 @@ impl Near {
         Self {
             why: near.why,
             say: near.say.iter().map(steps).collect(),
+            open: near.open,
             actions: near.actions,
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.why.is_none() && self.say.is_empty() && self.actions.is_empty()
+        self.why.is_none() && self.say.is_empty() && self.open.is_none() && self.actions.is_empty()
     }
 }
 
@@ -133,6 +142,13 @@ impl Default for Mind {
                 };
                 if !words.is_empty() {
                     answer.matches = actions::understand(words, &scene);
+                    if answer.matches.is_empty()
+                        && let Some((before, order)) = orders::tail(words)
+                    {
+                        answer.matches = actions::understand(before, &scene);
+                        answer.then = Some(order).filter(|_| !answer.matches.is_empty());
+                    }
+                    answer.places = actions::places(&answer.matches, &scene);
                     if answer.matches.is_empty() {
                         answer.part = part(words, &scene);
                     }

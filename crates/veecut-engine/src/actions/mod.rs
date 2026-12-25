@@ -54,6 +54,7 @@ pub use downloads::{Download, Model, agree, download_first};
 pub use inputs::{check, parse_seconds};
 pub use loudness::measure;
 pub use near::{Closest, Open, closest, places};
+pub use picture::BARS as CINEMA_BARS;
 pub use pictures::without_pictures;
 pub use spoken::{Spoken, cut, regroup_captions, restyle_captions, spoken};
 pub use suggest::suggest;

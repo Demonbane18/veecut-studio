@@ -424,8 +424,9 @@ impl Studio {
         match result {
             Ok(Made::Cut(report)) => self.show_first_cut(report),
             Ok(Made::ByHand(dir)) => {
+                let seen = self.start.files.pictures();
                 self.start.reset();
-                self.open_made(dir);
+                self.open_made(dir, seen);
             }
             Ok(Made::NeedsVoice(need)) => self.start.question = Some(need),
             Err(error) if error.contains(recipes::CANCELLED) => {
@@ -436,7 +437,8 @@ impl Studio {
     }
 
     /// True when the editor shows it. Somebody who opened another project meanwhile keeps that.
-    fn open_made(&mut self, dir: PathBuf) -> bool {
+    /// `seen` are the pictures this screen had of its files.
+    fn open_made(&mut self, dir: PathBuf, seen: Vec<(PathBuf, egui::TextureHandle)>) -> bool {
         self.refresh_projects();
         if self.document.is_some() {
             self.new_projects.insert(dir);
@@ -446,6 +448,9 @@ impl Studio {
         if let Err(error) = self.open_project(dir) {
             self.notice(format!("Could not open the project: {error:#}"));
             return false;
+        }
+        if let Some(doc) = &self.document {
+            (self.services).know_files(self.epoch, doc.dir(), &doc.project, seen);
         }
         true
     }
@@ -466,12 +471,13 @@ impl Studio {
         let read = &self.start.read;
         let wish = self.start.means(kind) == Means::Wish && (read.more || !read.wish);
         let wish = wish.then(|| self.start.words.trim().to_owned());
+        let seen = self.start.files.pictures();
         self.start.reset();
         self.new_projects = report.projects.iter().cloned().collect();
         match report.projects.as_slice() {
             [] => {}
             [dir] => {
-                if self.open_made(dir.clone())
+                if self.open_made(dir.clone(), seen)
                     && let Some(doc) = &self.document
                 {
                     let line = result_line(&doc.project);

@@ -507,39 +507,46 @@ pub(crate) fn slider_row<N: Numeric>(
     reset: N,
 ) -> Response {
     const BOX: f32 = 56.0;
-    row_from(
-        ui,
-        name,
-        Layout::left_to_right(Align::Center),
-        |ui, label| {
+    /// With less room for all three, too little is left of the slider to set it.
+    const LEAST: f32 = 236.0;
+    let number = |ui: &mut Ui, value: &mut N, label: &Response| {
+        let speed = (range.end().to_f64() - range.start().to_f64()) / 300.0;
+        let number = egui::DragValue::new(value)
+            .range(range.clone())
+            .clamp_existing_to_range(false)
+            .speed(speed.max(unit.step() / 4.0))
+            .custom_formatter(move |value, _| unit.show(value))
+            .custom_parser(move |words| unit.read(words));
+        ui.add_sized(vec2(BOX, 26.0), number).labelled_by(label.id)
+    };
+    let (rail, number, label) = if ui.available_width() < LEAST {
+        let layout = Layout::right_to_left(Align::Center);
+        let (number, label) = row_from(ui, name, layout, |ui, label| {
+            (number(ui, value, label), label.clone())
+        });
+        let room = ui.available_width();
+        let rail = slider(ui, value, range.clone(), unit, room).labelled_by(label.id);
+        (rail, number, label)
+    } else {
+        let layout = Layout::left_to_right(Align::Center);
+        row_from(ui, name, layout, |ui, label| {
             let room = ui.available_width() - BOX - ui.spacing().item_spacing.x;
-            let rail = slider(ui, value, range.clone(), unit, room.max(20.0)).labelled_by(label.id);
-            let speed = (range.end().to_f64() - range.start().to_f64()) / 300.0;
-            let number = ui
-                .add_sized(
-                    vec2(BOX, 26.0),
-                    egui::DragValue::new(value)
-                        .range(range)
-                        .clamp_existing_to_range(false)
-                        .speed(speed.max(unit.step() / 4.0))
-                        .custom_formatter(move |value, _| unit.show(value))
-                        .custom_parser(move |words| unit.read(words)),
-                )
-                .labelled_by(label.id);
-            let again = rail.double_clicked() || label.double_clicked();
-            // The one with the keyboard speaks for both.
-            let mut both = if number.has_focus() {
-                number | rail
-            } else {
-                rail | number
-            };
-            if again && *value != reset {
-                *value = reset;
-                both.mark_changed();
-            }
-            both
-        },
-    )
+            let rail = slider(ui, value, range.clone(), unit, room).labelled_by(label.id);
+            (rail, number(ui, value, label), label.clone())
+        })
+    };
+    let again = rail.double_clicked() || label.double_clicked();
+    // The one with the keyboard speaks for both.
+    let mut both = if number.has_focus() {
+        number | rail
+    } else {
+        rail | number
+    };
+    if again && *value != reset {
+        *value = reset;
+        both.mark_changed();
+    }
+    both
 }
 
 /// The slider of [`slider_row`] alone, `width` wide.

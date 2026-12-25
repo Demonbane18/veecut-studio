@@ -127,16 +127,21 @@ fn helped_row(
     (act, helped)
 }
 
+/// The moment in the edit that a note is about.
+pub(crate) fn moment(note: &str, project: &Project) -> Option<f64> {
+    let duration = project.duration();
+    time_in(note)
+        .or_else(|| time_heard(note, project))
+        // A title that was chosen stands at the start.
+        .or_else(|| note.contains("as the opening title").then_some(0.0))
+        .filter(|&at| at < duration)
+}
+
 /// The notes to check. Gives what helps with one when its button was pressed.
 pub(crate) fn needs_review(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) -> Option<Fix> {
-    let duration = project.duration();
     let mut way_out = None;
     for (index, note) in pending_reviews(project) {
-        let at = time_in(note)
-            .or_else(|| time_heard(note, project))
-            // A title that was chosen stands at the start.
-            .or_else(|| note.contains("as the opening title").then_some(0.0))
-            .filter(|&at| at < duration);
+        let at = moment(note, project);
         let words = crate::timeline::strip_emphasis(note);
         let fix = veecut_engine::fix::of_line(note);
         let help = fix.as_ref().and_then(help_button);

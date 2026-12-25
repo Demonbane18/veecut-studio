@@ -561,7 +561,7 @@ pub(super) fn reframe(edit: &mut Edit) -> Result<()> {
 }
 
 /// The black bars of the cinematic look: one box whose thick edges are the bars.
-const BARS: &str = "cinema-bars";
+pub const BARS: &str = "cinema-bars";
 
 pub(super) fn has_bars(p: &Project) -> bool {
     p.item(BARS).is_some()

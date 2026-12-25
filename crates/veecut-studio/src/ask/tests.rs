@@ -6,7 +6,7 @@ use super::super::{tests::Rig, *};
 use super::Says;
 use crate::{
     icons::Icon,
-    notes::State,
+    notes::{State, Step},
     services::isolated,
     testing::{find, key},
 };
@@ -227,20 +227,15 @@ fn without_an_agent_the_box_says_so_only_when_it_needs_one() {
     rig.frame(vec![egui::Event::Text("!".into())]);
     rig.frame(vec![]);
     assert!(!rig.sees(says));
-    // It says so by itself once the typing stops, and not over something it does do.
-    until(&mut rig, "who can do it", |studio| {
-        matches!(studio.ask.says, Some(Says::NeedsAgent))
-    });
-    assert!(rig.sees(says) && rig.studio.services.prompt.starts_with(words));
-    for begun in ["make the cap", "add an end ca", "funnier"] {
+    // Nothing is refused before it is sent, however long the typing takes.
+    for begun in [words, "make the cap", "add an end ca", "funnier"] {
         rig.studio.services.prompt.clear();
         write(&mut rig, begun);
-        until(&mut rig, begun, |studio| studio.ask.unsure.is_none());
-        assert!(!rig.sees(says), "{begun}");
+        until(&mut rig, begun, |studio| studio.ask.mind.settled());
+        assert!(rig.studio.ask.says.is_none() && !agent(&rig), "{begun}");
     }
     rig.studio.services.prompt.clear();
-    write(&mut rig, words);
-    until(&mut rig, "again", |studio| studio.ask.says.is_some());
+    ask(&mut rig, words);
     rig.click("Connect an agent", false);
     rig.frame(vec![]);
     assert!(rig.studio.services.window_open(), "the row can be pressed");
@@ -271,7 +266,7 @@ fn words_it_does_not_know_get_the_closest_it_has() {
     until(&mut rig, "the row", |studio| {
         matches!(studio.ask.says, Some(Says::NeedsAgent))
     });
-    assert!(rig.sees("VeeCut can't do exactly that") && rig.sees("Connect an agent"));
+    assert!(rig.sees("Connect an agent"));
     let before = rig.project().duration();
     // One press does it, and the words it stood for are done with.
     rig.click(&instead, false);
@@ -281,6 +276,162 @@ fn words_it_does_not_know_get_the_closest_it_has() {
     assert_eq!(steps(&rig), 1, "{}", title(&rig));
     assert!(rig.project().duration() < before - 4.0);
     assert!(rig.studio.services.prompt.is_empty());
+}
+
+/// Sends `words` when nobody but VeeCut is there, and what the box says then.
+fn alone(rig: &mut Rig, words: &str) {
+    rig.studio.services.prompt.clear();
+    ask(rig, words);
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+}
+
+#[test]
+fn words_for_a_button_do_what_the_button_does() {
+    let name = "words_for_a_button_do_what_the_button_does";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    alone(&mut rig, "make it square");
+    alone(&mut rig, "undo");
+    assert_eq!((shape(&rig).as_str(), steps(&rig)), ("9:16", 0));
+    alone(&mut rig, "redo");
+    assert_eq!((shape(&rig).as_str(), steps(&rig)), ("1:1", 1));
+
+    rig.studio.seek(4.0);
+    alone(&mut rig, "split the clip here");
+    assert_eq!(rig.project().main().items.len(), 3);
+    assert_eq!((title(&rig).as_str(), steps(&rig)), ("Split at 0:04", 2));
+    assert!(rig.studio.services.prompt.is_empty(), "the words are done");
+    rig.click("Undo", false);
+    rig.frame(vec![]);
+    assert_eq!(rig.project().main().items.len(), 2);
+    alone(&mut rig, "duplicate this clip");
+    assert_eq!(rig.project().main().items.len(), 3);
+
+    // What comes after a request waits for it, and stays away when it fails.
+    alone(&mut rig, "make it vertical and export it");
+    until(&mut rig, "Export", |studio| studio.export.open);
+    assert_eq!(shape(&rig), "9:16");
+    rig.key(egui::Key::Escape);
+    rig.frame(vec![]);
+    alone(&mut rig, "make it vertical and export it");
+    for _ in 0..5 {
+        rig.frame(vec![]);
+    }
+    assert!(rig.studio.ask.then.is_none());
+}
+
+#[test]
+fn what_has_to_be_picked_opens_where_it_is_picked() {
+    let name = "what_has_to_be_picked_opens_where_it_is_picked";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    for (words, tab) in [
+        ("add a sticker", Tab::Stickers),
+        ("add a filter", Tab::Looks),
+        ("change the caption style", Tab::Captions),
+        ("add a progress bar", Tab::Text),
+    ] {
+        rig.studio.browse.tab = Tab::Media;
+        alone(&mut rig, words);
+        assert!(rig.studio.browse.tab == tab, "{words}: {}", title(&rig));
+        assert!(rig.studio.services.prompt.is_empty(), "{words}");
+        assert_eq!(steps(&rig), 0, "{words}");
+    }
+    assert!(rig.sees("Meter"));
+}
+
+#[test]
+fn somebody_who_wants_it_better_gets_three_ways() {
+    let name = "somebody_who_wants_it_better_gets_three_ways";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    until(&mut rig, "next steps", |studio| studio.ask.mind.ready());
+    for words in ["make it more engaging", "gandahan mo pa"] {
+        alone(&mut rig, words);
+        assert!(rig.sees("Try one of these:"), "{words}");
+        assert_eq!(rig.studio.services.prompt, words, "until one is taken");
+    }
+    let first = rig.studio.ask.mind.suggestions(None)[0].text.clone();
+    let chip = find(&rig.parts, &first).unwrap().rect;
+    let agent = find(&rig.parts, "Connect an agent").unwrap().rect;
+    assert!(chip.right() < agent.left(), "the way to an agent is last");
+    rig.click(&first, false);
+    until(&mut rig, "the step", |studio| {
+        studio.ask.run.is_none() && !matches!(studio.ask.says, Some(Says::Ideas))
+    });
+    assert_eq!(steps(&rig), 1, "{first}");
+    assert!(rig.studio.services.prompt.is_empty());
+}
+
+#[test]
+fn words_that_are_said_twice_are_asked_about() {
+    let name = "words_that_are_said_twice_are_asked_about";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    let zoom = |at: f64| (at, vec![step("punch_ins", "at", &at.to_string())]);
+    let words = "zoom in when I say gold";
+    write(&mut rig, words);
+    until(&mut rig, "read", |studio| studio.ask.mind.settled());
+    rig.studio.ask.says = Some(Says::Which(vec![zoom(12.0), zoom(4.0)]));
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+    let left = |name| find(&rig.parts, name).unwrap().rect.left();
+    assert!(left("0:04") < left("0:12") && left("0:12") < left("Both"));
+    assert_eq!(rig.studio.services.prompt, words);
+    rig.click("Both", false);
+    until(&mut rig, "both", |studio| studio.ask.run.is_none());
+    assert_eq!(steps(&rig), 1, "{}", title(&rig));
+    let clips = rig.project().main().items.iter().filter_map(Item::clip);
+    assert_eq!(clips.filter(|clip| !clip.zooms.is_empty()).count(), 2);
+    assert!(rig.studio.services.prompt.is_empty());
+}
+
+#[test]
+fn a_no_of_veecut_gives_the_words_back_and_goes_when_they_change() {
+    let name = "a_no_of_veecut_gives_the_words_back_and_goes_when_they_change";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    let words = "add music from nowhere.mp3";
+    write(&mut rig, words);
+    until(&mut rig, "read", |studio| studio.ask.mind.settled());
+    let step = step("add_music", "file", "nowhere.mp3");
+    let ctx = rig.ctx.clone();
+    rig.studio.send_here(vec![step], &ctx);
+    until(&mut rig, "the answer", |studio| {
+        studio.ask.run.is_none() && studio.ask.says.is_some()
+    });
+    assert_eq!(title(&rig), "failed");
+    assert!(!rig.sees("That didn't work"), "the reason is the answer");
+    assert_eq!(rig.studio.services.prompt, words);
+    write_more(&mut rig, "!");
+    assert!(rig.studio.ask.says.is_none());
+}
+
+fn step(action: &str, name: &str, value: &str) -> Step {
+    Step {
+        action: action.into(),
+        inputs: [(name.to_owned(), value.to_owned())].into(),
+        text: String::new(),
+    }
+}
+
+fn write_more(rig: &mut Rig, words: &str) {
+    let ctx = rig.ctx.clone();
+    rig.studio.open_ask(&ctx);
+    rig.frame(vec![]);
+    rig.frame(vec![egui::Event::Text(words.into())]);
+    rig.frame(vec![]);
 }
 
 #[test]
@@ -618,6 +769,7 @@ fn the_box_and_its_lists_stay_in_the_window_at_every_size() {
     rig.size = egui::vec2(738.0, 492.0);
     for (says, names) in [
         (Says::NeedsAgent, ["Connect an agent", "Close"]),
+        (Says::Ideas, ["Connect an agent", "Close"]),
         (Says::GoBack(1, Some(2)), ["Go back", "Keep them"]),
         (Says::VoiceModel(574_000_000), ["Download", "Not now"]),
     ] {

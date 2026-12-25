@@ -1,10 +1,10 @@
 //! The list over the field: the next steps for this edit, few enough that the picture stays in
 //! sight, everything VeeCut can do itself after
 //! "/", what a request can point at after "@", and the grey words Tab takes.
-use veecut_engine::actions::{self, Action, Group, InputKind};
+use veecut_engine::actions::{self, Action, Group, InputKind, Open};
 
 use super::super::*;
-use super::{Says, cursor, note_field, set_cursor};
+use super::{Says, cursor, note_field, orders, set_cursor};
 use crate::{
     icons::Icon,
     kit,
@@ -66,6 +66,8 @@ pub(super) enum Pick {
     Point,
     /// The styles, to see before choosing.
     Styles,
+    /// Where the thing is picked by hand.
+    Open(Open),
     Export,
     /// Every action VeeCut has.
     Everything,
@@ -130,7 +132,7 @@ pub(super) fn examples(kind: VideoKind) -> [&'static str; 3] {
             "Blur my name wherever it shows",
         ],
         VideoKind::Podcast => [
-            "Cut to whoever is talking",
+            "Leave out where we repeat ourselves",
             "Find the three best moments",
             "Put both our names on screen",
         ],
@@ -274,12 +276,6 @@ impl Studio {
         }
     }
 
-    /// Whether what is in the box could go on as something VeeCut does.
-    pub(in crate::app) fn offers(&self, ctx: &egui::Context) -> bool {
-        let choices = self.choices(ctx);
-        choices.rows().count() > choices.near || self.ghost(ctx).is_some()
-    }
-
     /// What comes closest to words VeeCut did not understand, best first.
     pub(super) fn closest(&self) -> Vec<Choice> {
         const MOST: usize = 3;
@@ -293,16 +289,23 @@ impl Studio {
             pick: Pick::Do(steps.clone()),
             suggested: None,
         });
+        let place = near.open.map(place_row);
         let new = |action: &&&'static Action| {
             let mut said = near.say.iter().flatten();
-            said.all(|step| step.action != action.id)
+            let there = near.open.is_some() && orders::picked_in(action.id) == near.open;
+            !there && said.all(|step| step.action != action.id)
         };
         let others = near
             .actions
             .iter()
             .filter(new)
             .map(|action| self.action_row(action));
-        said.chain(others).take(MOST).collect()
+        place
+            .into_iter()
+            .chain(said)
+            .chain(others)
+            .take(MOST)
+            .collect()
     }
 
     /// The few best next steps for this edit and the way to all of them; with something typed,
@@ -327,29 +330,41 @@ impl Studio {
             && let Some(steps) = self.here()
         {
             said = steps.first().map(|step| step.action.clone());
+            let mut words = note_flow::in_words(&steps);
+            if let Some(then) = mind.answer.then {
+                words = format!("{words}, then {}", crate::changes::go_on(&then.words()));
+            }
             here.push(Choice {
                 icon: action_icon(&steps[0].action),
-                words: note_flow::in_words(&steps),
+                words,
+                note: "↩".into(),
+                pick: Pick::Send,
+                suggested: None,
+            });
+        } else if let Some(order) = self.order() {
+            here.push(Choice {
+                icon: order.icon(),
+                words: order.words(),
                 note: "↩".into(),
                 pick: Pick::Send,
                 suggested: None,
             });
         }
+        if here.is_empty() {
+            here.extend(orders::to_pick(words).map(place_row));
+        }
+        // Nobody who asks for a better video knows yet of what.
+        let vague = said.is_none() && orders::vague(words);
         for suggestion in mind.suggestions(self.ask.last) {
             let action = actions::find(suggestion.action);
             let fits = words.is_empty()
+                || vague
                 || found(words, &suggestion.text)
                 || action.is_some_and(|a| a.words.iter().any(|way| found(words, way)));
             if !fits || said.as_deref() == Some(suggestion.action) {
                 continue;
             }
-            here.push(Choice {
-                icon: action_icon(suggestion.action),
-                words: suggestion.text.clone(),
-                note: suggestion.detail.clone(),
-                pick: Pick::Run(step(suggestion)),
-                suggested: Some(suggestion.action),
-            });
+            here.push(suggested(suggestion));
         }
         // Words that go on as something it does are not finished yet.
         if !words.is_empty() && here.is_empty() && mind.settled() {
@@ -390,6 +405,7 @@ impl Studio {
         let ready = ready.into_iter().find(|s| s.action == action.id);
         let pick = match template(action) {
             _ if action.id == "apply_style" => Pick::Styles,
+            _ if let Some(place) = orders::picked_in(action.id) => Pick::Open(place),
             Some((words, _)) => Pick::Fill(words),
             None => Pick::Run(ready.map_or_else(
                 || Step {
@@ -400,7 +416,7 @@ impl Studio {
                 step,
             )),
         };
-        let more = if matches!(pick, Pick::Fill(_) | Pick::Styles) {
+        let more = if matches!(pick, Pick::Fill(_) | Pick::Styles | Pick::Open(_)) {
             "…"
         } else {
             ""
@@ -717,6 +733,11 @@ impl Studio {
                 }
                 return;
             }
+            Pick::Open(place) => {
+                self.words_done(ctx);
+                self.open_place(place, ctx);
+                return;
+            }
             Pick::Styles => {
                 clear(self);
                 self.ask.close(ctx);
@@ -818,10 +839,37 @@ impl Studio {
     }
 }
 
+/// A next step to press.
+pub(super) fn suggested(suggestion: &actions::Suggestion) -> Choice {
+    Choice {
+        icon: action_icon(suggestion.action),
+        words: suggestion.text.clone(),
+        note: suggestion.detail.clone(),
+        pick: Pick::Run(step(suggestion)),
+        suggested: Some(suggestion.action),
+    }
+}
+
+fn place_row(open: Open) -> Choice {
+    let (icon, words) = orders::place(open);
+    Choice {
+        icon,
+        words: format!("{words}…"),
+        note: String::new(),
+        pick: Pick::Open(open),
+        suggested: None,
+    }
+}
+
 fn step(suggestion: &actions::Suggestion) -> Step {
+    let mut inputs = suggestion.inputs.clone();
+    if suggestion.action == "add_title" {
+        // Its words are only an example: without them they are typed on the picture.
+        inputs.remove("text");
+    }
     Step {
         action: suggestion.action.into(),
-        inputs: suggestion.inputs.clone(),
+        inputs,
         text: suggestion.text.clone(),
     }
 }

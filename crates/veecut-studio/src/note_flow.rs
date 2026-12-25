@@ -256,7 +256,6 @@ impl Studio {
         self.poll_pointing(ctx);
         self.poll_voice(ctx);
         self.think();
-        self.say_who(ctx);
         if self.ask.sending && self.ask.mind.settled() && !self.note_draft.capturing() {
             self.ask.sending = false;
             self.decide(ctx);
@@ -266,7 +265,23 @@ impl Studio {
         {
             self.finish_run(result);
         }
+        self.go_on_with(ctx);
         self.dispatch_note();
+    }
+
+    /// Does the button that a request ended with, once the request is done.
+    fn go_on_with(&mut self, ctx: &egui::Context) {
+        let Some((id, order)) = self.ask.then else {
+            return;
+        };
+        let done = self.notes.get(id).map(|note| note.state);
+        if matches!(done, Some(NoteState::Queued | NoteState::Working)) {
+            return;
+        }
+        self.ask.then = None;
+        if done == Some(NoteState::Done) {
+            self.do_order(order, ctx);
+        }
     }
 
     /// Keeps the box's own understanding up to date with the edit and the words.
@@ -320,19 +335,35 @@ impl Studio {
     }
 
     fn decide(&mut self, ctx: &egui::Context) {
-        let words = self.services.prompt.trim().to_owned();
-        if words.is_empty() {
+        if self.services.prompt.trim().is_empty() {
             return;
         }
-        let here = self.here();
-        let agent = self.services.agent;
-        if here.is_none() {
-            // The words stay in the box until there is someone to send them to.
-            let Some(kind) = agent else {
-                self.ask.says = Some(Says::NeedsAgent);
-                self.ask.show();
-                return;
-            };
+        let Some(here) = self.here() else {
+            self.decide_who(ctx);
+            return;
+        };
+        // Said more than once, it is asked which one is meant.
+        let answer = &self.ask.mind.answer;
+        let there = |(at, steps): &(f64, Vec<Match>)| {
+            Some((*at, mind::fit(steps, &self.note_draft.things)?))
+        };
+        let places: Vec<_> = answer.places.iter().filter_map(there).collect();
+        if places.len() > 1 {
+            self.ask.says = Some(Says::Which(places));
+            self.ask.show();
+            return;
+        }
+        self.send_here(here, ctx);
+    }
+
+    /// Finds out who does what VeeCut's own edits cannot: a button of the window, the connected
+    /// agent, or nobody yet. The words stay in the box until there is someone to send them to.
+    fn decide_who(&mut self, ctx: &egui::Context) {
+        if let Some(order) = self.order() {
+            self.obey(order, ctx);
+            return;
+        }
+        if let Some(kind) = self.services.agent {
             // While they are being checked it can wait in the queue.
             if self.services.agents_ready()
                 && let Some(why) = self.services.note_disabled_reason(kind)
@@ -340,43 +371,55 @@ impl Studio {
                 self.ask.says = Some(Says::CannotRun(why));
                 return;
             }
+            self.send_off(Vec::new(), Some(kind), ctx);
+            return;
         }
-        let agent = agent.filter(|_| here.is_none());
+        let section = self.note_draft.section.is_some();
+        let place = ask::orders::to_pick(&self.services.prompt);
+        let place = place.or(self.ask.mind.answer.near.open);
+        if let Some(place) = place.filter(|_| !section) {
+            if let Some(at) = ask::orders::which_end(&self.services.prompt) {
+                self.seek(at);
+            }
+            self.words_done(ctx);
+            self.open_place(place, ctx);
+            return;
+        }
+        let vague = !section && ask::orders::vague(&self.services.prompt);
+        let ideas = vague && !self.ask.mind.suggestions(self.ask.last).is_empty();
+        self.ask.says = Some(if ideas { Says::Ideas } else { Says::NeedsAgent });
+        self.ask.show();
+    }
+
+    /// Does the request in the box with `steps`, and then what it ended with.
+    pub(super) fn send_here(&mut self, steps: Vec<Step>, ctx: &egui::Context) {
+        let then = self.ask.mind.answer.then;
+        if self.send_off(steps, None, ctx) {
+            self.ask.then = self.ask.shown.zip(then);
+        }
+    }
+
+    /// Puts what is in the box in the queue and empties it. False when that did not work.
+    fn send_off(
+        &mut self,
+        steps: Vec<Step>,
+        agent: Option<AgentKind>,
+        ctx: &egui::Context,
+    ) -> bool {
+        let words = self.services.prompt.trim().to_owned();
         let draft = std::mem::take(&mut self.note_draft);
-        match self.enqueue(words, true, here.unwrap_or_default(), agent, &draft) {
+        match self.enqueue(words, true, steps, agent, &draft) {
             Ok(()) => {
                 self.services.prompt.clear();
                 self.ask.emptied();
                 self.ask.close(ctx);
+                true
             }
             Err(error) => {
                 self.note_draft = draft;
                 self.notice(format!("Could not send this: {error:#}"));
+                false
             }
-        }
-    }
-
-    /// Says that the words need an agent, once somebody without one stops typing and nothing VeeCut
-    /// does itself fits them. While they type it could still become something it does.
-    fn say_who(&mut self, ctx: &egui::Context) {
-        const PAUSE: Duration = Duration::from_millis(600);
-        let Some(since) = self.ask.unsure else { return };
-        if !self.ask.mind.settled() {
-            return;
-        }
-        // Another question waits for its answer.
-        let asks = !matches!(self.ask.says, None | Some(Says::Did(_) | Says::Failed(_)));
-        let words = self.services.prompt.trim();
-        // Quotes to fill in, or one word, are the start of something.
-        let begun = words.split_whitespace().count() < 2 || words.contains("“”");
-        let fits = self.here().is_some() || self.offers(ctx);
-        if self.services.agent.is_some() || !self.ask.is_open() || asks || begun || fits {
-            self.ask.unsure = None;
-        } else if let Some(left) = PAUSE.checked_sub(since.elapsed()) {
-            ctx.request_repaint_after(left);
-        } else {
-            self.ask.unsure = None;
-            self.ask.says = Some(Says::NeedsAgent);
         }
     }
 
@@ -671,8 +714,8 @@ impl Studio {
                 Ok(Made::Nothing(why)) => Ok(Ok(Some(Change {
                     title: "Nothing changed".into(),
                     detail: why,
-                    times: Vec::new(),
                     note: Some(id),
+                    ..Change::default()
                 }))),
                 Ok(Made::Download(first)) => {
                     let asked = self.document.as_ref().map(|doc| {
@@ -698,6 +741,10 @@ impl Studio {
             }
         }
         self.end_request(id, state, None, message, None);
+        if change.is_none() && !stopped {
+            // To say it another way.
+            self.give_back(id);
+        }
         self.ask.says = Some(match change {
             Some(change) => Says::Did(change),
             None => Says::Failed(id),
@@ -740,12 +787,9 @@ impl Studio {
             // Check video looks and changes nothing.
             return Ok(Some(Change {
                 title: done.title,
-                detail: match done.warnings.as_slice() {
-                    [] => "Free, on this computer".into(),
-                    [first, ..] => first.clone(),
-                },
-                times: Vec::new(),
+                detail: done.warnings.first().cloned().unwrap_or_default(),
                 note: Some(id),
+                ..Change::default()
             }));
         }
         before.save(&path_before)?;
@@ -777,11 +821,12 @@ impl Studio {
         let parts = done.parts.iter().map(|part| changes::go_on(part));
         (note.changes, note.times) = (parts.collect(), changes.times);
         note.mixed = 0;
-        let change = did(note, done.warnings.len(), &done.skipped).unwrap_or(Change {
+        let paid = self.services.agent.is_some();
+        let change = did(note, done.warnings.len(), &done.skipped, paid).unwrap_or(Change {
             title: done.title,
             detail: done.detail,
-            times: Vec::new(),
             note: Some(id),
+            ..Change::default()
         });
         if !self.playback.playing
             && let Some(at) = done.look_at
@@ -864,11 +909,11 @@ impl Studio {
         self.ask.last = None;
         let done = self.notes.get(id).filter(|_| state == NoteState::Done);
         self.ask.says = Some(match done {
-            Some(note) => Says::Did(did(note, 0, &[]).unwrap_or(Change {
+            Some(note) => Says::Did(did(note, 0, &[], true).unwrap_or(Change {
                 title: "Nothing changed".into(),
                 detail: format!("{} · {}", outcome.agent.label(), note.price()),
-                times: Vec::new(),
                 note: Some(id),
+                ..Change::default()
             })),
             None => Says::Failed(id),
         });
@@ -894,7 +939,7 @@ impl Studio {
             title: "Changed outside Studio".into(),
             detail: Changes::sentence(&changes.lines),
             times: changes.times,
-            note: None,
+            ..Change::default()
         }));
     }
 
@@ -1186,14 +1231,17 @@ impl Studio {
             self.note_draft = Draft::default();
             self.ask.emptied();
         }
-        let change = self.notes.get(id).and_then(|note| did(note, 0, &[]));
+        let paid = self.services.agent.is_some();
+        let change = self.notes.get(id);
+        let change = change.and_then(|note| did(note, 0, &[], paid));
         self.ask.says = change.map(Says::Did);
     }
 }
 
 /// The row for a request that changed something: what, why the rest of it was left out, in how long
-/// a video, by whom, for how much, and how much of it to check.
-fn did(note: &Note, warnings: usize, skipped: &[String]) -> Option<Change> {
+/// a video, by whom, for how much, and how much of it to check. What VeeCut does itself is always
+/// free, so that is said only where something else is `paid`.
+fn did(note: &Note, warnings: usize, skipped: &[String], paid: bool) -> Option<Change> {
     let (title, rest) = Changes::title(&note.changes);
     if title.is_empty() {
         return None;
@@ -1203,7 +1251,9 @@ fn did(note: &Note, warnings: usize, skipped: &[String]) -> Option<Change> {
     detail.extend(skipped.iter().map(|why| why.trim_end_matches('.').into()));
     detail.extend(note.length_change());
     detail.extend(note.agent.map(|agent| agent.label().to_owned()));
-    detail.push(note.price());
+    if paid || note.goes_online() {
+        detail.push(note.price());
+    }
     if warnings > 0 {
         detail.push(format!("{warnings} to check"));
     }
@@ -1212,6 +1262,7 @@ fn did(note: &Note, warnings: usize, skipped: &[String]) -> Option<Change> {
         detail: detail.join(" · "),
         times: note.times.clone(),
         note: Some(note.id),
+        ..Change::default()
     })
 }
 

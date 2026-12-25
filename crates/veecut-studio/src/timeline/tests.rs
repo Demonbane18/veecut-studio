@@ -54,6 +54,20 @@ fn style_group_keeps_manual_items_and_stacks_overlaps_when_expanded() {
 }
 
 #[test]
+fn a_row_over_the_main_one_has_room_in_the_smallest_window() {
+    let mut project = cut_project();
+    let captions = project.track_of_kind(TrackKind::Captions).unwrap();
+    let page = ItemBody::Caption(Caption { words: Vec::new() });
+    project.tracks[captions].items = vec![Item::new("page", 0.0, 1.0, page)];
+    let mut rows = rows::Rows::default();
+    for (room, tall) in [(200.0, 80.0), (84.0, 54.0), (20.0, 50.0)] {
+        rows.update(&project, &HashSet::new(), room);
+        let over = rows.get(captions).unwrap().height();
+        assert_eq!((rows.main_height(), over), (tall, 30.0), "{room}");
+    }
+}
+
+#[test]
 fn fit_keeps_the_end_visible_even_for_long_edits() {
     for duration in [54.0, 7_200.0] {
         let viewport = 1_400.0;

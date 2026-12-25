@@ -773,6 +773,13 @@ impl Studio {
                 start = true;
             }
             Some(Act::Review) => self.review_export(),
+            Some(Act::Look(note)) => {
+                self.review_export();
+                let doc = self.document.as_ref();
+                if let Some(at) = doc.and_then(|doc| inspector::moment(&note, &doc.project)) {
+                    self.seek(at);
+                }
+            }
             Some(Act::Fix(fix)) => self.take_way_out(&fix),
             Some(Act::Find) => {
                 if let Some(folder) = rfd::FileDialog::new().pick_folder() {
@@ -1471,6 +1478,8 @@ enum Act {
     Only(Save),
     /// The list of what is left to check.
     Review,
+    /// The same, at the moment this note is about.
+    Look(String),
     /// What helps with a note, at once.
     Fix(Fix),
     /// The folder missing files are in.
@@ -1535,7 +1544,7 @@ fn checks(
         let words = format!("{} notes to check", others.len());
         rows.push((words, "Look", Act::Review));
     } else {
-        let row = |note: &String| (note.clone(), "Look", Act::Review);
+        let row = |note: &String| (note.clone(), "Look", Act::Look(note.clone()));
         rows.extend(others.into_iter().map(row));
     }
     if unfinished > 0 {
@@ -1684,7 +1693,7 @@ mod tests {
             [
                 ("greer.mp4 is missing", &Act::Find),
                 (off, &Act::Fix(Fix::ShowWhole)),
-                (note, &Act::Review),
+                (note, &Act::Look(note.into())),
                 ("2 requests did not finish", &Act::Review),
             ]
         );

@@ -4,20 +4,20 @@ A recipe makes the first draft. It decides by rule where to cut, when to punch i
 
 ## Ten kinds of video
 
-Start with the first three. They are the dependable ones. The other seven are experimental, so check their drafts more closely.
+All ten were made from real recordings before version 0.4.0 came out. The first three have been used the longest. Every first cut lists what VeeCut was unsure about, so look at that before you share it.
 
 | Kind | For | What the recipe does |
 | --- | --- | --- |
 | `talking-head-short` | Reels, TikTok, Shorts | 9:16, cuts pauses and retakes, face crop, 1.15x zooms so no shot runs past 2.8 s, hook text, captions off the face, B-roll from `--broll`, music and sound effects from your style |
 | `talking-head-long` | YouTube, Facebook feed | Natural cuts, 1.10x zooms about every 7 s, captions off the face, B-roll from `--broll` |
 | `tutorial` | Screen recordings | Natural cuts, word-free silent stretches of 2 s or more played 2 to 8 times faster with a speed label (narration always at normal speed), captions where nothing is written: at the bottom, at the top, or under the screen, which gets a little smaller |
-| `podcast` (experimental) | Podcasts, interviews | One camera: gentle zooms. Two to four cameras: synced by sound, cuts to whoever speaks, by the microphones or, when they share one, by their mouths. A camera that began later or stopped early shows only while it was recording. The sound is that of the first file |
-| `clips` (experimental) | Long video to shorts | Finds the strongest 20 to 60 s moments that make sense by themselves, a question together with its answer, and makes one vertical draft per moment. When there are fewer than you asked for, it makes fewer. Each clip lists only its own notes to check. With two people in the picture the crop shows the one who speaks. Optional `--broll` cutaways follow each clip's own sentences. |
-| `vlog` (experimental) | Trips, days, events | Footage cut to the music's beat, each second of it used once and the liveliest moments first, photos panned and zoomed. Without a song VeeCut makes the music |
-| `explainer` (experimental) | Faceless narration | Ordered images/video per sentence, hold/push/glide motion, heading cards, ducked music; without visuals big captions on a moving background whose colors suit the subject |
-| `promo` (experimental) | Launches, ads | Lines of copy in one look and size, slammed on the beat over footage, ending on a call to action. Without a song VeeCut makes the music |
-| `music-video` (experimental) | Songs, lyric videos | Footage cut on the beat, one caption per sung line, from LRC or transcribed from the song |
-| `documentary` (experimental) | A talking head as a fast documentary | Pictures on the lines that name something to show, re-coloured, with your face on the others, cut effects, word-by-word captions, a click on every change and a music bed cut under the punchline |
+| `podcast` | Podcasts, interviews | One camera: gentle zooms. Two to four cameras: synced by sound, cuts to whoever speaks, by the microphones or, when they share one, by their mouths. A camera that began later or stopped early shows only while it was recording. The sound is that of the first file |
+| `clips` | Long video to shorts | Finds the strongest 20 to 60 s moments that make sense by themselves, a question together with its answer, and makes one vertical draft per moment. When there are fewer than you asked for, it makes fewer. Each clip lists only its own notes to check. With two people in the picture the crop shows the one who speaks. Optional `--broll` cutaways follow each clip's own sentences. |
+| `vlog` | Trips, days, events | Footage cut to the music's beat, each second of it used once and the liveliest moments first, photos panned and zoomed. Without a song VeeCut makes the music |
+| `explainer` | Faceless narration | Ordered images/video per sentence, hold/push/glide motion, heading cards, ducked music; without visuals big captions on a moving background whose colors suit the subject |
+| `promo` | Launches, ads | Lines of copy in one look and size, slammed on the beat over footage, ending on a call to action. Without a song VeeCut makes the music |
+| `music-video` | Songs, lyric videos | Footage cut on the beat, one caption per sung line, from LRC or transcribed from the song |
+| `documentary` | A talking head as a fast documentary | Pictures on the lines that name something to show, re-coloured, with your face on the others, cut effects, word-by-word captions, a click on every change and a music bed cut under the punchline |
 
 Shorts and clips are 9:16, and an explainer follows `format` in your style. Everything else keeps the shape most of your footage was filmed in. `--aspect 9:16`, `16:9`, `1:1` or `4:5` chooses another one. Then each shot is aimed at the person or the action in it, and VeeCut says when a lot is cut off.
 

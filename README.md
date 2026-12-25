@@ -52,18 +52,20 @@ Compare before and after. One Undo takes the whole request back.
 
 Give VeeCut what you have. It makes a first cut, and you change the rest.
 
-| Video | You give it | State |
+| Video | You give it | Look at this before you share it |
 | --- | --- | --- |
-| Short video | You talking | STATUS |
-| Long video | You talking | STATUS |
-| Tutorial | A screen recording | STATUS |
-| Podcast | A conversation, one to four cameras. It shows whoever speaks | STATUS |
-| Best moments | A long video | STATUS |
-| Vlog | Your clips, with a song or without | STATUS |
-| Faceless video | A script | STATUS |
-| Promo | Clips and a few words | STATUS |
-| Music video | A song and clips | STATUS |
-| Documentary | A talk and pictures | STATUS |
+| Short video | You talking | The opening title it chose |
+| Long video | You talking | Names and numbers in the captions |
+| Tutorial | A screen recording | Small writing, in a tall version |
+| Podcast | A conversation, one to four cameras. It shows whoever speaks | Moments when two people talk at once |
+| Best moments | A long video | Where each clip begins and ends |
+| Vlog | Your clips, with a song or without | Whether your favorite shot is in it |
+| Faceless video | A script | The pictures it found for you |
+| Promo | Clips and a few words | Where the lines break |
+| Music video | A song and clips | Lyrics it heard by itself, and the crops of a tall version |
+| Documentary | A talk and pictures | Which picture came to which line |
+
+Before this version came out we made each kind from real recordings, in the app, by typing, in the terminal and over MCP.
 
 ![The first screen, with the ten kinds of video](docs/images/start.png)
 

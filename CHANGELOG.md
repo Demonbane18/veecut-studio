@@ -78,6 +78,9 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Cut out or keep a part by its times: "cut from 0:05 to 0:08", "delete the first 3 seconds", "keep only the first minute", or "delete this clip". Speed the whole video up or slow it down: "make it 1.2x faster".
 - Zoom in at one moment: "zoom in when I say long pauses" or "zoom in on my face at 0:05".
 - When VeeCut can't do exactly what you typed, the box offers the closest edits as buttons, and they come first in the list while you type. `veecut do` and MCP answer with words that work, such as `veecut do "cut 0:09 to 0:19"`.
+- The box does what the buttons do: "undo", "split the clip here", "duplicate this clip", "play", "export the video", also at the end of a request: "cut the pauses and export it". "Add a sticker", "add a filter" or "change the caption style" opens the place to pick one.
+- "Make it more engaging" or "gandahan mo pa" gets three things to try, one press each.
+- When the words you name are said more than once, the box asks which one, with their times and **Both**.
 - Suggestions fit the kind of video: blend the shots of a vlog, cut them to the beat, blur empty sides, clean a voice when there is noise behind it, save a podcast's sound.
 - Nine voices for a clip: deep, high, robot, phone, megaphone, radio, echo, cave and underwater. The words stay on the picture.
 - "Make the cuts faster" cuts a vlog, a promo or a music video twice as often, on the beat, with footage it has not shown yet.
@@ -107,8 +110,18 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - **Text** opens on its colorful titles. With a caption selected, its looks stand once on the screen, larger. Words behind a person have **Auto size**.
 - The sample recording says **Make a first cut**, the name of the button.
 
+- The box says no only after you send, never while you type. The buttons that help come first, and words VeeCut could not do stay in the box.
+- **Styles** opens on your styles. A link or a file to add is under **Find more**.
+- "Cost not reported" is gone from the steps of an agent, and "Free, on this computer" from every result.
+
 ### Fixed
 
+- **None** in Canvas no longer takes Canvas away on a video without footage.
+- First steps never lie on your files or on the prompt box.
+- Sliders keep their full width in a narrow card, and the timeline shows the captions in the smallest window with large text, and the row of what you just added.
+- A first cut opens with the pictures of your files, not with grey ones.
+- **Look** in Export goes to the moment the note is about, and the times beside a result are where the change shows.
+- "Background is locked" has a button that unlocks it, and the bars of the cinematic look are called Black bars on the timeline.
 - Effects work on titles, and the **Neon** title can be added.
 - No message talks about ops, tracks and items any more. **Copy** still has the whole error.
 - **Export** names everything the number at the top counts, also what your last request left to check, with a button that shows a cut-off picture whole.

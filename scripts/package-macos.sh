@@ -17,7 +17,7 @@ if [[ $(lipo -archs "$binary") != arm64 ]]; then
 fi
 version=$("$binary" --version)
 version=${version#veecut }
-version=${version%%[-+]*}
+version=${version%%[-+ ]*}
 
 staging=$(mktemp -d "${TMPDIR:-/tmp}/veecut-package.XXXXXXXX")
 trap 'rm -rf -- "$staging"' EXIT

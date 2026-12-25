@@ -10,7 +10,8 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "remove", "cut", "cut out", "delete", "take out", "take off", "take away", "get rid of",
         "erase", "drop", "kill", "eliminate", "edit out", "tanggalin", "tanggalan", "tanggal",
         "alisin", "alisan", "alis", "burahin", "putulin", "patayin", "no more", "scrap", "ditch",
-        "lose", "ayoko na ng", "ayaw ko na ng", "take them out", "take it out",
+        "lose", "ayoko na ng", "ayaw ko na ng", "take them out", "take it out", "shave",
+        "shave off", "chop", "chop off",
     ]),
     // Takes pauses out, but only makes music shorter and captions tidier.
     ("TRIM", &[
@@ -289,7 +290,8 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ("NAMETAG", &[
         "name tag", "nametag", "lower third", "lowerthird", "name title", "name card", "name plate",
         "name label", "my name", "who i am", "who is talking", "who's talking", "name",
-        "pangalan ko", "pangalan", "pangalan niya", "pangalan nya",
+        "pangalan ko", "pangalan", "pangalan niya", "pangalan nya", "my name under me",
+        "my name below me",
     ]),
     ("ENDCARD", &[
         "end card", "endcard", "end screen", "endscreen", "ending card", "closing card", "outro",

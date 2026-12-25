@@ -754,6 +754,13 @@ fn background(ask: &mut Ask, project: &Project) -> bool {
     ask.skip(&["ALL"]);
     if let Some(Slot::Color(color)) = ask.pull(|s| matches!(s, Slot::Color(_))) {
         ask.skip(&["COLOR", "MAKE", "USE", "ADD"]);
+        // "Dark green", "light blue"
+        let half = |c: u8, end: u8| c / 2 + end / 2;
+        let color = match (ask.take("DARK"), ask.take("LIGHT") | ask.take("BRIGHT")) {
+            (true, _) => Color::rgb(color.r / 2, color.g / 2, color.b / 2),
+            (_, true) => Color::rgb(half(color.r, 255), half(color.g, 255), half(color.b, 255)),
+            _ => color,
+        };
         ask.set("color", color.to_string());
         return named && !moves && !circles;
     }
@@ -764,7 +771,7 @@ fn background(ask: &mut Ask, project: &Project) -> bool {
         return named || circles;
     }
     ask.set("circles", "none".into());
-    ask.take("REMOVE") && (circles || named && moves)
+    ask.take("REMOVE") && (circles || named)
 }
 
 fn voice_over(reader: &Reader, ask: &mut Ask, this: bool) -> bool {

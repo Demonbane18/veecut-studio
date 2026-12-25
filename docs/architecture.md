@@ -292,6 +292,13 @@ and every ffmpeg run inherits the limit; it goes up to 10,240 or the system's ow
 `ffmpeg()` refuses a version older than 5.1, the first whose limiter has `latency`, with an error
 that names it, so `doctor`, Studio's readiness check and every command say the same.
 
+`ffmpeg.rs` gets both programs for a computer that has none or only an old one, once a person asks:
+Studio's **Get it** on the start screen, or `veecut doctor --ffmpeg`. The builds are pinned by
+address, size and SHA-256 like every other download and go to `tools/ffmpeg-VERSION` in VeeCut's own
+folder, which `media` looks at last. What `ffmpeg()` found is kept for the run and a miss is not, so
+nothing has to be started again. There is no build for Linux, where the start screen copies the
+command instead.
+
 One rule says which streams of a file are read. The picture is the first video stream that is
 not an attached picture (ffmpeg `V:0`), and the sound is the first audio stream (`a:0`). `probe`
 describes those two, and every ffmpeg and ffprobe run that reads a picture or a sound names them
@@ -727,8 +734,9 @@ along, and the ones to the server on this computer ignore proxy settings (`speak
 
 Lines are cached in `speech/` by voice, model and text, so a script with one new sentence has that
 one said. Models and programs come from pinned addresses through `download.rs`, which transcription
-uses too: size and SHA-256 are checked, and a download goes on where it stopped. The files of a voice
-count to 100% once, together ("Voice download 40%").
+uses too: size and SHA-256 are checked, and a download goes on where it stopped, by itself until eight
+connections in a row brought nothing. The files of a voice count to 100% once, together ("Voice
+download 40%").
 
 `llama-server` runs only while lines are spoken (`zonos.rs`). It listens on 127.0.0.1 on a random
 port, wants a key made for that run (in its environment, not on its command line), and gets no
@@ -3113,8 +3121,9 @@ the git commit it was built from (`0.1.0 (e6425bc)`, stamped by `crates/veecut/b
 ```
 veecut init [DIR]                     set up a workspace (folders, built-in skill, agent config) in DIR, else the
                                       --workspace folder, else the current folder
-veecut doctor                         check ffmpeg, transcription, the cut-out model, agents, the skills catalog and,
-                                      inside a workspace, the files that connect coding agents to it
+veecut doctor [--ffmpeg]              check ffmpeg, transcription, the cut-out model, agents, the skills catalog and,
+                                      inside a workspace, the files that connect coding agents to it; with --ffmpeg,
+                                      first get an ffmpeg for VeeCut when this computer has none
 veecut connect [AGENT] [--login]      the connected agents' readiness and next step, who else could be connected, then
                                       the workspace's agent files; with AGENT, run its own sign-in in this terminal
                                       when it is signed out (or always with --login), check again and let VeeCut use

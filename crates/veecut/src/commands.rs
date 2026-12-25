@@ -3050,6 +3050,17 @@ pub fn init(dir: Option<&Path>) -> Result<Out> {
     Ok(Out::new(text, json!({ "root": ws.root })))
 }
 
+/// Fetches ffmpeg for VeeCut unless one that works is here.
+pub fn fetch_ffmpeg(progress: &mut dyn FnMut(&str)) -> Result<()> {
+    if media::ffmpeg().is_ok() && media::ffprobe().is_ok() {
+        return Ok(());
+    }
+    if in_agent_run() {
+        bail!("Ask the person to run `veecut doctor --ffmpeg`: it downloads a program.");
+    }
+    veecut_engine::ffmpeg::fetch(progress, &Default::default())
+}
+
 pub fn doctor(workspace: Option<&Path>) -> Result<Out> {
     let mut lines = Vec::new();
     let mut checks = Vec::new();

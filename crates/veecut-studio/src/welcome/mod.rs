@@ -183,7 +183,7 @@ const DEFAULT_PROVIDER: &str = " (used by default)";
 
 impl Readiness {
     /// Runs the engine's checks. They search the disk for programs, so call this off the UI
-    /// thread. ffmpeg is looked for once per run, so a fix shows after a restart.
+    /// thread.
     pub(super) fn check() -> Self {
         let provider = Config::load()
             .map(|config| config.transcribe.provider)
@@ -260,6 +260,8 @@ pub(super) struct Start {
     /// The song in `my-sounds/music`, which a video cut to music takes when it gets none.
     own_song: Option<PathBuf>,
     sample: Option<Job<PathBuf>>,
+    /// VeeCut is fetching an ffmpeg of its own.
+    ffmpeg: Option<Job<()>>,
     work: Option<run::Work>,
     /// Why the last first cut failed, until the next try.
     error: Option<String>,
@@ -367,6 +369,7 @@ impl Start {
             inbox: Vec::new(),
             own_song: None,
             sample: None,
+            ffmpeg: None,
             work: None,
             error: None,
             question: None,
@@ -765,6 +768,17 @@ impl Studio {
                 Err(error) => self.notice(format!("Could not make the sample: {error}")),
             }
         }
+        if let Some(result) = self.start.ffmpeg.as_mut().and_then(Job::finished) {
+            let stopped = self.start.ffmpeg.take().is_some_and(|job| job.cancelling());
+            match result {
+                Ok(()) => {
+                    self.readiness = Job::spawn(|_| Ok(Readiness::check()));
+                    self.start.files.look_again();
+                }
+                Err(_) if stopped => {}
+                Err(error) => self.notice(format!("Could not get ffmpeg: {error}")),
+            }
+        }
         self.poll_work();
     }
 }
@@ -1011,6 +1025,25 @@ mod tests {
     }
 
     const MAKE: &str = "Make a first cut";
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn without_ffmpeg_one_button_gets_it_and_what_needs_it_waits() {
+        let test = "without_ffmpeg_one_button_gets_it_and_what_needs_it_waits";
+        if !crate::services::isolated(module_path!(), test) {
+            return;
+        }
+        let mut screen = Screen::open();
+        let found = || Ok(PathBuf::from("/opt/homebrew/bin/ffprobe"));
+        let missing = Err(anyhow::anyhow!("ffmpeg is not installed. Install it."));
+        let ready = Readiness::new(missing, found(), &[], "auto");
+        screen.studio.readiness.result = Some(Ok(ready));
+        screen.settle();
+        let size = veecut_engine::ffmpeg::download_size().unwrap();
+        assert!(screen.sees(&format!("Get it, {} MB", size.div_ceil(1_000_000))));
+        assert!(!screen.stage.part("Try the sample").enabled);
+        assert!(!screen.stage.part(MAKE).enabled);
+    }
 
     #[cfg(unix)]
     #[test]

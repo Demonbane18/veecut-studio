@@ -143,6 +143,7 @@ pub(super) fn step(line: &str) -> String {
         ("Finding pauses", "Listening to what is said"),
         ("Downloading the voice", "Downloading the voice"),
         ("Downloading the program", "Downloading the voice"),
+        ("Downloading the ff", "Getting ffmpeg"),
         ("Downloading the", "Downloading what listens to speech"),
         ("Model download", "Downloading"),
         ("Planning cuts", "Cutting the pauses"),

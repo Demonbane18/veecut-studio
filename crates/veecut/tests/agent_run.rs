@@ -197,6 +197,12 @@ fn check_frames_are_png_and_agents_name_files_inside_the_workspace() {
     let path = |name: &str| temp.path().join(name).to_str().unwrap().to_string();
     let (notes, picture, video) = (path("notes.txt"), path("frame.png"), path("cut.mp4"));
     std::fs::write(&notes, "mine").unwrap();
+    let (photo, words) = (path("photo.png"), path("words.srt"));
+    std::fs::write(&photo, "a picture").unwrap();
+    std::fs::write(&words, "1\n00:00:00,000 --> 00:00:01,000\nmine\n").unwrap();
+    let asset = format!(
+        r#"{{"op":"set","path":"/assets","value":[{{"id":"asset-1","path":{photo:?},"kind":"image","role":"broll"}}]}}"#
+    );
 
     for command in ["frame", "frames"] {
         refused(
@@ -210,6 +216,10 @@ fn check_frames_are_png_and_agents_name_files_inside_the_workspace() {
         &["frames", "--out", &picture],
         &["render", "--out", &video],
         &["edit", "--kind", "promo", "--copy", &notes],
+        &["edit", "--kind", "vlog", &photo],
+        &["add", &photo],
+        &["captions", "--import", &words],
+        &["ops", &asset],
     ] {
         refused(&veecut(&root, true, args), "outside this workspace");
     }

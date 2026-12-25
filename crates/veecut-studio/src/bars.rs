@@ -121,9 +121,9 @@ impl Studio {
         let folder = doc_dir(&self.document);
         if kit::menu_row(ui, Icon::FOLDER_OPEN, "Open folder", "").clicked()
             && let Some(folder) = folder
-            && let Err(error) = open::that(folder)
+            && let Err(error) = export::reveal(&folder)
         {
-            self.notice(format!("Could not open the folder: {error}"));
+            self.notice(format!("Could not show the folder: {error}"));
         }
     }
 

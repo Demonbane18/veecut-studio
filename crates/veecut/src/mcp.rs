@@ -687,13 +687,6 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
         }),
         "copy_project" => project_call(ws, args, Ctx::copy),
         "edit" => project_call(ws, args, |ctx, mut args: EditArgs| {
-            for file in &args.files {
-                let path = ctx.input_or_folder(file)?;
-                // A folder can hold texts, and text outside the workspace is not for agents.
-                if veecut_engine::media::kind_by_name(&path).is_none() {
-                    ctx.workspace_path(&path)?;
-                }
-            }
             args.copy = args.copy.map(|c| mcp_text(ctx, c)).transpose()?;
             args.script = args.script.map(|s| mcp_text(ctx, s)).transpose()?;
             ctx.edit(args, &mut progress)

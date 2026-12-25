@@ -34,6 +34,11 @@ struct Cue {
     words: Vec<String>,
 }
 
+/// The text of the subtitle file `path`.
+pub fn open(path: &Path) -> Result<String> {
+    decode(&crate::fsutil::read_up_to(path, LARGEST as u64)?)
+}
+
 /// The text of a subtitle file. Older programs write these as UTF-16 or Windows-1252.
 pub fn decode(bytes: &[u8]) -> Result<String> {
     ensure!(

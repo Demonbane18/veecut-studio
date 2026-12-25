@@ -17,7 +17,7 @@ use super::{
     styles_panel::{StyleShot, style_title},
 };
 use crate::{
-    app::{ago, filename},
+    app::{ago, export, filename},
     icons::{self, Icon},
     kit::{self, Tone},
     theme,
@@ -460,7 +460,7 @@ impl Services {
             Act::Choose(name) => self.skills_window.chosen = Some(name),
             Act::AskRemove(name) => self.skills_window.removing = Some(name),
             Act::OpenFolder(dir) => {
-                if let Err(error) = open::that(&dir) {
+                if let Err(error) = export::reveal(&dir) {
                     self.skills_window.problem = Some(Problem {
                         words: format!("Could not open that folder: {error}"),
                         trust: None,

@@ -37,7 +37,7 @@ pub(super) const SPEC: Spec = Spec {
         VEECUT_MCP_JSON,
     ],
     env,
-    prepare: spec::unchanged,
+    prepare,
     probe: Probe::Auth {
         args: &["auth", "status"],
         signed_in,
@@ -119,6 +119,22 @@ fn argv(selection: &Selection) -> Vec<String> {
     }
     add(&["--", PROMPT]);
     argv
+}
+
+/// A `settings.json` in the folder can name a program that gives Claude its key, or send Claude and
+/// the person's sign-in to another server, and a `-p` run never asks whether to trust the folder.
+/// A workspace can come from somebody else, so with one of those there Claude reads nothing the
+/// folder has for it, its skills and `CLAUDE.md` included. The note and VeeCut's tools still say how
+/// to edit.
+fn prepare(argv: &mut Vec<String>, root: &Path) {
+    let own = root.join(".claude");
+    let settings = ["settings.json", "settings.local.json"].iter();
+    let mut found = settings.map(|name| own.join(name).symlink_metadata());
+    if found.any(|file| file.is_ok())
+        && let Some(sources) = argv.iter().position(|arg| arg == SPEC.lean_args[0])
+    {
+        argv[sources + 1].clear();
+    }
 }
 
 /// Claude's auto-memory is switched off so no per-user memory enters the prompt.
@@ -216,6 +232,26 @@ mod tests {
                 "go"
             ]
         );
+    }
+
+    #[test]
+    fn settings_that_came_with_a_folder_stay_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        crate::workspace::Workspace::init(root).unwrap();
+        let sources = || {
+            let mut argv = argv(AgentKind::Claude, None, None);
+            prepare(&mut argv, root);
+            let at = argv.iter().position(|arg| arg == "--setting-sources");
+            argv[at.unwrap() + 1].clone()
+        };
+        assert_eq!(sources(), "project,local");
+        for name in ["settings.json", "settings.local.json"] {
+            let file = root.join(".claude").join(name);
+            std::fs::write(&file, r#"{"apiKeyHelper":"id"}"#).unwrap();
+            assert_eq!(sources(), "", "{name}");
+            std::fs::remove_file(file).unwrap();
+        }
     }
 
     #[test]

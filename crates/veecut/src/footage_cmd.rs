@@ -11,6 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use veecut_engine::footage::{self, Candidate, MediaKind, Provider, SearchOptions};
+use veecut_engine::fsutil;
 use veecut_engine::ops::{self, Op};
 use veecut_engine::project::{AssetRole, PROJECT_FILE, Source};
 use veecut_engine::workspace::{Conflict, Workspace};
@@ -137,8 +138,8 @@ impl Ctx {
             warnings: result.warnings.clone(),
         };
         let file = dir.join("last.json");
-        std::fs::write(&file, serde_json::to_string_pretty(&last)? + "\n")
-            .with_context(|| format!("writing {}", file.display()))?;
+        let saved = serde_json::to_string_pretty(&last)? + "\n";
+        fsutil::write_atomic(&file, saved.as_bytes())?;
 
         let mut counts = BTreeMap::new();
         for p in opts.providers.iter().filter(|p| pictures || p.has_audio()) {

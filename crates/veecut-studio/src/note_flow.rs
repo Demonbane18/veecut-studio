@@ -964,7 +964,8 @@ impl Studio {
                     .as_ref()
                     .zip(self.notes.get(id).and_then(notes::Note::local_frame))
                 {
-                    Some((doc, frame)) => open::that(doc.dir().join(frame))
+                    Some((doc, frame)) => frame_file(doc.dir(), frame)
+                        .and_then(|frame| Ok(open::that(frame)?))
                         .context("Could not open the original frame"),
                     None => Ok(()),
                 }
@@ -1241,6 +1242,14 @@ fn selection_time(project: &Project, selected: &HashSet<String>, playhead: f64) 
 fn due_note(notes: &Notes, busy: bool, checking: bool) -> Option<&Note> {
     let note = notes.next().filter(|_| !busy)?;
     (note.agent.is_none() || !checking).then_some(note)
+}
+
+/// The picture of a spot somebody circled. A project can come from somebody else, and a link in its
+/// place could lead to a program.
+fn frame_file(dir: &Path, frame: &Path) -> Result<PathBuf> {
+    let file = dir.join(frame);
+    anyhow::ensure!(file.symlink_metadata()?.is_file(), "it is a link");
+    Ok(file)
 }
 
 #[cfg(test)]

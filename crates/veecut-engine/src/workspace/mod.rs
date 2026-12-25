@@ -451,9 +451,13 @@ impl Workspace {
                 copy_tree(&entry.path(), &target.join(&file_name))?;
             }
             // Of the caches only what the edit shows: the shapes of people who were cut out.
+            // A project from somebody else can name any path, and its folders can be links.
+            let cache = real(dir).join(".cache");
             for asset in &loaded.project.assets {
                 let (from, to) = (dir.join(&asset.path), target.join(&asset.path));
-                if asset.path.starts_with(".cache") && from.is_file() {
+                let mut parts = asset.path.components();
+                let plain = parts.all(|part| matches!(part, std::path::Component::Normal(_)));
+                if plain && from.is_file() && real(&from).starts_with(&cache) {
                     fs::create_dir_all(to.parent().unwrap_or(&target))?;
                     fs::copy(&from, &to).with_context(|| format!("copying {}", from.display()))?;
                 }
@@ -818,8 +822,13 @@ impl Workspace {
             }
         }
         let noted = noted_exports(&self.projects().join(slug));
+        // The list comes with the project, so it can name a program. Only a video is one of these.
+        let video = |path: &Path| {
+            let file = fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file());
+            file && path.extension().is_some_and(|end| end == "mp4")
+        };
         for (n, path) in (1..).zip(noted) {
-            if path.is_file() && exports.iter().all(|(_, known)| *known != path) {
+            if video(&path) && exports.iter().all(|(_, known)| *known != path) {
                 exports.push((ExportName::Named(n), path));
             }
         }
@@ -1621,6 +1630,52 @@ mod tests {
         let asset = project.asset(&id).unwrap();
         assert_eq!(asset.path, Path::new("../../footage/still.png"));
         assert!(project.asset_path(&dir, asset).is_file());
+    }
+
+    #[test]
+    fn a_project_from_somebody_else_reaches_no_file_outside_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(&tmp.path().join("videos")).unwrap();
+        let thesis = tmp.path().join("thesis.docx");
+        fs::write(&thesis, b"mine").unwrap();
+        let asset = |id: &str, path: &str| Asset {
+            id: id.into(),
+            path: path.into(),
+            kind: crate::project::AssetKind::Image,
+            role: AssetRole::Mask,
+            duration: 0.0,
+            width: 64,
+            height: 64,
+            fps: 0.0,
+            has_audio: false,
+        };
+        let (dir, mut project) = ws
+            .create_project("Theirs", VideoKind::Vlog, Canvas::vertical())
+            .unwrap();
+        // Copied onto itself, a file is empty.
+        project.assets = vec![asset("asset-1", ".cache/../../../../thesis.docx")];
+        ws.save_project(&dir, &project).unwrap();
+        fs::create_dir_all(dir.join(".cache")).unwrap();
+        ws.copy_project(&dir, "").unwrap();
+        assert_eq!(fs::read(&thesis).unwrap(), b"mine");
+        // Files are named after an id.
+        let ours = project.clone();
+        project.assets = vec![asset("x/../../../thesis", "a.png")];
+        project.save(&dir.join(PROJECT_FILE)).unwrap();
+        assert!(ws.load_project(&dir).is_err());
+        ours.save(&dir.join(PROJECT_FILE)).unwrap();
+        // The list of exports can name a program, or a link that leads to one.
+        let program = ws.outbox().join("Final cut.command");
+        fs::write(&program, b"#!/bin/sh\n").unwrap();
+        ws.note_export(&dir, &program).unwrap();
+        #[cfg(unix)]
+        {
+            let link = ws.outbox().join("Final.mp4");
+            std::os::unix::fs::symlink(&program, &link).unwrap();
+            ws.note_export(&dir, &link).unwrap();
+        }
+        let slug = dir.file_name().unwrap().to_str().unwrap();
+        assert!(ws.project_exports(slug).unwrap().is_empty());
     }
 
     #[test]

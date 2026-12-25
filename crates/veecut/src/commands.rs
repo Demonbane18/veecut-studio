@@ -819,6 +819,22 @@ fn check_rights(
     Ok(())
 }
 
+/// Refuses an agent's ops that bring in a file from outside the workspace. What a person put in
+/// the project stays there.
+fn check_new_files(ws: &Workspace, dir: &Path, before: &[PathBuf], after: &Project) -> Result<()> {
+    let new = (after.assets.iter()).filter(|asset| !before.contains(&asset.path));
+    let root = resolved(&ws.root)?;
+    for asset in new {
+        if !resolved(&dir.join(&asset.path))?.starts_with(&root) {
+            bail!(
+                "{} is outside this workspace; agents can only use files inside it",
+                asset.path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 /// CLI and MCP share actionable save errors rather than engine-specific file details.
 pub(crate) fn project_error(error: anyhow::Error) -> anyhow::Error {
     if error.downcast_ref::<Conflict>().is_some() {
@@ -1284,12 +1300,7 @@ impl Ctx {
 
     /// An input file or a folder of them, by the same names.
     pub(crate) fn input_or_folder(&self, path: &Path) -> Result<PathBuf> {
-        let found = self.find_input(path, Path::exists)?;
-        // A folder can hold texts, which a person may read from anywhere and an agent may not.
-        if found.is_dir() || media::kind_by_name(&found).is_none() {
-            self.check_named(&found)?;
-        }
-        Ok(found)
+        self.find_input(path, Path::exists)
     }
 
     fn find_input(&self, path: &Path, fits: fn(&Path) -> bool) -> Result<PathBuf> {
@@ -1299,7 +1310,10 @@ impl Ctx {
             self.ws.root.join(path),
         ] {
             if fits(&candidate) {
-                return Ok(std::path::absolute(candidate)?);
+                let found = std::path::absolute(candidate)?;
+                // Words and frames of it go to the company whose model the agent is.
+                self.check_named(&found)?;
+                return Ok(found);
             }
         }
         bail!("{} not found (also looked in inbox/)", path.display())
@@ -2068,6 +2082,10 @@ impl Ctx {
                 };
                 let done = ops::apply_all(p, &list).map_err(known)?;
                 check_rights(&dir, &before.sources, &files, &list, p)?;
+                if in_agent_run() {
+                    let had: Vec<PathBuf> = before.assets.iter().map(|a| a.path.clone()).collect();
+                    check_new_files(&self.ws, &dir, &had, p)?;
+                }
                 if p.canvas != before.canvas {
                     // In another shape, a clip that follows somebody shows its whole picture again.
                     *p = derive::let_go(&self.ws, &dir, p)?.0;
@@ -2636,8 +2654,8 @@ impl Ctx {
             if given.contains("-->") {
                 return Ok(given.to_owned());
             }
-            let bytes = std::fs::read(given).with_context(|| format!("reading {given}"))?;
-            subtitles::decode(&bytes)
+            self.ws.check_words(Path::new(given))?;
+            subtitles::open(Path::new(given))
         });
         let subtitles = subtitles.transpose()?;
         let dir = self.ws.resolve_project(args.project.project.as_deref())?;

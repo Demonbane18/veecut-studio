@@ -3071,6 +3071,13 @@ impl Project {
             if !ids.insert(a.id.as_str()) {
                 bail!("at /assets/{n}/id: id {:?} is used twice", a.id);
             }
+            // Files are named after it, such as `transcript-asset-2.json`.
+            if a.id.contains(['/', '\\', ':']) {
+                bail!(
+                    "at /assets/{n}/id: id {:?} must not have / \\ or : in it",
+                    a.id
+                );
+            }
         }
         if let Some(id) = self.sources.keys().find(|id| self.asset(id).is_none()) {
             let mut at = String::from("/sources/");

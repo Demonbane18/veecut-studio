@@ -1644,7 +1644,7 @@ fn error_ui(ui: &mut egui::Ui, error: &str) {
     });
 }
 
-pub(super) fn reveal(path: &Path) -> Result<()> {
+pub(crate) fn reveal(path: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         let status = std::process::Command::new("open")

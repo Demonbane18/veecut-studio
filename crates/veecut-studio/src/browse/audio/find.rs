@@ -1,7 +1,7 @@
 //! Free music and sounds from the web, each with its licence. Enter starts a search, away from
 //! the window; the results play from where they were found.
 use super::*;
-use crate::app::footage_panel::license_word;
+use crate::app::footage_panel::{is_http, license_word};
 use veecut_engine::footage::{self, Candidate, MediaKind, Provider, SearchOptions, SearchResult};
 
 /// Results asked of each source.
@@ -182,6 +182,7 @@ impl Studio {
                 }
                 row.card.context_menu(|ui| {
                     if kit::menu_row(ui, Icon::ARROW_SQUARE_OUT, "Open its page", "").clicked()
+                        && is_http(&found.page_url)
                         && let Err(error) = open::that(&found.page_url)
                     {
                         eprintln!("opening {}: {error}", found.page_url);

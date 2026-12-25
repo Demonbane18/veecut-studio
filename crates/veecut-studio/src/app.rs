@@ -50,7 +50,7 @@ mod documentary;
 #[path = "drops.rs"]
 mod drops;
 #[path = "export.rs"]
-mod export;
+pub(crate) mod export;
 #[path = "export_history.rs"]
 mod export_history;
 #[path = "flow.rs"]

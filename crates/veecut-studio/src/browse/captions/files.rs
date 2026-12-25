@@ -115,8 +115,7 @@ impl Studio {
         let Some(doc) = &self.document else { return };
         let name = filename(file);
         let read = || -> Result<Import> {
-            let bytes = std::fs::read(file).with_context(|| format!("reading {name}"))?;
-            let text = subtitles::decode(&bytes)?;
+            let text = subtitles::open(file)?;
             let count = subtitles::import(&doc.project, &text)?.pages.len();
             Ok(Import {
                 name: name.clone(),

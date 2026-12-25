@@ -119,13 +119,7 @@ pub fn import(project: &Project, text: &str) -> Result<Imported> {
             }
         };
         if let ItemBody::Caption(caption) = &mut page.body {
-            if caption.words.len() == cue.words.len() {
-                for (word, text) in caption.words.iter_mut().zip(cue.words) {
-                    word.text = text;
-                }
-            } else {
-                caption.words = spread(cue.words, page.duration);
-            }
+            caption.words = reworded(&caption.words, cue.words, page.duration);
         }
         page.id = format!("cap-{}", pages.len() + 1);
         pages.push(page);
@@ -305,6 +299,20 @@ fn wrapped(words: &[String], room: usize) -> String {
         line += letters;
     }
     out
+}
+
+/// `texts` in place of the words of a caption `length` seconds long. As many as before keep the
+/// times of those, and what is marked.
+pub(crate) fn reworded(words: &[Word], texts: Vec<String>, length: f64) -> Vec<Word> {
+    if words.len() != texts.len() {
+        return spread(texts, length);
+    }
+    let both = words.iter().zip(texts);
+    both.map(|(word, text)| Word {
+        text,
+        ..word.clone()
+    })
+    .collect()
 }
 
 /// Shares `length` seconds between words by how long each takes to say.

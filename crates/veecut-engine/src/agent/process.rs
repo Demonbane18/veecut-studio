@@ -343,8 +343,9 @@ fn forward(stream: impl Read + Send + 'static, source: Stream, tx: mpsc::SyncSen
 /// Starts `command` in a group that [`Group::kill`] ends as a whole: a process group of its own on
 /// Unix, a job object on Windows (the program starts suspended and joins it before it runs).
 /// `hidden` keeps Windows from opening a console window for it.
-// ponytail: on Unix a helper that makes its own group or session escapes the kill; the upgrade
-// is walking the process tree before it.
+// On Unix a helper that makes its own group or session escapes the kill. `veecut` commands end
+// themselves then, see `Leash`.
+// ponytail: other programs the agent started that way go on; walk the process tree if one matters.
 pub(crate) fn spawn_group(command: &mut Command, hidden: bool) -> io::Result<(Child, Group)> {
     #[cfg(unix)]
     {
@@ -391,6 +392,77 @@ impl Group {
         }
     }
 }
+
+/// Ends the `veecut` commands of a run that the person stopped. An agent can start a command in a
+/// process group of its own, which [`Group::kill`] does not reach; a first cut would go on for
+/// minutes and still change the workspace.
+///
+/// The run holds a lock on a small file for as long as it goes on, and the commands find the path
+/// of it in [`AGENT_RUN_ENV`](super::AGENT_RUN_ENV); see [`end_with_the_run`]. The lock goes with
+/// VeeCut, however that ends. Windows needs none: a job object has everything the agent starts.
+pub(super) struct Leash(tempfile::NamedTempFile);
+
+/// What the file says once the agent ended by itself: what it left running may finish.
+const FINISHED: &str = "finished";
+
+impl Leash {
+    /// None when there is no place for the file, which costs no run.
+    pub(super) fn new() -> Option<Self> {
+        let made = tempfile::Builder::new().prefix("veecut-run-").tempfile();
+        let file = made.ok().filter(|_| cfg!(unix))?;
+        file.as_file().lock().ok()?;
+        Some(Self(file))
+    }
+
+    /// What the agent's commands find in [`AGENT_RUN_ENV`](super::AGENT_RUN_ENV).
+    pub(super) fn mark(&self) -> String {
+        self.0.path().to_string_lossy().into_owned()
+    }
+
+    pub(super) fn finish(mut self) {
+        let _ = self.0.write_all(FINISHED.as_bytes());
+    }
+}
+
+/// Makes this program end when the person stops the agent run it belongs to, with everything in its
+/// process group. Without such a run it does nothing. `server` is the MCP server, which the agent
+/// starts without the path of the run's file: it is of no use to anybody once the agent is gone.
+#[cfg(unix)]
+pub fn end_with_the_run(server: bool) {
+    // SAFETY: kill(2) and getppid(2) take and give plain integers. The group belongs to the run:
+    // the agent leads it, or made it for this command.
+    let end = || unsafe {
+        libc::kill(0, libc::SIGKILL);
+    };
+    if !super::started_by_veecut() {
+        return;
+    }
+    if server {
+        let agent = unsafe { libc::getppid() };
+        thread::spawn(move || {
+            while unsafe { libc::getppid() } == agent {
+                thread::sleep(Duration::from_millis(500));
+            }
+            end();
+        });
+        return;
+    }
+    let run = std::env::var_os(super::AGENT_RUN_ENV).map(PathBuf::from);
+    let Some(Ok(mut file)) = run.filter(|run| run.is_absolute()).map(std::fs::File::open) else {
+        return;
+    };
+    thread::spawn(move || {
+        // It gets the lock when the run is over.
+        let mut left = String::new();
+        if file.lock_shared().is_ok() && file.read_to_string(&mut left).is_ok() && left != FINISHED
+        {
+            end();
+        }
+    });
+}
+
+#[cfg(windows)]
+pub fn end_with_the_run(_server: bool) {}
 
 /// Waits for the agent to exit without reaping it, so that its pid stays reserved while the
 /// group is killed.
@@ -904,6 +976,53 @@ mod tests {
                 let _ = Command::new("kill").arg(pid.to_string()).status();
             }
         }
+    }
+
+    /// The `veecut` of the next test. It says that it has begun and works for a minute.
+    #[test]
+    fn a_command_of_the_run() {
+        if std::env::var_os("VEECUT_TEST_COMMAND").is_some() {
+            end_with_the_run(false);
+            println!("begun");
+            thread::sleep(Duration::from_secs(60));
+        }
+    }
+
+    #[test]
+    fn stop_reaches_a_command_in_a_group_of_its_own_and_a_finished_run_leaves_it() {
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        let start = |run: &Leash| {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--exact", "agent::process::tests::a_command_of_the_run"])
+                .arg("--nocapture")
+                .env("VEECUT_TEST_COMMAND", "1")
+                .env(crate::agent::AGENT_RUN_ENV, run.mark())
+                .process_group(0)
+                .stdout(Stdio::piped());
+            let mut child = command.spawn().unwrap();
+            let mut said = BufReader::new(child.stdout.take().unwrap()).lines();
+            assert!(said.any(|line| line.unwrap().contains("begun")));
+            child
+        };
+        let (stopped, finished) = (Leash::new().unwrap(), Leash::new().unwrap());
+        let (mut ends, mut stays) = (start(&stopped), start(&finished));
+        drop(stopped);
+        finished.finish();
+        let until = Instant::now() + Duration::from_secs(20);
+        let ended = loop {
+            match ends.try_wait().unwrap() {
+                None if Instant::now() < until => thread::sleep(Duration::from_millis(20)),
+                ended => break ended,
+            }
+        };
+        let left = stays.try_wait().unwrap();
+        let _ = (ends.kill(), stays.kill(), stays.wait());
+        assert_eq!(
+            ended.and_then(|status| status.signal()),
+            Some(libc::SIGKILL)
+        );
+        assert_eq!(left, None, "the agent ended by itself");
     }
 
     #[test]

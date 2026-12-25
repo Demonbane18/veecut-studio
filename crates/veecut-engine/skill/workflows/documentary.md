@@ -68,6 +68,8 @@ From NextPhase Editor V1's published measurements (by Jad M.H, NextPhase AI comm
 
 ## Common notes
 
+Try `veecut do "THE NOTE"` first, in the user's own words. The rows below are what it understands, or what to do when it says it cannot.
+
 Look up ids with `veecut status --json`. Pictures are clips on the `broll` track; display words are on the `text` track; sounds on `sfx`; the bed on `music`.
 
 | Note | Fix |
@@ -80,13 +82,13 @@ Look up ids with `veecut status --json`. Pictures are clips on the `broll` track
 | "Move that word" | `{"op":"move","item":"text-4","start":12.3}`, and move the tick on the `sfx` track that starts with it. |
 | "Remove that word" | `{"op":"delete","item":"text-4"}`, and delete its tick on the `sfx` track. |
 | "Change that word" | `{"op":"patch","item":"text-4","patch":{"text":"BILLIONS"}}` |
-| "Fewer clicks" | Delete the clicks they mean from the `sfx` track, or quieten them all by patching their `volume`. |
+| "Fewer clicks" | `veecut do "make the sounds quieter"` or `veecut do "mute the sounds"`; or delete the clicks they mean from the `sfx` track. |
 | "Add a click here" | Find the kit file path with `veecut sfx --json`, `veecut add PATH --role sfx`, then `add_clip` it on `sfx` at the picture change plus 0.008 s minus its hit time, with the same volume as the other clicks. |
 | "Blur my background" | `veecut do "blur the background"`, or with `from=0:05 to=0:10`. Found footage without a person stays as it is. |
 | "Put a big word behind me" | `veecut cutout --at 21.4 --dur 1.6 --mega "NEVER"` inside one main-track clip. |
 | "Keep the music under the punchline" | The bed is split around the punchline: the middle piece on the `music` track has volume 0, and its neighbours fade out and in over 0.02 s. Patch that piece back to the volume of its neighbours, `{"op":"patch","item":"clip-40","patch":{"volume":0.21}}` with their value, and delete the impact on the `sfx` track where the bed came back. |
 | "Drop the music under this line instead" | Bring the old cut back (row above). Get the line's `timeline_start` and the next line's from `veecut transcript --json`, split the music there, `{"op":"split","at":31.2,"track":"music"}` and `{"op":"split","at":33.9,"track":"music"}`, patch the piece between to `{"volume":0}`, the piece before to `{"fade_out":0.02}` and the piece after to `{"fade_in":0.02}`. |
-| "Cut this sentence" | `veecut transcript-search "SENTENCE" --json`, then `veecut cut-phrase "SENTENCE"`. Pictures, words and sounds ripple with it. |
+| "Cut this sentence" | `veecut cut-phrase "SENTENCE"`; if it repeats, ask which and pass `--occurrence N`. Pictures, words and sounds ripple with it. |
 
 More ops in `reference/editor-api.md`, sound in `reference/sound.md`, footage and rights in `reference/sourcing.md`, all relative to the loaded `SKILL.md` directory, never the workspace root.
 

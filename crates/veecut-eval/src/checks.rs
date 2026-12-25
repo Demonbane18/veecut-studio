@@ -23,7 +23,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use veecut_engine::{
-    graphics::{CaptionPlacement, FaceFit, Graphics},
+    graphics::{self, CaptionPlacement, FaceFit, Graphics},
     ops::{Op, apply, apply_all},
     project::{
         Asset, AssetKind, AssetRole, CaptionMode, Clip, Color, FaceSample, Item, ItemBody, Project,
@@ -176,7 +176,7 @@ fn tolerances(check: &Check) -> Value {
         Check::Clips { .. } => json!({"clips": 3, "seconds": [20, 60], "max_shared_footage": 0.5}),
         Check::Podcast { .. } => json!({"sync_s": SYNC_TOL, "min_switches": 2}),
         Check::Tutorial { .. } => {
-            json!({"silence_edge_s": SILENCE_TOL, "min_speedup": MIN_SPEEDUP, "min_silence_sped": 0.5, "speech_lost_max_s": 0.1})
+            json!({"silence_edge_s": SILENCE_TOL, "min_speedup": MIN_SPEEDUP, "min_silence_sped": 0.5, "words_sped_max": 0, "words_lost_max": 0, "speech_lost_max_s_without_words": 0.1})
         }
         Check::Vlog { .. } => {
             json!({"seconds": [50, 70], "beat_s": BEAT_TOL, "cuts_on_beat": "all"})
@@ -253,7 +253,7 @@ fn evaluate(
             cam_b,
             offset,
         } => podcast(cam_a, cam_b, *offset, before, after),
-        Check::Tutorial { silences } => tutorial(silences, before, after),
+        Check::Tutorial { silences } => tutorial(silences, before, after, transcripts),
         Check::Vlog { beats } => vlog(beats, before, after),
         Check::Explainer { sentences } => explainer(*sentences, before, after),
         Check::Promo { item, text, beats } => promo(item, text, beats, before, after),
@@ -1059,44 +1059,77 @@ fn lower_third(name: &str, role: &str, before: &[Project], after: &[Project]) ->
     let (b, a) = pair(before, after)?;
     let added = additions(b, a)?;
     need!(
-        added.items.len() == 1 && added.assets.is_empty(),
+        matches!(added.items.len(), 1 | 2) && added.assets.is_empty(),
         format!(
-            "expected exactly one new item and no new assets, found {} items and {} assets",
+            "expected one new item, or two with a line each, and no new assets, found {} items and {} assets",
             added.items.len(),
             added.assets.len()
         )
     );
-    let (track, _, item) = &added.items[0];
-    let Some(t) = text_of(item) else {
-        return Err(bad("the added item is not text", Value::Null));
-    };
-    need!(
-        t.preset == TextPreset::LowerThird,
-        format!("preset is {:?}, expected lower_third", t.preset)
-    );
-    let tokens = words(&t.text);
-    need!(
-        has_run(&tokens, &words(name)).is_some(),
-        format!("the name {name:?} is not in {:?}", t.text)
-    );
-    need!(
-        has_run(&tokens, &words(role)).is_some(),
-        format!("the role {role:?} is not in {:?}", t.text)
-    );
-    need!(
-        item.start < 3.0 && item.duration >= 1.0,
-        format!(
-            "lower third must start in the first 3 s and last 1 s or more (start {:.2}, {:.2} s long)",
-            item.start, item.duration
-        )
-    );
-    need!(
-        a.track(track).is_some_and(|t| !t.hidden),
-        "the lower third sits on a hidden track"
-    );
+    // The name first, whichever was added first.
+    let mut lines = vec![];
+    for (track, _, item) in &added.items {
+        let Some(t) = text_of(item) else {
+            return Err(bad("the added item is not text", Value::Null));
+        };
+        need!(
+            t.preset == TextPreset::LowerThird,
+            format!("preset is {:?}, expected lower_third", t.preset)
+        );
+        need!(
+            item.start < 3.0 && item.duration >= 1.0,
+            format!(
+                "lower third must start in the first 3 s and last 1 s or more (start {:.2}, {:.2} s long)",
+                item.start, item.duration
+            )
+        );
+        need!(
+            a.track(track).is_some_and(|t| !t.hidden),
+            "the lower third sits on a hidden track"
+        );
+        lines.push((item, t));
+    }
+    let says =
+        |(_, t): &(&Item, &Text), what: &str| has_run(&words(&t.text), &words(what)).is_some();
+    lines.sort_by_key(|line| !says(line, name));
+    let text = lines.iter().map(|(_, t)| t.text.as_str());
+    let text = text.collect::<Vec<_>>().join("\n");
+    for (what, words) in [("name", name), ("role", role)] {
+        need!(
+            lines.iter().any(|line| says(line, words)),
+            format!("the {what} {words:?} is not in {text:?}")
+        );
+    }
+    if let [(first, name_line), (second, role_line)] = lines.as_slice() {
+        need!(
+            (first.start - second.start).abs() <= 0.5 && (first.end() - second.end()).abs() <= 0.5,
+            "the name and the role are not on screen together",
+            json!({"name": [first.start, first.end()], "role": [second.start, second.end()]})
+        );
+        let ids = [first.id.clone(), second.id.clone()];
+        let over = graphics::covered_texts(a, &ids);
+        need!(
+            over.is_empty(),
+            "the name tag lies over another text",
+            json!({"covered": over})
+        );
+        // One tag: the role right under the name and in line with it.
+        let places = (graphics::text_frame(name_line, &a.canvas))
+            .zip(graphics::text_frame(role_line, &a.canvas));
+        let together = places.is_some_and(|(n, r)| {
+            let gap = r.y - (n.y + n.h);
+            r.y > n.y && gap < 0.06 && r.x < n.x + n.w && n.x < r.x + r.w
+        });
+        need!(
+            together,
+            "the role is not right under the name",
+            json!({"name": name_line.position, "role": role_line.position})
+        );
+    }
+    let (item, _) = lines[0];
     pass(
         "lower third with name and role in the first 3 s",
-        json!({"item": item.id, "start": item.start, "text": t.text}),
+        json!({"item": item.id, "start": item.start, "text": text}),
     )
 }
 
@@ -1467,13 +1500,26 @@ fn podcast_ok(cam_a: &str, cam_b: &str, offset: f64, p: &Project) -> Verdict {
     )
 }
 
-fn tutorial(silences: &[(f64, f64)], before: &[Project], after: &[Project]) -> Verdict {
+fn tutorial(
+    silences: &[(f64, f64)],
+    before: &[Project],
+    after: &[Project],
+    transcripts: &[Transcript],
+) -> Verdict {
     let (b, a) = pair(before, after)?;
-    with_baseline(b, a, |p| tutorial_ok(silences, b, p))
+    let ids = main_ids(b);
+    let said = transcripts.iter().filter(|t| ids.contains(&t.asset));
+    let said: Vec<(f64, f64)> = said
+        .flat_map(|t| &t.words)
+        .map(|word| (word.start, word.end))
+        .collect();
+    with_baseline(b, a, |p| tutorial_ok(silences, &said, b, p))
 }
 
-/// Speed-ups only inside known silences, speech untouched and kept.
-fn tutorial_ok(silences: &[(f64, f64)], b: &Project, a: &Project) -> Verdict {
+/// Speed-ups only where nobody talks, speech untouched and kept. `said` are the times of the words
+/// in the frozen transcript. They decide what is speech: a click or a chair is loud and says
+/// nothing. Without words the known silences decide.
+fn tutorial_ok(silences: &[(f64, f64)], said: &[(f64, f64)], b: &Project, a: &Project) -> Verdict {
     if silences.is_empty() {
         return Err(miss("no known silent stretches"));
     }
@@ -1504,8 +1550,9 @@ fn tutorial_ok(silences: &[(f64, f64)], b: &Project, a: &Project) -> Verdict {
         }
         let range = (c.src_in, c.src_out(item.duration));
         let outside = (range.1 - range.0) - overlap_len(&wide, range.0, range.1);
-        if outside > LENGTH_TOL {
-            leaks.push(json!({"item": item.id, "speed": c.speed, "source": range, "outside_silence_s": outside}));
+        let words = said.iter().filter(|&&word| within(word, range)).count();
+        if words > 0 || said.is_empty() && outside > LENGTH_TOL {
+            leaks.push(json!({"item": item.id, "speed": c.speed, "source": range, "outside_silence_s": outside, "words": words}));
         }
         sped.push(range);
     }
@@ -1516,7 +1563,11 @@ fn tutorial_ok(silences: &[(f64, f64)], b: &Project, a: &Project) -> Verdict {
     );
     need!(
         leaks.is_empty(),
-        "speech was sped up: sped clips reach outside the known silences",
+        if said.is_empty() {
+            "speech was sped up: sped clips reach outside the known silences"
+        } else {
+            "speech was sped up: words are said in sped clips"
+        },
         json!({"clips": leaks})
     );
     let sped = merge(sped);
@@ -1527,15 +1578,26 @@ fn tutorial_ok(silences: &[(f64, f64)], b: &Project, a: &Project) -> Verdict {
         json!({"sped_silence": sped_silence, "silence": silent_before})
     );
     let lost = total(&subtract(&subtract(&kb, &wide), &ka));
+    let plays = |kept: &[(f64, f64)], word: (f64, f64)| kept.iter().any(|&k| within(word, k));
+    let gone = said
+        .iter()
+        .filter(|&&word| plays(&kb, word) && !plays(&ka, word));
+    let gone = gone.count();
     need!(
-        lost <= 0.1,
+        gone == 0 && (!said.is_empty() || lost <= 0.1),
         format!("{lost:.2} s of talking were deleted"),
-        json!({"lost_speech_s": lost})
+        json!({"lost_speech_s": lost, "lost_words": gone})
     );
     pass(
         format!("{sped_silence:.1} s of {silent_before:.1} s silence sped up; speech untouched"),
         json!({"sped_silence": sped_silence, "silence": silent_before}),
     )
+}
+
+/// Whether most of a word is said in `range`.
+fn within(word: (f64, f64), range: (f64, f64)) -> bool {
+    let middle = (word.0 + word.1) / 2.0;
+    middle >= range.0 && middle < range.1
 }
 
 fn vlog(beats: &[f64], before: &[Project], after: &[Project]) -> Verdict {
@@ -1715,8 +1777,8 @@ fn stream(p: &Project) -> Vec<Tok> {
         match &item.body {
             ItemBody::Caption(c) => {
                 for w in &c.words {
-                    let text = words(&w.text).join("");
-                    if !text.is_empty() {
+                    // Somebody who writes a caption by hand can put two words in one entry.
+                    for text in words(&w.text) {
                         out.push(Tok {
                             text,
                             start: item.start + w.start,
@@ -2008,6 +2070,7 @@ fn judge_mouth(
 const DESYNC: f64 = 0.8;
 /// Where `prepare` cuts a vlog that already has the right length, in seconds.
 const VLOG_SHORT: f64 = 45.0;
+const CLIP_SHORT: f64 = 12.0;
 
 /// Puts copies of the frozen baseline projects into the state the agent starts from, so that a
 /// run which changes nothing cannot pass. Changes go through the Editor API ops, never around
@@ -2017,8 +2080,9 @@ const VLOG_SHORT: f64 = 45.0;
 /// give this task a valid failing start.
 ///
 /// - Podcast: camera B's clips are moved 0.8 s out of sync.
-/// - Tutorial: sped-up clips are put back to normal speed over the same source.
+/// - Tutorial: sped-up clips are put back to normal speed, with their sound, over the same source.
 /// - Vlog: a vlog of 50 to 70 s loses its tail so that it is 45 s long.
+/// - Clips: every clip loses its tail so that it is 12 s long, and none of them fits.
 /// - Explainer: a picture count within 20% of the sentences gets extra pictures on an overlay.
 /// - Mouth: the face data is removed and the caption position and size are chosen so a caption
 ///   box overlaps a frozen close-up mouth zone, proven with the real caption layout.
@@ -2074,6 +2138,7 @@ fn setup(check: &Check, ps: &mut [Project]) -> Result<(), String> {
         Check::Podcast { cam_b, .. } => desync(first(ps)?, cam_b),
         Check::Tutorial { .. } => normal_speed(first(ps)?),
         Check::Vlog { .. } => shorten(first(ps)?),
+        Check::Clips { .. } => ps.iter_mut().try_for_each(too_short),
         Check::Explainer { sentences } => crowd(first(ps)?, *sentences),
         Check::Mouth { asset, samples } => {
             let Some(file) = file_of(ps, asset) else {
@@ -2126,7 +2191,9 @@ fn normal_speed(p: &mut Project) -> Result<(), String> {
             let c = i.clip()?;
             ((c.speed - 1.0).abs() > 0.01).then(|| Op::Patch {
                 item: i.id.clone(),
-                patch: json!({"speed": 1.0, "duration": i.duration * c.speed}),
+                // The recipe mutes what it speeds up. Left like that nobody could tell it from a
+                // part somebody muted on purpose.
+                patch: json!({"speed": 1.0, "duration": i.duration * c.speed, "muted": false}),
             })
         })
         .collect();
@@ -2134,6 +2201,21 @@ fn normal_speed(p: &mut Project) -> Result<(), String> {
         return Ok(());
     }
     run_ops(p, &ops)
+}
+
+/// A clip shorter than the task asks for, so that three new or changed ones are needed.
+fn too_short(p: &mut Project) -> Result<(), String> {
+    let len = main_end(p);
+    if len < 20.0 {
+        return Ok(());
+    }
+    run_ops(
+        p,
+        &[Op::CutRange {
+            from: CLIP_SHORT,
+            to: len,
+        }],
+    )
 }
 
 fn shorten(p: &mut Project) -> Result<(), String> {
@@ -3163,6 +3245,30 @@ mod tests {
         );
         fails(&go(lt_check(), &[before.clone()], &[card]), "lower_third");
 
+        // A line each, one above the other, is a name tag too.
+        let two = |y: f32, start: f64| {
+            let mut p = with_lower_third("*Katelynn Greer*", 1.0);
+            let mut role = text_item(
+                "role",
+                start,
+                4.0,
+                "Research scientist",
+                TextPreset::LowerThird,
+            );
+            for (item, y) in [(p.item_mut("lt").unwrap(), 0.78), (&mut role, y)] {
+                if let ItemBody::Text(text) = &mut item.body {
+                    text.position = Some(veecut_engine::project::Point::new(0.5, y));
+                }
+            }
+            put(&mut p, "text", role);
+            p
+        };
+        let run = |after: Project| go(lt_check(), std::slice::from_ref(&before), &[after]);
+        ok(&run(two(0.84, 1.0)));
+        fails(&run(two(0.78, 1.0)), "over another");
+        fails(&run(two(0.3, 1.0)), "under the name");
+        fails(&run(two(0.84, 2.0)), "together");
+
         let mut damaged = with_lower_third("Katelynn Greer\nResearch scientist", 1.0);
         damaged.captions.size = 0.1;
         fails(&go(lt_check(), &[before], &[damaged]), "changed");
@@ -3686,6 +3792,49 @@ mod tests {
         assert_eq!(r.failure_class.as_deref(), Some("check"));
     }
 
+    /// The loudness list calls a click speech. The words say what is.
+    #[test]
+    fn tutorial_counts_words_and_not_noises() {
+        let before = [tutorial_base()];
+        let said = |at: &[f64]| {
+            let words = at.iter().map(|&start| TranscriptWord {
+                text: "word".into(),
+                start,
+                end: start + 0.4,
+                confidence: None,
+            });
+            let words = words.collect();
+            [Transcript {
+                words,
+                ..transcript()
+            }]
+        };
+        let run = |after: Project, at: &[f64]| {
+            super::check(&task(tutorial_check()), &before, &[after], &said(at), true)
+        };
+        // From 7 to 14 s, though a noise at 8 s ends the known silence at 10 s.
+        let noise = || {
+            tutorial_edit(&[
+                (0.0, 7.0, 1.0),
+                (7.0, 14.0, 4.0),
+                (14.0, 40.0, 1.0),
+                (40.0, 46.0, 4.0),
+                (46.0, 100.0, 1.0),
+            ])
+        };
+        ok(&run(noise(), &[5.0, 15.0, 60.0]));
+        fails(&run(noise(), &[5.0, 8.0, 60.0]), "words are said");
+        let cut = tutorial_edit(&[
+            (0.0, 10.0, 1.0),
+            (10.0, 14.0, 4.0),
+            (20.0, 40.0, 1.0),
+            (40.0, 46.0, 4.0),
+            (46.0, 100.0, 1.0),
+        ]);
+        ok(&run(cut.clone(), &[5.0, 30.0]));
+        fails(&run(cut, &[5.0, 16.0]), "talking were deleted");
+    }
+
     fn beats() -> Vec<f64> {
         (0..400).map(|i| f64::from(i) * 0.5).collect()
     }
@@ -3992,6 +4141,12 @@ mod tests {
             &["never", "let", "go"],
         );
         ok(&go(lyric_check(), &before, &[good]));
+        let one_entry = lyric_project(
+            &["Hold", "me", "tight [chorus]"],
+            10.0,
+            &["never", "let", "go"],
+        );
+        ok(&go(lyric_check(), &before, &[one_entry]));
 
         fails(
             &go(
@@ -4422,6 +4577,9 @@ mod tests {
         let want = Check::Clips {
             topic: vec!["space".into()],
         };
+        // A clip of the recipe that would do is cut short: the task is to make three.
+        let fits = start_of(want.clone(), vec![clip_project("fits", 0.0, 30.0)], &tr);
+        assert!(main_end(&fits[0]) < 20.0);
         let start = start_of(want.clone(), vec![base.clone()], &tr);
         let three = [
             base,
@@ -4465,13 +4623,10 @@ mod tests {
             (46.0, 100.0, 1.0),
         ]);
         let start = start_of(tutorial_check(), vec![edit.clone()], &[]);
-        assert!(
-            start[0]
-                .main()
-                .items
-                .iter()
-                .all(|i| i.clip().is_some_and(|c| (c.speed - 1.0).abs() < 1e-9))
-        );
+        assert!(start[0].main().items.iter().all(|i| {
+            i.clip()
+                .is_some_and(|c| (c.speed - 1.0).abs() < 1e-9 && !c.muted)
+        }));
         let ids = vec!["src".to_string()];
         assert!((total(&kept(&start[0], &ids)) - total(&kept(&edit, &ids))).abs() < 1e-6);
         ok(&go(tutorial_check(), &start, &[edit]));

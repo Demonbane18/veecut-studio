@@ -246,7 +246,10 @@ A JSON merge patch on one item: the fields you give replace the old ones, and a 
 {"op":"patch","item":"clip-3","patch":{"zooms":[]}}
 {"op":"patch","item":"text-1","patch":{"text":"Stop editing *by hand*"}}
 {"op":"patch","item":"clip-9","patch":{"fade_out":0.8}}
+{"op":"patch","item":"cap-4","patch":{"words":"What the caption should say"}}
 ```
+
+Plain text in `words` of a caption is spread over the time the caption has.
 
 Clip fields: `asset` and `src_in` (swap the file under a clip), `speed` (the clip covers `duration * speed` seconds of source), `volume`, `muted`, `opacity`, `fit` (`cover` fills and crops around `focus`, `contain` shows the whole picture), `focus` (`{"x":..,"y":..}`), `zooms`, `frame`, `radius`, `fade_in`, `fade_out` (seconds), `transition`, `ken_burns` (`{"from_scale":1.0,"to_scale":1.1}` plus optional `from_focus` and `to_focus`), `duck`, `grade`, `mask` and [the ones below](#more-clip-fields). `null` removes an optional field: `{"grade":null}`, `{"transition":null}`.
 

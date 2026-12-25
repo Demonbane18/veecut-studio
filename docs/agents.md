@@ -103,7 +103,7 @@ acp = ["opencode", "acp"]
 
 The reply prints as it arrives, and each step the agent takes (reading the project, running `veecut ops`, rendering) prints as one line on stderr. Add `--log` to see everything the agent prints. When an agent cannot work, the error says why and what to do: not installed, not signed in, at a usage limit, or without its model.
 
-Ctrl+C stops the agent and its inherited helpers. No project change is rolled back; saved edits remain undoable.
+Ctrl+C stops the agent, its inherited helpers and every `veecut` command it left running, such as a first cut in the background. No project change is rolled back; saved edits remain undoable.
 
 ### A second agent when the first can't run
 
@@ -200,7 +200,7 @@ veecut transcript-search "the words to remove" -p SLUG --json
 veecut cut-phrase "the words to remove" -p SLUG
 ```
 
-Search matches whole spoken words, ignoring case and punctuation, and lists the nearest words when nobody says exactly that. It reports source and timeline start and end times to millisecond precision; `veecut transcript` also reports sentence ranges. If the wording occurs more than once, choose the 1-based `--occurrence N`. Without it, an ambiguous cut refuses to change the project. Cuts use the transcript's word timings and can be undone with `veecut undo`.
+Search matches whole spoken words, ignoring case and punctuation, and lists the nearest words when nobody says exactly that. A clip made from a long recording plays only a part of it: `--source` searches all of the recording, and `veecut transcript --source` prints it. It reports source and timeline start and end times to millisecond precision; `veecut transcript` also reports sentence ranges. If the wording occurs more than once, choose the 1-based `--occurrence N`. Without it, an ambiguous cut refuses to change the project. Cuts use the transcript's word timings and can be undone with `veecut undo`.
 
 If the edit has no transcript yet, press **Add captions** first, or run `veecut captions --rebuild`.
 

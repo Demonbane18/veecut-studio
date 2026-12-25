@@ -297,7 +297,12 @@ impl Studio {
                     theme::TRACK_VOICE
                 };
                 let under = voice.credit.unwrap_or(voice.about);
+                let icon = match voice.sample() {
+                    Some(_) => Icon::PLAY,
+                    None => Icon::MICROPHONE,
+                };
                 let row = kit::SoundRow::new(&voice.name)
+                    .icon(icon)
                     .under(under)
                     .color(color)
                     .heard(heard(&self.browse.audio.player, &voice.id, 3.5))

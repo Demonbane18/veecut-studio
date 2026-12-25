@@ -104,7 +104,8 @@ pub(crate) fn is_room(ws: &Path) -> bool {
     ws == room().root
 }
 
-/// What makes Higgsfield read a line. It says numbers and prices in the language of the sentence.
+/// What makes Higgsfield read a line. It gets numbers as words: "₱1,500" was once read as five
+/// thousand five hundred, and without the pesos.
 fn job(chosen: &Chosen, line: &Line) -> Job {
     let mut params = BTreeMap::from([("variant".into(), MAKER.into())]);
     if let Some(theirs) = &chosen.theirs {
@@ -113,7 +114,7 @@ fn job(chosen: &Chosen, line: &Line) -> Job {
     }
     Job {
         model: generate::VOICE_MODEL.into(),
-        prompt: line.typed(),
+        prompt: line.spoken(),
         params,
         ..Job::default()
     }
@@ -287,7 +288,7 @@ case "$1 $2" in
 esac
 "##;
 
-    const LINE: &str = "Kumusta kayong lahat, ito ang bago kong video ngayong araw.";
+    const LINE: &str = "Kumusta kayong lahat, ₱500 lang ang bago kong laro ngayong araw.";
 
     fn child(case: &str, agent: bool, config: &str) {
         let tmp = tempfile::tempdir().unwrap();
@@ -433,7 +434,9 @@ esac
                 }
                 assert_eq!(created(), 1);
                 assert_eq!(generate::spent_today(&home), price);
-                assert!(lines("created")[0].contains("--voice-id v-1 --voice-type preset"));
+                let sent = &lines("created")[0];
+                assert!(sent.contains("--voice-id v-1 --voice-type preset"));
+                assert!(sent.contains("limang daang piso lang"), "{sent}");
 
                 finish("job-1", 5.0);
                 let spoken = speak(None).unwrap();

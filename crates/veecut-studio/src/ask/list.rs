@@ -339,13 +339,20 @@ impl Studio {
             && let Some(paid) = self.paid()
         {
             let (icon, does) = match paid {
-                Paid::Song(_) => (Icon::MUSIC_NOTES, "Make a song…"),
-                Paid::Sound(_) => (Icon::WAVEFORM, "Make a sound…"),
-                Paid::Voice { .. } => (Icon::MICROPHONE, "Choose a voice of Higgsfield…"),
+                Paid::Song(_) => (Icon::MUSIC_NOTES, "Make a song…".into()),
+                Paid::Sound(_) => (Icon::WAVEFORM, "Make a sound…".into()),
+                Paid::Voice { voice, .. } => {
+                    let named = voice.as_deref().and_then(veecut_engine::speak::find_voice);
+                    let does = match named {
+                        Some(voice) => format!("Read it in {}'s voice…", voice.name),
+                        None => "Choose a voice of Higgsfield…".into(),
+                    };
+                    (Icon::MICROPHONE, does)
+                }
             };
             here.push(Choice {
                 icon,
-                words: does.into(),
+                words: does,
                 note: "you see the price first".into(),
                 pick: Pick::Send,
                 suggested: None,

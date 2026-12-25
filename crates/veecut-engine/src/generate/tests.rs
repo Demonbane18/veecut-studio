@@ -793,7 +793,7 @@ fn fake_cli_process() {
             assert_eq!(names, ["Grady", "Mine"], "every page, after one failure");
             // The next question fails for good: twice more, and no more.
             let error = hf.voices().unwrap_err().to_string();
-            assert!(error.contains("Try again in a minute"), "{error}");
+            assert!(error.contains("Try again in two minutes"), "{error}");
             let asked = fs::read_to_string(ws.root.join("voices")).unwrap();
             assert_eq!(asked.lines().count(), 3 + 3);
 

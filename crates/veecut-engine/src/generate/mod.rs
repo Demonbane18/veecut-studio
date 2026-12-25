@@ -783,7 +783,7 @@ pub fn safe_error(stderr: &str) -> String {
             )
         ),
         Some(line) if says_nothing(line) => {
-            "Higgsfield failed without a reason. Try again in a minute.".into()
+            "Higgsfield failed without a reason. Try again in two minutes.".into()
         }
         Some(line) => clean(line),
         None => "Higgsfield could not complete this request; check again.".into(),

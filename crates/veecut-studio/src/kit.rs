@@ -1249,6 +1249,7 @@ pub(crate) struct SoundRow<'a> {
     wave: &'a [f32],
     heard: Option<f32>,
     color: Color32,
+    icon: Icon,
     selected: bool,
     busy: bool,
     plus: bool,
@@ -1264,6 +1265,7 @@ impl<'a> SoundRow<'a> {
             wave: &[],
             heard: None,
             color: theme::TRACK_SOUND,
+            icon: Icon::PLAY,
             selected: false,
             busy: false,
             plus: true,
@@ -1306,6 +1308,12 @@ impl<'a> SoundRow<'a> {
         self
     }
 
+    /// For one that cannot be heard before it is there.
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = icon;
+        self
+    }
+
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
         self
@@ -1340,7 +1348,7 @@ impl<'a> SoundRow<'a> {
         let center = pos2(rect.left() + 22.0, rect.center().y);
         let (disc, glyph) = match self.heard {
             Some(_) => (theme::FILL, Icon::STOP),
-            None => (self.color, Icon::PLAY),
+            None => (self.color, self.icon),
         };
         painter.circle_filled(center, 14.0, disc);
         glyph
@@ -1350,7 +1358,9 @@ impl<'a> SoundRow<'a> {
         let mut room = rect.shrink2(vec2(0.0, 7.0));
         room.min.x += 44.0;
         room.max.x -= if self.plus { 32.0 } else { 12.0 };
-        let (mut name, below) = room.split_top_bottom_at_fraction(0.54);
+        let alone = self.under.is_empty() && self.wave.is_empty();
+        let share = if alone { 1.0 } else { 0.54 };
+        let (mut name, below) = room.split_top_bottom_at_fraction(share);
         if !self.note.is_empty() {
             let words = RichText::new(self.note).small();
             let wide = WidgetText::from(words.clone()).into_galley(

@@ -137,7 +137,7 @@ Each result shows its licence, author, length and why it is flagged, if it is. *
 
 ## Saving and earlier versions
 
-Studio saves as you work, and every way of closing it saves your last edit. It asks before it stops an export, a first cut, Add captions or an agent.
+Studio saves as you work, and every way of closing it saves your last edit, also words you are still typing. It asks before it stops anything that is running: an export, a first cut, Add captions, a recording, a request, a download or an agent.
 
 **Earlier versions** is in the menu of the project's name. VeeCut keeps the project's last 50 saves, yours and your agent's. Each shows the picture at your playhead as it was then, its age and what changed since. **Go back to this** is one step that Undo takes back.
 
@@ -160,7 +160,7 @@ When a request, an agent or another program changes the open project, the timeli
 
 Press **Export** (Cmd+E), pick where the video goes, and press **Export** again.
 
-- **TikTok, Reels**, **YouTube**, **Feed** and **Square** show your own video in that shape. An edit with a size of its own has a card for that too. Only the exported copy changes.
+- **TikTok, Reels**, **YouTube**, **Feed** and **Square** show your own video in that shape. An edit with a size of its own has a card for that too. Only the exported copy changes, in the same way as from the menu of ratios: a screen recording stays whole, and captions and faces keep their place.
 - **Best quality** is the default. **Quick draft** is faster and softer, for checking the edit. **Sharp 4K** makes a larger file and takes longest; text gets sharper, and so does footage that was filmed in 4K.
 - The length and about how large the file will be stand at the bottom.
 - **Captions file** saves the captions as `.srt` or `.vtt`, for YouTube's own captions. **Cover picture** saves the moment you see as a `.jpg`. Drag below the picture to choose it. Both get the video's name. Turn **Video** off to save only them.

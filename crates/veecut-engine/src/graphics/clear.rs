@@ -11,14 +11,20 @@ use super::placement::{CaptionPlacement, FaceFit, faces_without};
 use super::{Graphics, Piece, safe_area};
 use crate::ops::Op;
 use crate::project::{
-    Canvas, CaptionStyle, Item, ItemBody, Point, Project, Rect, Text, TextPreset, TrackKind,
-    VideoKind,
+    Canvas, CaptionMode, CaptionStyle, Item, ItemBody, Point, Project, Rect, Text, TextPreset,
+    TrackKind, VideoKind,
 };
 
 /// Clear space around a face, as a fraction of the canvas.
 const GAP: f32 = 0.012;
 /// Share of a face, or of a small text on a big face, that may touch before it lies on the face.
 const TOUCH: f32 = 0.1;
+/// Clear space between a text and the captions, so that they do not read as one block of lines.
+const APART: f32 = 0.03;
+/// How much larger the letters of a title are than those of the captions, at the least.
+const LARGER: f32 = 1.15;
+/// The part of the picture's width that words behind the speaker fill.
+pub(super) const BEHIND: f32 = 0.92;
 
 /// A text or picture that lies on a face.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -40,6 +46,15 @@ pub(crate) fn overlap(a: Rect, b: Rect) -> f32 {
 /// The faces people see between the seconds of `span`, as if `item` were not there.
 pub(crate) fn faces(project: &Project, item: &str, span: (f64, f64)) -> Vec<Rect> {
     faces_without(project, span, item)
+}
+
+/// The part of a detected face that people look at.
+pub(crate) fn below_forehead(face: Rect) -> Rect {
+    Rect {
+        y: face.y + 0.2 * face.h,
+        h: 0.8 * face.h,
+        ..face
+    }
 }
 
 fn lies_on(place: Rect, faces: &[Rect]) -> bool {
@@ -80,15 +95,40 @@ fn layers(project: &Project, (start, end): (f64, f64)) -> Vec<Rect> {
         .filter(|track| matches!(track.kind, TrackKind::Overlay | TrackKind::Text) && !track.hidden)
         .flat_map(|track| &track.items)
         .filter(|item| item.start < end && item.end() > start)
-        .filter_map(|item| match &item.body {
-            ItemBody::Clip(clip) => clip.frame,
-            ItemBody::Shape(shape) => shape.frame,
+        .flat_map(|item| match &item.body {
+            ItemBody::Clip(clip) => clip.frame.into_iter().collect(),
+            ItemBody::Shape(shape) => shape.frame.map_or(Vec::new(), |frame| match &shape.stroke {
+                // Only its lines are there, as the black bars of a cinema screen.
+                Some(line) if shape.fill.is_none() => sides(frame, line.width),
+                _ => vec![frame],
+            }),
             // Those fill the picture, whatever else is on it.
-            ItemBody::Text(text) if text.preset == TextPreset::BlackCard => None,
-            ItemBody::Text(text) => text_frame(text, &project.canvas),
-            _ => None,
+            ItemBody::Text(text) if text.preset == TextPreset::BlackCard => Vec::new(),
+            ItemBody::Text(text) => text_frame(text, &project.canvas).into_iter().collect(),
+            _ => Vec::new(),
         })
         .collect()
+}
+
+/// The four sides of an outline as wide as `line`, a share of the canvas height, on the picture.
+fn sides(r: Rect, line: f32) -> Vec<Rect> {
+    let part = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        let hold = |v: f32| v.clamp(0.0, 1.0);
+        let (x, y) = (hold(x0), hold(y0));
+        let (w, h) = (hold(x1) - x, hold(y1) - y);
+        (w > 0.0 && h > 0.0).then_some(Rect { x, y, w, h })
+    };
+    let (half, right, bottom) = (line / 2.0, r.x + r.w, r.y + r.h);
+    let (from, to) = (r.x - half, right + half);
+    [
+        part(from, r.y - half, to, r.y + half),
+        part(from, bottom - half, to, bottom + half),
+        part(from, r.y, r.x + half, bottom),
+        part(right - half, r.y, to, bottom),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 fn around(a: Rect, b: Rect) -> Rect {
@@ -108,6 +148,10 @@ pub(crate) struct Taken {
     captions: Vec<Rect>,
     /// What it costs to lie on the captions.
     weight: f32,
+    /// How far it stays apart from them.
+    apart: f32,
+    /// How far up or down it may go from where it was wanted.
+    reach: f32,
     layers: Vec<Rect>,
     safe: Rect,
 }
@@ -138,6 +182,8 @@ impl Taken {
             }),
             captions: Vec::new(),
             weight: 0.0,
+            apart: GAP,
+            reach: 1.0,
             layers: Vec::new(),
             safe: safe_area(&project.canvas),
         }
@@ -150,11 +196,16 @@ impl Taken {
             ..1e-5 => 0.0,
             area => (area * 1000.0).ceil(),
         };
-        // Rather on the hair than on the mouth.
-        let on_face = (self.face).map_or(0.0, |(face, head)| part(face) * 1000.0 + part(head));
+        // Rather on the hair than on the forehead, and there rather than on the eyes and the mouth.
+        // The edge of a face is no face.
+        let on_face = (self.face).map_or(0.0, |(face, head)| {
+            let edge = 0.5 * TOUCH * (place.w * place.h).min(face.w * face.h);
+            let inside = |face: Rect| ((overlap(place, face) - edge).max(0.0) * 1000.0).ceil();
+            inside(below_forehead(face)) * 1000.0 + inside(face) * 15.0 + part(head)
+        });
         let reach = Rect {
-            y: place.y - up - GAP * 0.9,
-            h: place.h + up + down + GAP * 1.8,
+            y: place.y - up - self.apart * 0.9,
+            h: place.h + up + down + self.apart * 1.8,
             ..place
         };
         let on_captions = (self.captions.iter()).any(|&band| overlap(reach, band) > 0.0);
@@ -184,8 +235,8 @@ impl Taken {
         }
         for band in &self.captions {
             ys.extend([
-                band.y - GAP - moves.1 - wanted.h,
-                band.y + band.h + GAP + moves.0,
+                band.y - self.apart - moves.1 - wanted.h,
+                band.y + band.h + self.apart + moves.0,
             ]);
         }
         xs.truncate(if across { xs.len() } else { 1 });
@@ -207,6 +258,7 @@ impl Taken {
                 },
                 ..wanted
             })
+            .filter(|place| (place.y - wanted.y).abs() <= self.reach)
             .map(|place| {
                 let away = (place.x - wanted.x).abs() + (place.y - wanted.y).abs();
                 (self.cost(place, moves) + away, place)
@@ -274,6 +326,32 @@ pub fn text_frame(text: &Text, canvas: &Canvas) -> Option<Rect> {
     measure(text, canvas).map(|seen| seen.frame)
 }
 
+/// The largest size up to `most` in which every one of `texts` is drawn, so that lines that follow
+/// each other look like one writing.
+pub(crate) fn one_size(texts: &[Text], canvas: &Canvas, most: f32) -> f32 {
+    let safe = safe_area(canvas);
+    let mut ruler = ruler();
+    let mut size = most;
+    while size > SMALLEST {
+        let fits = texts.iter().all(|text| {
+            let mut text = text.clone();
+            text.style.size = Some(size);
+            let defaults = super::Preset::for_kind(text.preset, safe);
+            let item = Item::new("line", 0.0, 1.0, ItemBody::Text(text.clone()));
+            let (w, h) = (canvas.width, canvas.height);
+            let built = ruler.text_layer(&item, &text, &defaults, safe, w, h, super::Dress::Own);
+            let drawn =
+                built.and_then(|built| ruler.layers.get(&built.key).map(|layer| layer.size));
+            drawn.is_none_or(|drawn| drawn >= 0.99 * size * h as f32)
+        });
+        if fits {
+            break;
+        }
+        size = ((size - 0.002) * 1000.0).round() / 1000.0;
+    }
+    size
+}
+
 /// Whether a text looks for a place. The others stand behind the speaker, fill the picture, point
 /// at something or keep to a corner.
 fn looks_for_place(text: &Text) -> bool {
@@ -292,20 +370,98 @@ const SMALLEST: f32 = 0.025;
 /// smaller for that. A text that lies well stays as it is. `project` does not have it yet. False
 /// when it covers a face all the same.
 pub fn clear_text(project: &Project, text: &mut Text, span: (f64, f64), resize: bool) -> bool {
-    let faces = faces(project, "", span);
-    if !looks_for_place(text) {
-        return true;
+    clear_within(project, text, span, (resize, 1.0), &[]) == Covers::Nothing
+}
+
+/// What a text lies on in the best place there is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Covers {
+    Nothing,
+    Face,
+    /// What is written in the picture itself.
+    Writing,
+}
+
+/// The same for a text that may get smaller and keeps off `writing` in the picture, too. `stays`:
+/// it is there already, and goes no further than a little.
+pub(crate) fn clear_of(
+    project: &Project,
+    text: &mut Text,
+    span: (f64, f64),
+    writing: &[Rect],
+    stays: bool,
+) -> Covers {
+    clear_within(
+        project,
+        text,
+        span,
+        (true, if stays { 0.08 } else { 1.0 }),
+        writing,
+    )
+}
+
+/// The smallest letters of a title over the captions of `project`, which are never the larger ones.
+fn over_captions(project: &Project, preset: TextPreset) -> f32 {
+    use TextPreset::{Cta, Hook, Title};
+    let shown = project.captions.mode != CaptionMode::Off
+        && (project.tracks.iter())
+            .any(|t| t.kind == TrackKind::Captions && !t.hidden && !t.items.is_empty());
+    match preset {
+        Title | Hook | Cta if shown => LARGER * super::asked_size(&project.captions),
+        // Whoever looks at a phone has to read what somebody does, too.
+        TextPreset::LowerThird => {
+            let (w, h) = (project.canvas.width, project.canvas.height);
+            0.034 * w.min(h) as f32 / h as f32
+        }
+        _ => 0.0,
     }
-    let taken = Taken::of(project, &faces, span, 100.0);
+}
+
+fn clear_within(
+    project: &Project,
+    text: &mut Text,
+    span: (f64, f64),
+    (resize, reach): (bool, f32),
+    writing: &[Rect],
+) -> Covers {
+    let faces = faces(project, "", span);
+    if text.preset == TextPreset::Mega
+        && text.position.is_none()
+        && let Some(face) = faces.iter().copied().reduce(around)
+    {
+        // The head hides the lower half of the letters, and the upper one says what they are.
+        let top = face.y - 0.25 * face.h;
+        let tall = text_frame(text, &project.canvas).map_or(0.0, |frame| frame.h);
+        text.position = Some(Point::new(0.5, top.max(0.02 + 0.4 * tall)));
+    }
+    if !looks_for_place(text) {
+        return Covers::Nothing;
+    }
+    let mut taken = Taken {
+        apart: APART,
+        reach,
+        // Captions keep off the writing as well, so nobody moves them onto it.
+        ..Taken::of(
+            project,
+            &faces,
+            span,
+            if writing.is_empty() { 100.0 } else { 1000.0 },
+        )
+    };
+    taken.layers.extend(writing);
     let canvas = &project.canvas;
+    let least = over_captions(project, text.preset);
+    if resize && Graphics::text_size(text, canvas) < least {
+        text.style.size = Some((least * 1000.0).ceil() / 1000.0);
+    }
     // Beside the speaker there is room on a wide picture.
     let ways = (canvas.width > canvas.height, true);
     let own = Graphics::text_size(text, canvas);
     let Some(seen) = measure(text, canvas) else {
-        return true;
+        return Covers::Nothing;
     };
     if taken.cost(seen.frame, seen.moves) == 0.0 {
-        return true;
+        return Covers::Nothing;
     }
     // In the middle only because nobody said where.
     let safe = taken.safe;
@@ -314,16 +470,26 @@ pub fn clear_text(project: &Project, text: &mut Text, span: (f64, f64), resize: 
     // Plain letters have the whole width once they have a place.
     text.position.get_or_insert(seen.at);
     let mut best: Option<(f32, Text, Rect)> = None;
-    for part in SIZES {
-        if part < 1.0 && (!resize || own * part < SMALLEST) {
-            break;
+    // With less room to the captions rather than on them.
+    let tries = [APART, GAP, 0.007]
+        .into_iter()
+        .flat_map(|apart| SIZES.map(|part| (apart, part)));
+    for (apart, part) in tries {
+        if apart < taken.apart {
+            if best.as_ref().is_some_and(|best| best.0 < taken.weight) {
+                break;
+            }
+            taken.apart = apart;
+        }
+        if part < 1.0 && (!resize || own * part < SMALLEST.max(least)) {
+            continue;
         }
         let mut trial = text.clone();
         if part < 1.0 {
             trial.style.size = Some((own * part * 1000.0).round() / 1000.0);
         }
         let Some(seen) = measure(&trial, canvas) else {
-            return true;
+            return Covers::Nothing;
         };
         let mut wanted = seen.frame;
         if anywhere {
@@ -339,10 +505,17 @@ pub fn clear_text(project: &Project, text: &mut Text, span: (f64, f64), resize: 
             best = Some((cost, trial, place));
         }
     }
-    best.is_none_or(|(_, trial, place)| {
-        *text = trial;
-        !lies_on(place, &faces)
-    })
+    let Some((_, trial, place)) = best else {
+        return Covers::Nothing;
+    };
+    *text = trial;
+    if lies_on(place, &faces) {
+        Covers::Face
+    } else if lies_on(place, writing) {
+        Covers::Writing
+    } else {
+        Covers::Nothing
+    }
 }
 
 /// Where a picture goes that came with a size and no place: `x`, `y` or both are not a number
@@ -362,7 +535,7 @@ pub(crate) fn place_picture(project: &Project, frame: Rect, span: (f64, f64)) ->
         y: if down { safe.y } else { frame.y },
         ..frame
     };
-    let taken = Taken::of(project, &faces(project, "", span), span, 10.0);
+    let taken = Taken::of(project, &faces(project, "", span), span, 100.0);
     taken.place(wanted, (0.0, 0.0), (across, down)).1
 }
 
@@ -643,6 +816,24 @@ mod tests {
                 assert_eq!(overlap(place, other), 0.0, "{case}: {place:?} {other:?}");
             }
         }
+    }
+
+    #[test]
+    fn black_bars_are_not_the_place_for_a_title() {
+        let mut p = talk(Canvas::landscape(), rect(0.45, 0.5, 0.02, 0.02));
+        let bars = json!({"op": "add_item", "track": "overlay", "item": {
+            "id": "bars", "start": 0.0, "duration": 10.0, "type": "shape", "kind": "rect",
+            "frame": {"x": -0.5, "y": 0.065, "w": 2.0, "h": 0.87},
+            "stroke": {"color": "#000000", "width": 0.13}}});
+        let over = p.track_of_kind(TrackKind::Overlay).unwrap();
+        p.tracks[over].id = "overlay".into();
+        run(&mut p, bars);
+        let id = run(
+            &mut p,
+            json!({"op": "add_text", "text": "Salamat sa panonood", "preset": "cta", "start": 3.0, "duration": 3.0}),
+        );
+        let place = painted(&mut Graphics::new(), &p, &id, 4.5);
+        assert!(place.y > 0.13 && place.y + place.h < 0.87, "{place:?}");
     }
 
     #[test]

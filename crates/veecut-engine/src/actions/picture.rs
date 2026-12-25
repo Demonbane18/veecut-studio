@@ -116,14 +116,8 @@ pub(super) fn when(edit: &mut Edit, lasts: f64) -> Result<(f64, f64)> {
             (at, at + given.unwrap_or(lasts))
         }
     };
-    if from > end - 0.3 {
-        bail!(
-            "{} is past the end of the video, which is {} long.",
-            super::clock(from),
-            super::clock(end)
-        );
-    }
-    Ok((from, to.min(end)))
+    let (from, lasts) = edit.time_for(from, to - from)?;
+    Ok((from, (from + lasts).min(end)))
 }
 
 /// Where a video laid over the edit begins: past the slate and the black it opens with.
@@ -890,7 +884,8 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
     // Of several people the one who speaks shows.
     let unsure = recipes::follow(&mut edit.p, &by_hand)?;
     edit.warnings.extend(recipes::unsure_note(&unsure));
-    super::captions::in_new_shape(edit, &old)?;
+    super::text::in_new_shape(edit)?;
+    super::captions::in_new_shape(edit)?;
     let mut aimed = edit.p.clone();
     recipes::aim_clips_at_faces(&mut aimed);
     let ops: Vec<Op> = (aimed.main().items.iter().zip(&edit.p.main().items))
@@ -1146,7 +1141,7 @@ pub(super) fn keep_clear(edit: &mut Edit, moments: Within) -> Result<()> {
         match &item.body {
             ItemBody::Text(text) if text.position.is_some() && item.motion.is_none() => {
                 if graphics.text_box(&canvas, &item, size).is_some_and(covers) {
-                    edit.place_text(&item.id, text.position.expect("checked"))?;
+                    edit.place_text(&item.id, text.position.expect("checked"), false)?;
                 }
             }
             ItemBody::Clip(clip) if item.motion.is_none() => {

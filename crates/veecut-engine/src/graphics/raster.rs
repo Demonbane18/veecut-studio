@@ -55,6 +55,8 @@ pub(super) struct Spec {
     pub tracking: Option<f32>,
     pub reveal: bool,
     pub ink: bool,
+    /// A soft dark glow under the outline.
+    pub glow: bool,
     pub outline: Color,
 }
 
@@ -515,6 +517,19 @@ pub(super) fn render_layout(
     if let Some(path) = outlines.finish() {
         // Dark letters have light around them.
         let light = spec.ink || spec.outline == LIGHT_OUTLINE;
+        if spec.glow && !light {
+            let mut glow = Pixmap::new(width, height)?;
+            let wide = Stroke {
+                width: size * (2.0 * spec.stroke.clamp(0.0, 0.5) + 0.16),
+                line_join: tiny_skia::LineJoin::Round,
+                ..Stroke::default()
+            };
+            let dark = paint(Color::rgba(0, 0, 0, 165));
+            glow.stroke_path(&path, &dark, &wide, Transform::identity(), None);
+            let glow = blurred(&glow, (size * 0.1).max(1.0))?;
+            let plain = tiny_skia::PixmapPaint::default();
+            image.draw_pixmap(0, 0, glow.as_ref(), &plain, Transform::identity(), None);
+        }
         if spec.shadow
             && (spec.reveal
                 || matches!(
@@ -723,6 +738,7 @@ mod tests {
                 tracking: None,
                 reveal: false,
                 ink: false,
+                glow: false,
                 outline: OUTLINE,
             };
             let weight = font_weight(&mut graphics.fonts, &spec.font, spec.weight);
@@ -767,6 +783,7 @@ mod tests {
             tracking: None,
             reveal: false,
             ink: false,
+            glow: false,
             outline: OUTLINE,
         };
         let layer = render(&mut graphics.fonts, &mut graphics.swash, spec).unwrap();

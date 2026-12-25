@@ -378,11 +378,17 @@ pub(super) fn corner(edit: &mut Edit) -> Result<Report> {
     let mut graphics = edit.graphics();
     let busy = edit.busy(&mut graphics, from, to, "");
     let covers = |r: Rect, of: &[Rect]| of.iter().map(|&o| overlap(r, o)).fold(0.0, f32::max);
+    // The hair and the forehead are better covered than what is said, and that than the eyes.
+    let looks: Vec<Rect> = (busy.faces.iter())
+        .map(|face| graphics::below_forehead(*face))
+        .collect();
+    let on_face = |r: Rect| (covers(r, &looks) - 0.05 * r.w * r.h).max(0.0);
     let cost = |r: Rect, busy: &Busy| {
-        covers(r, &busy.faces) * 20.0
+        on_face(r) * 20.0
+            + covers(r, &busy.faces) * 3.0
             + covers(r, &busy.pictures) * 5.0
             + covers(r, &busy.texts) * 5.0
-            + covers(r, &busy.captions)
+            + covers(r, &busy.captions) * 5.0
     };
     let asked = edit.values.choice("corner");
     let corner = if asked == "clear" {
@@ -400,7 +406,7 @@ pub(super) fn corner(edit: &mut Edit) -> Result<Report> {
         asked
     };
     let frame = place(corner);
-    let hidden = covers(frame, &busy.faces) > 0.002;
+    let hidden = on_face(frame) > 0.002;
     let fade = 0.2f64.min((to - from) / 4.0);
     let look = json!({ "radius": 0.02, "fade_in": fade, "fade_out": fade, "muted": true });
     lay(edit, (&asset, begins), frame, (from, to), look)?;
@@ -410,9 +416,17 @@ pub(super) fn corner(edit: &mut Edit) -> Result<Report> {
         );
     }
     let name = file_name(&edit.p, &asset);
-    let label = list::choice_label("corner_picture", "corner", corner).to_lowercase();
+    let label = match (corner, frame.y + frame.h < 0.88) {
+        // Over the buttons of a phone, which is no corner.
+        ("bottom_left", true) => "at the lower left".into(),
+        ("bottom_right", true) => "at the lower right".into(),
+        _ => {
+            let label = list::choice_label("corner_picture", "corner", corner).to_lowercase();
+            format!("in the {label} corner")
+        }
+    };
     Ok((
-        format!("Put {name} in the {label} corner"),
+        format!("Put {name} {label}"),
         Some(format!("{} to {}", clock(from), clock(to))),
     ))
 }

@@ -19,6 +19,7 @@ mod scenery;
 pub(crate) mod speaker;
 mod speech;
 mod subjects;
+pub(crate) mod writing;
 pub(crate) use beat::cut_twice_as_often;
 pub use choose::{Missing, Need, choose, folder, quoted, quoted_path};
 pub(crate) use edges::{Breath, SLIVER, by_fours};
@@ -1449,6 +1450,16 @@ pub(crate) fn can_open(text: &str) -> bool {
 /// question in it, then the strongest one. None when nothing qualifies: a mid-video fragment is
 /// worse than no hook.
 pub(crate) fn hook_from(transcript: &Transcript) -> Option<(String, f64)> {
+    // Whether a line stands alone nobody can tell here in another language.
+    let known = |language: &str| {
+        let language = language.to_lowercase();
+        ["en", "tl", "fil"]
+            .iter()
+            .any(|known| language.starts_with(known))
+    };
+    if !transcript.language.as_deref().is_none_or(known) {
+        return None;
+    }
     // A pause inside a sentence would make two of it, and the second is a broken piece.
     let sentences = analyze::whole_sentences(transcript);
     // Where the speech model wrote no full stops, nobody knows for sure where a sentence begins.
@@ -2011,6 +2022,19 @@ mod tests {
         // Unaffected: a plain sentence and a non-English opener.
         assert!(hook_from(&words("We walked home. Why do you quit?")).is_some());
         assert!(hook_from(&words("Kumusta. Ang Tagalog ay may apat na dialekto.")).is_some());
+        // Tagalog fragments: nobody knows who or what these are about.
+        for lost in [
+            "Pilipino pa lang.",
+            "Wala na akong masabi.",
+            "Tulad ng iba sa Maynila.",
+        ] {
+            assert!(!can_open(lost), "{lost}");
+        }
+        assert!(can_open("Umalis na ako."));
+        // In a language whose lines it cannot judge, it leaves the title out.
+        let mut spanish = words("El vino de casa. Por eso nadie lo sabe todavía.");
+        spanish.language = Some("es".into());
+        assert!(hook_from(&spanish).is_none());
         // An answer, a reaction, and a question about something that is not in it.
         for lost in [
             "Did it?",

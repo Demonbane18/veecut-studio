@@ -12,7 +12,6 @@ use super::{
     scenery, speaker, text_sfx,
 };
 use crate::analyze::{self, CutReason, Watched};
-use crate::captions;
 use crate::fix::Fix;
 use crate::graphics;
 use crate::media;
@@ -361,10 +360,9 @@ pub(super) fn talking_head(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Res
         }
     }
     if kind == VideoKind::Tutorial && p.captions.mode != CaptionMode::Off {
-        // The screen is the content: plain captions low in the frame, a little smaller. They lie on
-        // small dark letters on white, so their outline is wide.
+        // The screen is the content: plain captions low in the frame. They lie on small dark letters
+        // on white, so their outline is wide.
         p.captions.mode = CaptionMode::Highlight;
-        p.captions.size *= captions::ON_A_SCREEN;
         p.captions.stroke = p.captions.stroke.max(0.18);
         p.captions.position = 0.88;
         p.captions.uppercase = false;
@@ -373,6 +371,11 @@ pub(super) fn talking_head(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Res
     }
     if kind == VideoKind::TalkingHeadShort && (job.req.hook.is_some() || job.style.hook()) {
         add_hook(job, &mut p, first, face)?;
+    }
+    if kind == VideoKind::Tutorial {
+        progress("Looking for room for the captions");
+        let made = super::writing::make_room(&mut p, &dir)?;
+        job.report.summary.extend(made.map(String::from));
     }
     place_broll(job, &dir, &mut p, &transcripts)?;
     add_captions(job, &mut p, &transcripts)?;

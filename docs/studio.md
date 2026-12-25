@@ -22,7 +22,7 @@ Need a second version, say a 16:9 cut of a 9:16 edit? Point at a project, open i
 
 **1 to check** in the top bar opens what VeeCut was unsure about in the first cut, what **Check the video** found, and requests that stopped halfway. The time plays that part, and the circle in front ticks it off. **What VeeCut did**, under First steps, says what it changed in your recording.
 
-An automatic hook is always a complete short sentence. If none fits, VeeCut leaves the hook out and offers **Add an opening title** in the prompt box.
+An automatic hook is always a complete short sentence in English or Tagalog. If none fits, VeeCut leaves the hook out and offers **Add an opening title** in the prompt box.
 
 The first cut of a talking video keeps face boxes over time and places captions clear of the mouth and chin through crops and zooms. It moves or shrinks crowded pages, tries an upper slot clear of the hook, and reports pages it cannot safely show or check. Older projects need a new first cut to collect face data.
 
@@ -70,6 +70,7 @@ An edit you made by hand has no captions at first. Open **Captions** and press *
 - **Lines** is the captions one below the other. Click one to type in it. Enter splits it at the cursor, Backspace at its start joins it to the one before, and the plus adds a caption at the playhead. With some styles you can mark a word so that it always has the color.
 - The three dots have **Translate**, **Import subtitles**, **Save as .srt** or **.vtt**, **Listen again** and **Remove captions**.
 - Captions have one size through the whole video. Only a word that is wider than the picture makes its own caption smaller.
+- Captions keep off faces, titles, stickers and corner pictures, and in a tutorial off what is written on the screen. While a title shows they stay at one height.
 - Captions and titles have an outline, so they read on any picture without a box. Text without one gets an outline where the footage would make it hard to read. Your colors are never changed.
 
 A clip you drag to another place takes its captions, titles, overlays and sounds along. After duplicating a spoken clip, open the three dots in **Captions** and choose **Listen again**. Compare the current pages with the proposed words and times. When a page starts and ends at the same time in both lists, **Keep** preserves its current words, word timing and emphasis. **Keep all matching** does this for every such page. **Rebuild captions** replaces the rest of the first caption track, including manual edits. **Cancel** leaves everything alone. Undo restores the previous pages.

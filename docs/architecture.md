@@ -618,6 +618,11 @@ canvas pixel. Face/text fitting stops at 0.025 of the canvas height
 fits, the page stays hidden; recipe finalization then tries reframing, with the face as far inside the
 picture as it was and at most 1.3 times as large, and saves a Needs review
 note if that still fails. Missing detections are unchecked, never clear.
+Pages stay 0.02 of the height further from a text where there is room. All pages that are there with one
+title share one height (`beside_titles`), so they do not jump around it, and a page that would have no
+place only because a title is just coming or going (0.35 s) may touch it. Stickers and small pictures in a
+corner count as obstacles too, but never hide a page: it gets down to 0.7 of its size beside one and then
+lies on it.
 
 People in still pictures and in footage over the speaker count too. `recipes::faces` looks for them in
 the parts a video shows, each file once, before a recipe makes captions and in `Edit::find_faces`; an
@@ -629,8 +634,21 @@ place when the op applies (`graphics/clear.rs`) and store it: the usual place, o
 clear of the faces seen in that time, of the captions as they are drawn then, and of the texts,
 stickers and pictures over the video. So captions stay where they are when something is added;
 they move aside only for a text that somebody put on them, or when no place is left. A text whose
-size nobody chose gets up to 40 % smaller to find room. Studio's cards, `veecut do` and stickers use
-the same places (`clear_text`, `layers`).
+size nobody chose gets up to 40 % smaller to find room, but a title, a hook and an end card stay at least
+1.15 times as large as the captions, and 0.03 of the height away from them where they can. A shape
+without a fill takes only the room of its lines, so the bars of a cinema screen are no place. The
+forehead is a worse place than the hair and a better one than the eyes, the mouth or the captions.
+`clear_of` keeps a text off writing in the picture too, and near its old place when only its words changed.
+`mega` words get the head: their lower half stands behind it, and they fill 0.92 of the width.
+Studio's cards, `veecut do` and stickers use the same places (`clear_text`, `layers`).
+
+**Writing in the picture** (`recipes/writing.rs`). For a tutorial 16 frames, spread over the video, are
+looked at in parts of 16 by 6 pixels at 480 pixels width: a part with many sharp steps from light to dark
+has letters on it. When most frames have a main shade (a page or a window, no camera) and more than a
+fifth of them have writing where captions go, `make_room` puts the captions at the top, or, when that is
+written on as well, makes the screen 0.84 of its size (`motion` on every main clip, a soft backdrop) and
+puts the captions under it. `fill_again` takes that back before another shape. `between` gives the blocks
+of writing for the time of one title. Nothing of it is saved but the result.
 
 **Lines and sizes** (`graphics/wrap.rs`). Every caption page is set in the size the style asks for. Its
 letters keep to the safe width up to size 0.045 and use nearly the whole width from 0.055 on. A page
@@ -647,7 +665,8 @@ words take it down to 0.6 of what was asked for, faces to 0.75. A size that some
 from anything sample 64 points behind them. Where more than six are too close to the letters (3:1) they
 get an outline, dark or light. With `ink_on_light`, white words turn dark only where nothing dark is
 behind them either. Title, Quote, Counter and Kinetic have such an outline always, so they look the
-same in front of every shot.
+same in front of every shot. On a white page (three quarters of the points) outlined light letters get a
+soft dark glow under the outline, and a text with the Glow effect a soft shade behind it (`shade_behind`).
 
 Highlight mode reserves its accent color for the current spoken word. Reveal
 mode shapes the full page once, holds its first baseline across clear pages, and shows each word
@@ -895,7 +914,7 @@ pub fn changes(base: &Project, next: &Project) -> Vec<Op>;
 /// same midpoint rule, speed mapping and clip bounds. A replay starts a fresh page. Cuts,
 /// pauses and punctuation guide the phrase boundaries; names and quantities stay together,
 /// and pages hold for 0.6 s where the available timeline permits. Rendering omits trailing
-/// commas and periods in uppercase.
+/// commas and periods in uppercase. No page goes on after the picture (`Project::picture_end`).
 pub fn build(project: &Project, transcript: &Transcript) -> Vec<Item>;
 /// `build` for every recording, merged in timeline order with new IDs and no overlaps.
 pub fn build_all(project: &Project, transcripts: &[Transcript]) -> Vec<Item>;
@@ -903,8 +922,10 @@ pub fn build_all(project: &Project, transcripts: &[Transcript]) -> Vec<Item>;
 pub fn replacement_ops(project: &Project, items: Vec<Item>) -> Result<Vec<Op>>;
 /// Replaces the items on the first captions track with `build`, all in one size (`settle`).
 pub fn apply(project: &mut Project, transcript: &Transcript) -> Result<usize>;
-/// The pages on the first captions track. `lyrics` (crate) makes them from the lines of a song: a
-/// line stays whole unless it has more than three rows, then its pages share its time.
+/// The pages on the first captions track. In a music video `lyrics` (crate) makes them from the lines
+/// of the song: a line stays whole unless it has more than three rows, then its pages share its time.
+/// Without a lyrics file `sung` finds the lines: a held last word, a capital letter, a comma. New pages
+/// for another size or shape break only inside the pages there are.
 pub fn current(project: &Project) -> &[Item];
 /// Lines rebuilt pages up with the current ones by start time. A row is Same, Added, Removed,
 /// Retimed (other end) or Words (same edges: "Wording", "Word timing" or "Emphasis").
@@ -1855,7 +1876,7 @@ space. The far, middle and near disc go on to another of five arrangements when 
 still. `subjects::topic` picks one of nine palettes by the things that are named; the letters of the
 script pick the first arrangement, and the palette when nothing is named. The track is drawn only
 where no main clip plays and while the backdrop is a gradient, has no length (`Project::duration`
-leaves it out), records no click target, and its shapes are round in every canvas.
+leaves it out, and captions unless there is nothing else), records no click target, and its shapes are round in every canvas.
 Three flat shapes cost far less time and room than a light effect: 22 s in 1080x1920 is about 1.8 MB.
 
 #### What to search for (`recipes/subjects.rs`, `recipes/finding.rs`)
@@ -1939,8 +1960,9 @@ optional lyrics and a song without supplied footage.
 - `edges::off_shots` takes the last frames of another shot off a cut where the recording changes its
   own camera within 0.4 s of it, unless a word is in them.
 - Hooks: an automatic hook must be a complete sentence of at most ten words that makes sense alone
-  (`analyze::stands_alone`: no leading conjunction, no pronoun for something unsaid, no answer), or the
-  question in the first line of an interview. Later in the video only a strong line counts. Otherwise
+  (`analyze::stands_alone`: no leading conjunction, no pronoun for something unsaid, no answer, and in
+  Tagalog a word for who or what it is about), or the question in the first line of an interview. A
+  recording in a language other than English and Tagalog gets none. Later in the video only a strong line counts. Otherwise
   none and a review line.
   A short hook holds 3 s.
 - A failed `edit` removes the project folders it created and did not finish; finished projects stay.

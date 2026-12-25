@@ -146,7 +146,7 @@ impl Studio {
             crate::kit::finding(ui, crate::kit::Tone::Bad, error, |_| {});
         }
         if add {
-            self.apply(inspector::take_draft(ui.ctx()));
+            self.finish_typing();
             self.start_listening();
         }
     }

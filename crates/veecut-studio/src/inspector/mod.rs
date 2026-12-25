@@ -55,7 +55,7 @@ mod speed;
 mod text;
 
 pub(crate) use backdrop::show_background;
-pub(crate) use caption::{caption_height, captions};
+pub(crate) use caption::{caption_height, captions, marked_word};
 pub(crate) use crop::subject;
 pub(crate) use effects::usual_effect;
 use fields::*;
@@ -135,6 +135,8 @@ pub(crate) enum Wish {
     Lut,
     /// Move the cuts onto the beat of the music.
     Beat,
+    /// Give the captions this look, in pages of as many words as it shows.
+    Captions(Box<CaptionStyle>),
     /// Play from one moment to another.
     Play(f64, f64),
 }
@@ -207,7 +209,7 @@ pub(crate) fn show(
         for index in 0..ops.len() {
             let same: Vec<Op> = others
                 .iter()
-                .filter_map(|(_, other)| for_another(&ops[index], &item.id, &other.id))
+                .filter_map(|(_, other)| for_another(&ops[index], item, other))
                 .collect();
             ops.extend(same);
         }
@@ -232,24 +234,28 @@ fn alike(kind: TrackKind, item: &Item, other: TrackKind, another: &Item) -> bool
     kind == other && std::mem::discriminant(&item.body) == std::mem::discriminant(&another.body)
 }
 
-/// The same change for another selected item, without what is its own: its words, its times and
-/// where it stands.
-fn for_another(op: &Op, from: &str, to: &str) -> Option<Op> {
+/// The same change for another selected item, without what is its own: its words, its times, where
+/// it stands and its other effects.
+fn for_another(op: &Op, item: &Item, other: &Item) -> Option<Op> {
     const OWN: [&str; 12] = [
         "text", "words", "start", "duration", "src_in", "motion", "frame", "position", "crop",
         "focus", "zooms", "mask",
     ];
     match op {
-        Op::SetSpeed { item, speed } if item == from => Some(Op::SetSpeed {
-            item: to.to_owned(),
+        Op::SetSpeed { item: id, speed } if *id == item.id => Some(Op::SetSpeed {
+            item: other.id.clone(),
             speed: *speed,
         }),
-        Op::Patch { item, patch } if item == from => {
+        Op::Patch { item: id, patch } if *id == item.id => {
             let mut patch = patch.clone();
             let fields = patch.as_object_mut()?;
             fields.retain(|name, _| !OWN.contains(&name.as_str()));
+            if let Some(list) = fields.get_mut("effects") {
+                let next: Vec<Effect> = serde_json::from_value(list.take()).unwrap_or_default();
+                *list = json!(effects::same_change(&item.effects, &next, &other.effects));
+            }
             (!fields.is_empty()).then(|| Op::Patch {
-                item: to.to_owned(),
+                item: other.id.clone(),
                 patch,
             })
         }
@@ -614,6 +620,12 @@ mod tests {
                 ops::apply_all(&mut self.project, &ops).unwrap();
                 self.steps += 1;
             }
+            if let Some(Wish::Captions(look)) = &self.state.wish {
+                self.project =
+                    veecut_engine::actions::restyle_captions(&self.project, look).unwrap();
+                self.steps += 1;
+                self.state.wish = None;
+            }
             ops
         }
 
@@ -939,6 +951,63 @@ mod tests {
             part.name == "Strength" && part.role == egui::Role::Slider
         };
         assert_eq!(desk.stage.parts.iter().filter(is).count(), 1);
+    }
+
+    #[test]
+    fn several_clips_take_one_change_and_keep_their_other_effects() {
+        let mut desk = Desk::new(&["base", "second"]);
+        let [grain, glow, vhs] = [Fx::Grain, Fx::Glow, Fx::Vhs].map(usual_effect);
+        let mut second = desk.item("base").clone();
+        (second.id, second.start) = ("second".into(), 6.0);
+        second.effects = vec![glow.clone(), grain.clone()];
+        desk.project.main_mut().items.push(second);
+        desk.project.item_mut("base").unwrap().effects = vec![grain.clone(), vhs.clone()];
+        let on = |desk: &Desk, id: &str| -> Vec<Fx> {
+            let effects = &desk.item(id).effects;
+            effects.iter().map(|effect| effect.fx).collect()
+        };
+        desk.slide("Smooth skin");
+        assert_eq!(on(&desk, "base"), [Fx::SmoothSkin, Fx::Grain, Fx::Vhs]);
+        assert_eq!(on(&desk, "second"), [Fx::SmoothSkin, Fx::Glow, Fx::Grain]);
+        assert_eq!(desk.item("second").effects[1..], [glow, grain.clone()]);
+
+        // The strength of an effect both have moves in both, and nothing else does.
+        let (old, theirs) = (vec![grain.clone(), vhs.clone()], desk.item("second"));
+        let mut next = old.clone();
+        next[0].amount = 0.2;
+        let now = effects::same_change(&old, &next, &theirs.effects);
+        assert_eq!(now[2].amount, 0.2);
+        assert_eq!((&now[..2], now[2].size), (&theirs.effects[..2], grain.size));
+        // One that only the first has says nothing about the other. Gone is gone in both.
+        next = old.clone();
+        next[1].amount = 0.2;
+        let same = effects::same_change(&old, &next, &theirs.effects);
+        assert_eq!(same, theirs.effects);
+        let less = effects::same_change(&old, &[vhs], &theirs.effects);
+        assert_eq!(less, theirs.effects[..2]);
+    }
+
+    #[test]
+    fn a_sticker_that_is_reset_is_as_large_as_it_came() {
+        let mut desk = Desk::new(&["pip"]);
+        let mut picture = desk.project.assets[0].clone();
+        (picture.id, picture.path) = ("fire".into(), "stickers/fire.png".into());
+        (picture.width, picture.height) = (160, 160);
+        desk.project.assets.push(picture);
+        let pip = desk.project.item_mut("pip").unwrap().clip_mut().unwrap();
+        pip.asset = "fire".into();
+        let large = Rect {
+            x: 0.1,
+            y: 0.2,
+            w: 0.8,
+            h: 0.6,
+        };
+        pip.frame = Some(large);
+        desk.click("Reset");
+        let frame = desk.item("pip").clip().unwrap().frame.expect("a frame");
+        assert!(frame.w < 0.4 && frame.h < 0.4, "{frame:?}");
+        let middle = (frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
+        assert!((middle.0 - 0.5).abs() < 1e-3 && (middle.1 - 0.5).abs() < 1e-3);
     }
 
     #[test]

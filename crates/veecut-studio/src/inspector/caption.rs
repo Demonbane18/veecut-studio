@@ -11,6 +11,16 @@ pub(crate) fn captions(ui: &mut Ui, state: &mut Inspector, scene: &Scene) -> Vec
     finish_form(ui, ops)
 }
 
+/// The colour of the marked words alone, for the list of captions.
+pub(crate) fn marked_word(ui: &mut Ui, project: &Project) -> Vec<Op> {
+    let mut ink = project.captions.highlight;
+    let mut ops = Vec::new();
+    if color(ui, "Marked word", &mut ink) {
+        ops.push(set("/captions/highlight", json!(ink)));
+    }
+    finish_form(ui, ops)
+}
+
 /// The look of every caption, with the ready ones shown in the words of `item` if there is one.
 pub(super) fn style(
     ui: &mut Ui,
@@ -25,9 +35,10 @@ pub(super) fn style(
     if item.is_some() && state.looks_open {
         ui.heading("All captions");
     } else if let Some(item) = item {
-        ch = section(ui, "All captions", true, |ui| {
-            cards(ui, state, scene, item, &mut s)
-        });
+        let open = |ui: &mut Ui| cards(ui, state, scene, item);
+        if let Some(Some(look)) = kit::section(ui, "All captions", true, |_| {}, open) {
+            state.wish = Some(Wish::Captions(Box::new(look)));
+        }
     }
     // Hiding them is what the eye on their track is for.
     let now = s.mode;
@@ -45,14 +56,13 @@ pub(super) fn style(
     }
 }
 
-/// The ready looks. Choosing one keeps where the captions stand.
+/// The ready looks, and the one that was chosen.
 fn cards(
     ui: &mut Ui,
     state: &mut Inspector,
     scene: &Scene,
     item: &Caption,
-    style: &mut CaptionStyle,
-) -> bool {
+) -> Option<CaptionStyle> {
     let said = item.words.iter().take(2);
     let mut words: Vec<String> = said.map(|word| word.text.clone()).collect();
     if words.is_empty() {
@@ -69,7 +79,7 @@ fn cards(
         let (name, look) = &looks[index];
         let strip = card(state, scene, name, look, &words);
         let card = kit::Card::new(name)
-            .selected(same(look, style))
+            .selected(same(look, &scene.project.captions))
             .without_plus();
         let card = card.show(ui, |ui, rect| {
             if let Some(strip) = strip {
@@ -80,21 +90,7 @@ fn cards(
             chosen = Some(look.clone());
         }
     });
-    let Some(look) = chosen else { return false };
-    // Only subtitles belong at the bottom; no other look moves the captions.
-    let position = if look.mode == CaptionMode::Subtitle {
-        look.position
-    } else if style.mode == CaptionMode::Subtitle {
-        CaptionStyle::default().position
-    } else {
-        style.position
-    };
-    *style = CaptionStyle {
-        position,
-        fixed: style.fixed && position == style.position,
-        ..look
-    };
-    true
+    chosen
 }
 
 /// The size of a card's picture, twice what is on screen.

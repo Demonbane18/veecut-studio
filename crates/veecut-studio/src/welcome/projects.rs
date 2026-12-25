@@ -33,6 +33,17 @@ pub(super) struct View {
     query: String,
     rename: Option<(PathBuf, String)>,
     delete: Option<(PathBuf, String)>,
+    /// How many clips the last run made, which stand at the front.
+    pub(super) made: usize,
+    /// They are to come into view.
+    pub(super) reveal: bool,
+}
+
+impl Start {
+    /// Leaves a project its name. False when none was being typed.
+    pub(in crate::app) fn stop_renaming(&mut self) -> bool {
+        self.projects.rename.take().is_some()
+    }
 }
 
 /// The width of a card's picture over its height.
@@ -76,7 +87,7 @@ enum Act {
 }
 
 /// The projects, the `new` ones first and in the order of their names: the clips of one recording
-/// are finished in any order.
+/// are finished in any order. Later they still stand like that, among the others by their time.
 pub(in crate::app) fn project_cards(
     workspace: &Workspace,
     new: &HashSet<PathBuf>,
@@ -100,11 +111,24 @@ pub(in crate::app) fn project_cards(
         }
     });
     let mut cards: Vec<_> = cards.collect();
+    let by_name = |card: &ProjectCard| (card.name.len(), card.name.clone());
+    for run in cards.chunk_by_mut(saved_together) {
+        run.sort_by_cached_key(by_name);
+    }
     cards.sort_by_cached_key(|card| {
         let new = new.contains(&card.path);
-        (!new, new.then(|| (card.name.len(), card.name.clone())))
+        (!new, new.then(|| by_name(card)))
     });
     Ok(cards)
+}
+
+/// Whether one run saved both. Nobody saves two projects by hand within a second.
+fn saved_together(a: &ProjectCard, b: &ProjectCard) -> bool {
+    let (Some(a), Some(b)) = (a.modified, b.modified) else {
+        return false;
+    };
+    let apart = a.duration_since(b).unwrap_or_else(|error| error.duration());
+    apart < Duration::from_secs(1)
 }
 
 /// "Today", "Yesterday", "Monday", "Dec 19", "Dec 19, 2025".
@@ -149,7 +173,18 @@ impl Studio {
                     self.start.projects.query.clear();
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new("Projects").text_style(theme::title()));
+                    let title = egui::RichText::new("Projects").text_style(theme::title());
+                    let title = ui.label(title);
+                    if self.start.projects.made > 1 {
+                        ui.add_space(4.0);
+                        let mark = egui::vec2(16.0, 16.0);
+                        let (mark, _) = ui.allocate_exact_size(mark, egui::Sense::hover());
+                        Icon::CHECK_CIRCLE.paint(ui.painter(), mark.center(), theme::OK);
+                        ui.label(format!("{} clips are ready", self.start.projects.made));
+                    }
+                    if std::mem::take(&mut self.start.projects.reveal) {
+                        title.scroll_to_me(Some(egui::Align::Min));
+                    }
                 });
             },
         );
@@ -269,15 +304,10 @@ impl Studio {
         let Some((path, name)) = &self.start.projects.delete else {
             return;
         };
-        let bin = if cfg!(windows) {
-            "Recycle Bin"
-        } else {
-            "Trash"
-        };
         let title = format!("Delete \"{name}\"?");
         let answer = kit::dialog(ctx, &title, 380.0, |ui| {
             ui.label(format!(
-                "The edit goes to the {bin}. Your videos and exports stay."
+                "The edit goes to the {BIN}. Your videos and exports stay."
             ));
             kit::buttons(ui, |ui| {
                 let yes = ui.add(kit::filled((Icon::TRASH, "Delete"))).clicked();
@@ -291,7 +321,7 @@ impl Studio {
         let path = path.clone();
         self.start.projects.delete = None;
         if yes {
-            match bin_folder(&path) {
+            match to_bin(&path) {
                 Ok(()) => self.refresh_projects(),
                 Err(error) => self.notice(format!("Could not delete the project: {error}")),
             }
@@ -299,8 +329,15 @@ impl Studio {
     }
 }
 
-/// Moves a folder to the system's bin.
-fn bin_folder(path: &Path) -> Result<(), trash::Error> {
+/// What the system calls its bin.
+pub(in crate::app) const BIN: &str = if cfg!(windows) {
+    "Recycle Bin"
+} else {
+    "Trash"
+};
+
+/// Moves a file or a folder to the system's bin.
+pub(in crate::app) fn to_bin(path: &Path) -> Result<(), trash::Error> {
     #[allow(unused_mut)]
     let mut bin = trash::TrashContext::new();
     #[cfg(target_os = "macos")]
@@ -442,6 +479,44 @@ mod tests {
         assert_eq!(middle(2), egui::Color32::RED);
         assert_eq!(middle(tall / 2), egui::Color32::WHITE);
         assert_eq!(middle(tall - 3), egui::Color32::RED);
+    }
+
+    #[test]
+    fn clips_of_one_run_stand_as_they_are_numbered() {
+        let temp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(temp.path()).unwrap();
+        let start = SystemTime::now() - Duration::from_secs(600);
+        // The clips are saved within a moment, the last one last.
+        let saved = [
+            ("Vlog", 0),
+            ("Talk clip 1", 60_000),
+            ("Talk clip 2", 60_008),
+            ("Talk clip 10", 60_013),
+            ("Later", 90_000),
+        ];
+        let mut made = HashSet::new();
+        for (name, after) in saved {
+            let kind = VideoKind::default();
+            let (dir, _) = ws.create_project(name, kind, Canvas::square()).unwrap();
+            let file = std::fs::File::options()
+                .write(true)
+                .open(dir.join(PROJECT_FILE));
+            let at = start + Duration::from_millis(after);
+            file.unwrap().set_modified(at).unwrap();
+            if name.contains("clip") {
+                made.insert(dir);
+            }
+        }
+        let names = |new: &HashSet<PathBuf>| -> Vec<String> {
+            let cards = project_cards(&ws, new).unwrap();
+            cards.into_iter().map(|card| card.name).collect()
+        };
+        let clips = ["Talk clip 1", "Talk clip 2", "Talk clip 10"];
+        let front = [&clips[..], &["Later", "Vlog"]].concat();
+        assert_eq!(names(&made), front);
+        // The same after VeeCut was closed and opened.
+        let later = [&["Later"], &clips[..], &["Vlog"]].concat();
+        assert_eq!(names(&HashSet::new()), later);
     }
 
     #[test]

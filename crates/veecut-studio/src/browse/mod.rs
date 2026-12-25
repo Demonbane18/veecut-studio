@@ -76,11 +76,6 @@ pub(super) struct Browse {
 }
 
 impl Browse {
-    /// A question about a file is open, so plain keys belong to it.
-    pub fn asking(&self) -> bool {
-        self.media.ask.is_some()
-    }
-
     /// Every picture and file task the tabs asked for has arrived, for a screenshot.
     pub fn ready(&self) -> bool {
         self.job.is_none()

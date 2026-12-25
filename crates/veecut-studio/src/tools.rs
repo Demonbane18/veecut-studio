@@ -344,7 +344,7 @@ impl Studio {
             self.start_crop(ctx);
             return;
         }
-        self.apply(inspector::take_draft(ctx));
+        self.finish_typing();
         let Some(doc) = &self.document else { return };
         let (project, selection) = (&doc.project, &self.selection);
         match command {

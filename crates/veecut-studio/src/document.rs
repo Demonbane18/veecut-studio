@@ -147,6 +147,23 @@ impl Studio {
         }
     }
 
+    /// Puts what is still being typed or dragged into the edit: a value in the inspector, words on
+    /// the picture, an open caption and the project's name. Whatever saves, exports, reads or
+    /// replaces the edit for somebody does this first.
+    pub(super) fn finish_typing(&mut self) {
+        if let Some(ctx) = &self.context {
+            let held = inspector::take_draft(ctx);
+            self.apply(held);
+        }
+        if let Some(doc) = &self.document
+            && let Some(words) = self.picture.finish_typing(&doc.project)
+        {
+            self.apply(vec![words]);
+        }
+        self.finish_line();
+        self.finish_rename();
+    }
+
     pub(super) fn undo(&mut self, redo: bool) {
         let Some(doc) = &mut self.document else {
             return;
@@ -162,6 +179,7 @@ impl Studio {
             self.playhead = self.playhead.min(doc.project.duration());
             self.autosave_failed = false;
             self.invalidate_preview();
+            self.queue_waveforms();
             self.follow_request(redo);
         }
     }
@@ -201,18 +219,25 @@ impl Studio {
             return Ok(());
         }
         let loaded = self.workspace.load_project(doc.dir())?;
+        if loaded.revision == doc.base {
+            // Nobody else wrote it, so an edit that is not saved yet stays and is saved later.
+            doc.modified = modified;
+            return Ok(());
+        }
         loaded.project.validate()?;
+        let next = loaded.project;
+        let same = next == doc.project;
+        // While this cannot be kept, the next save must still find that the file is another one.
+        let kept = match doc.dirty {
+            Some(_) if !same => Some(doc.keep_unsaved()?),
+            _ => None,
+        };
         doc.modified = modified;
         doc.base = loaded.revision;
         doc.locked = locked(loaded.access);
-        let next = loaded.project;
-        if next == doc.project {
+        if same {
             return Ok(());
         }
-        let kept = match doc.dirty {
-            Some(_) => Some(doc.keep_unsaved()?),
-            None => None,
-        };
         let old = std::mem::replace(&mut doc.project, next);
         // An agent saves many times for one request. Undo takes the request back in one step.
         let running = self.services.agent_busy && self.notes.working().is_some();

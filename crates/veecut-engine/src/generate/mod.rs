@@ -168,6 +168,13 @@ impl Stop {
     }
 }
 
+/// Work that is stopped by a flag of its own.
+impl From<Arc<AtomicBool>> for Stop {
+    fn from(flag: Arc<AtomicBool>) -> Self {
+        Self(flag)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Higgsfield {
     program: PathBuf,

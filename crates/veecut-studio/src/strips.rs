@@ -1,8 +1,8 @@
 //! The pictures inside clips on the timeline, read on a worker of their own so that they never
 //! hold up the waveforms.
 
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
 
@@ -84,16 +84,18 @@ pub(crate) fn stand_in(painter: &egui::Painter, rect: egui::Rect, card: &egui::T
 }
 
 /// A project's number since the start of the app and an asset in it.
-type Job = (u64, String, PathBuf);
+type Key = (u64, String);
+type Job = (Key, PathBuf);
 /// Without pictures for a file that could not be read.
-type Done = (u64, String, Option<(Strip, egui::ColorImage)>);
+type Done = (Key, PathBuf, Option<(Strip, egui::ColorImage)>);
 
 pub(crate) struct Reader {
     jobs: mpsc::Sender<Job>,
     done: mpsc::Receiver<Done>,
-    asked: HashSet<(u64, String)>,
+    /// The file each asset was read from. After an undo or a swap its id can be of another one.
+    asked: HashMap<Key, PathBuf>,
     /// What was asked for and is not read yet.
-    waiting: HashSet<(u64, String)>,
+    waiting: HashSet<Key>,
 }
 
 impl Reader {
@@ -101,7 +103,7 @@ impl Reader {
         let (jobs, work) = mpsc::channel::<Job>();
         let (send, done) = mpsc::channel();
         thread::spawn(move || {
-            while let Ok((epoch, id, path)) = work.recv() {
+            while let Ok((key, path)) = work.recv() {
                 // A file that cannot be read keeps a plain block; the preview says why.
                 let read = strip::strip(&path, HEIGHT, MOST).ok().map(|mut strip| {
                     let size = strip.size.map(|side| side as usize);
@@ -109,7 +111,7 @@ impl Reader {
                     let image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
                     (strip, image)
                 });
-                if send.send((epoch, id, read)).is_err() {
+                if send.send((key, path, read)).is_err() {
                     break;
                 }
                 crate::wake();
@@ -118,7 +120,7 @@ impl Reader {
         Self {
             jobs,
             done,
-            asked: HashSet::new(),
+            asked: HashMap::new(),
             waiting: HashSet::new(),
         }
     }
@@ -134,29 +136,30 @@ impl Reader {
         own.map(|(_, id)| id.as_str())
     }
 
-    /// Reads the pictures of `path` once for this asset of project `epoch`.
-    pub(crate) fn read(&mut self, epoch: u64, id: &str, path: PathBuf) {
-        if self.asked.insert((epoch, id.to_owned()))
-            && self.jobs.send((epoch, id.to_owned(), path)).is_ok()
-        {
-            self.waiting.insert((epoch, id.to_owned()));
+    /// Reads the pictures of `path` for this asset of project `epoch`, unless that was done. True
+    /// when the asset had none or those of another file.
+    pub(crate) fn read(&mut self, epoch: u64, id: &str, path: &Path) -> bool {
+        let key = (epoch, id.to_owned());
+        if self.asked.get(&key).is_some_and(|read| read == path) {
+            return false;
         }
-    }
-
-    /// The file behind `id` changed: its pictures are read again when next asked for.
-    pub(crate) fn forget(&mut self, epoch: u64, id: &str) {
-        self.asked.remove(&(epoch, id.to_owned()));
+        if self.jobs.send((key.clone(), path.to_owned())).is_ok() {
+            self.waiting.insert(key.clone());
+        }
+        self.asked.insert(key, path.to_owned());
+        true
     }
 
     /// The next finished pictures of project `epoch`. Those of a closed one are dropped.
     pub(crate) fn next(&mut self, epoch: u64, ctx: &egui::Context) -> Option<(String, Pictures)> {
         loop {
-            let (of, id, read) = self.done.try_recv().ok()?;
-            let id = {
-                let key = (of, id);
-                self.waiting.remove(&key);
-                key.1
-            };
+            let (key, path, read) = self.done.try_recv().ok()?;
+            if self.asked.get(&key) != Some(&path) {
+                // The asset is another file by now, which is still to come.
+                continue;
+            }
+            self.waiting.remove(&key);
+            let (of, id) = key;
             if of == epoch
                 && let Some((strip, image)) = read
             {

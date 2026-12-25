@@ -59,6 +59,43 @@ pub(super) fn list(ui: &mut Ui, effects: &mut Vec<Effect>, canvas: &Canvas) -> b
     changed
 }
 
+/// What `theirs` becomes when it gets the change that made `next` of `old`: an effect that came or
+/// went, or a value that moved. Their other effects and values stay.
+pub(super) fn same_change(old: &[Effect], next: &[Effect], theirs: &[Effect]) -> Vec<Effect> {
+    let has = |all: &[Effect], fx: Fx| all.iter().any(|effect| effect.fx == fx);
+    let gone = |fx: Fx| has(old, fx) && !has(next, fx);
+    let stays = theirs.iter().filter(|effect| !gone(effect.fx));
+    let mut theirs: Vec<Effect> = stays.cloned().collect();
+    for (at, now) in next.iter().enumerate() {
+        let Some(was) = old.iter().find(|was| was.fx == now.fx) else {
+            if !has(&theirs, now.fx) && theirs.len() < MOST {
+                // Smooth skin comes first, everything else last.
+                let at = if at == 0 { 0 } else { theirs.len() };
+                theirs.insert(at, now.clone());
+            }
+            continue;
+        };
+        for own in theirs.iter_mut().filter(|own| own.fx == now.fx) {
+            if was.amount != now.amount {
+                own.amount = now.amount;
+            }
+            if was.size != now.size {
+                own.size = now.size;
+            }
+            if was.speed != now.speed {
+                own.speed = now.speed;
+            }
+            if was.color != now.color {
+                own.color = now.color;
+            }
+            if was.seed != now.seed {
+                own.seed = now.seed;
+            }
+        }
+    }
+    theirs
+}
+
 /// An effect as it starts out.
 pub(crate) fn usual_effect(fx: Fx) -> Effect {
     let mut effect = Effect {

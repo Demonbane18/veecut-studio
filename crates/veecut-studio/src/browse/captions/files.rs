@@ -54,8 +54,8 @@ fn request(into: &str, under: bool) -> String {
 }
 
 impl Studio {
-    pub(super) fn captions_act(&mut self, act: Act, ctx: &egui::Context) {
-        self.apply(inspector::take_draft(ctx));
+    pub(super) fn captions_act(&mut self, act: Act) {
+        self.finish_typing();
         match act {
             Act::Translate => {
                 self.browse.captions.translate = Some(Translate {

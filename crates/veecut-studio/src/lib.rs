@@ -83,6 +83,8 @@ fn show(app: impl eframe::App + 'static) -> anyhow::Result<()> {
         Box::new(move |cc| {
             theme::apply(&cc.egui_ctx);
             let _ = WINDOW.set(cc.egui_ctx.clone());
+            #[cfg(target_os = "macos")]
+            quit_like_closing();
             // Screenshots show where things end up, whatever this computer prefers.
             if automated {
                 theme::set_motion(&cc.egui_ctx, true);
@@ -97,4 +99,29 @@ fn show(app: impl eframe::App + 'static) -> anyhow::Result<()> {
         }),
     )
     .map_err(|error| anyhow::anyhow!("opening the editor: {error}"))
+}
+
+/// Quit in the menu, and Command Q, end the program at once. Here they close the window instead,
+/// which asks first when work would be lost.
+#[cfg(target_os = "macos")]
+fn quit_like_closing() {
+    use objc2::{MainThreadMarker, sel};
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = objc2_app_kit::NSApplication::sharedApplication(main);
+    let menu = app.mainMenu().and_then(|bar| bar.itemAtIndex(0)?.submenu());
+    let Some((menu, window)) = menu.zip(app.windows().firstObject()) else {
+        return;
+    };
+    for item in menu.itemArray() {
+        if item.action() == Some(sel!(terminate:)) {
+            // SAFETY: every window has performClose:, which takes the sender. The window lives as
+            // long as the program, and the item does not keep it.
+            unsafe {
+                item.setTarget(Some(&window));
+                item.setAction(Some(sel!(performClose:)));
+            }
+        }
+    }
 }

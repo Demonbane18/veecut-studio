@@ -4,7 +4,7 @@ use anyhow::Result;
 use serde_json::json;
 
 use super::{Op, apply};
-use crate::project::{Project, TrackKind};
+use crate::project::{Project, Track, TrackKind};
 
 /// The start and length of something `seconds` long added at `at`: it ends with the picture, and
 /// at the very end it starts early enough to be seen.
@@ -60,9 +60,14 @@ pub fn added(base: &Project, next: &Project) -> Vec<Op> {
     }
     for track in &next.tracks {
         if base.track(&track.id).is_none() {
-            ops.push(Op::AddTrack {
-                kind: track.kind,
-                name: Some(track.name.clone()),
+            // `AddTrack` gives it an id of its own choice, and the items below ask for this one.
+            let empty = Track {
+                items: Vec::new(),
+                ..track.clone()
+            };
+            ops.push(Op::Set {
+                path: "/tracks/-".into(),
+                value: json!(empty),
             });
         }
         for item in track.items.iter().filter(|i| base.item(&i.id).is_none()) {

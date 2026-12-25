@@ -190,6 +190,8 @@ pub(crate) struct Playback {
     pub playing: bool,
     /// Playing the edit itself, not a line of it.
     pub whole: bool,
+    /// Where the playhead goes once this part has played to its end. Whoever stops it stays there.
+    pub back: Option<f64>,
 }
 
 impl Playback {
@@ -257,6 +259,7 @@ impl Playback {
             frame,
             generation,
             asked: None,
+            back: None,
             finished,
             slow,
             drafted: false,
@@ -275,6 +278,7 @@ impl Playback {
     pub fn stop(&mut self) {
         self.generation.fetch_add(1, Ordering::Relaxed);
         self.asked = None;
+        self.back = None;
         if let Some(player) = self.player.take() {
             player.stop();
         }

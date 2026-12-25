@@ -422,7 +422,7 @@ impl Studio {
         });
         if !dropped.is_empty() {
             let target = self.drops.target.take().unwrap_or_default();
-            match self.held(&dropped, target.zone) {
+            match self.held(ctx, &dropped, target.zone) {
                 Some(plan) => self.carry_out(ctx, plan),
                 None => self.drop_files(ctx, dropped, target),
             }
@@ -439,7 +439,7 @@ impl Studio {
         // as egui-winit passes the drag position.
         let since = *self.drops.since.get_or_insert(now);
         let target = self.target(pointer.filter(|_| last_move >= since));
-        let plan = self.held(&hovered, target.zone);
+        let plan = self.held(ctx, &hovered, target.zone);
         let plan = plan.unwrap_or_else(|| self.plan(&hovered, target.clone()));
         self.paint_drop(ctx, &plan, &target);
         self.drops.target = Some(target);
@@ -447,9 +447,9 @@ impl Studio {
 
     /// What a file in a person's hand is for where the screen says it: a folder over the Skills
     /// window, which may hold several, and a picture over the form of Generate.
-    fn held(&self, paths: &[PathBuf], zone: Zone) -> Option<Plan> {
+    fn held(&self, ctx: &egui::Context, paths: &[PathBuf], zone: Zone) -> Option<Plan> {
         let [path] = paths else { return None };
-        let form = matches!(zone, Zone::Window | Zone::Files) && self.generating();
+        let form = matches!(zone, Zone::Window | Zone::Files) && self.generating(ctx);
         match classify(path) {
             Kind::Folder if self.services.skills_open() && self.services.styles_ready() => {
                 Some(Plan::AddSkill(path.clone()))
@@ -508,7 +508,7 @@ impl Studio {
                 self.services.open_skills();
             }
             Plan::Captions(file) => {
-                self.apply(inspector::take_draft(ctx));
+                self.finish_typing();
                 // Where it asks what they are for.
                 self.browse.tab = Tab::Captions;
                 self.import_subtitles(&file);

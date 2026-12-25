@@ -3,7 +3,7 @@
 //! Short edits load and save under the workspace lock. Media and look commands plan outside
 //! the lock, then apply guarded ops to the current revision without replacing other edits.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::io::{IsTerminal, Write as _};
@@ -3933,7 +3933,8 @@ fn progress(replies: &mut dyn std::io::Write, open_line: &mut bool, text: &str) 
 /// fails.
 #[derive(Default)]
 struct Steps {
-    shown: HashSet<String>,
+    /// The label each step started with: "Making the change" failed, not "Made the change".
+    shown: HashMap<String, String>,
     failed: HashSet<String>,
 }
 
@@ -3941,11 +3942,15 @@ impl Steps {
     /// What to print for this report of a step, if anything new.
     fn lines(&mut self, id: &str, label: &str, detail: &str, ok: Option<bool>) -> Option<String> {
         let mut lines = Vec::new();
-        if self.shown.insert(id.to_string()) {
+        let label = self.shown.entry(id.to_string()).or_insert_with(|| {
             lines.push(format!("  - {label}"));
-        }
+            label.to_string()
+        });
         if ok == Some(false) && self.failed.insert(id.to_string()) {
-            let why = detail.lines().next().unwrap_or_default();
+            // Claude Code puts the exit code on a line before what the command said.
+            let said = detail.lines().find(|line| !line.starts_with("Exit code "));
+            let why = said.or(detail.lines().next()).unwrap_or_default();
+            let why = why.strip_prefix("error: ").unwrap_or(why);
             let why: String = why.chars().take(160).collect();
             lines.push(if why.is_empty() {
                 format!("  ! {label} failed")
@@ -5573,6 +5578,12 @@ pub(crate) mod tests {
         assert!(failed.contains("veecut ops") && failed.contains("no item clip-9"));
         assert!(!failed.contains("more detail"));
         assert_eq!(steps.lines("b", "veecut ops", "again", Some(false)), None);
+        steps.lines("c", "Making the change", "", None);
+        let said = "Exit code 1\nerror: there is no clip-9";
+        let failed = steps.lines("c", "Made the change", said, Some(false));
+        let failed = failed.unwrap();
+        assert!(failed.contains("Making the change") && failed.contains("there is no clip-9"));
+        assert!(!failed.contains("Exit code"), "{failed}");
     }
 
     #[test]

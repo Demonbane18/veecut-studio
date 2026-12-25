@@ -1016,7 +1016,7 @@ fn heard_key(recording: &Recording, opts: &TranscribeOptions) -> Result<String> 
     use sha2::{Digest, Sha256};
     /// Raise it when words or their times are worked out another way, so that old ones are not used
     /// again.
-    const HEARD: u32 = 3;
+    const HEARD: u32 = 4;
     let mut hash = Sha256::new();
     hash.update(serde_json::to_vec(&(
         HEARD,
@@ -2114,7 +2114,8 @@ mod tests {
             "They did.",
             "No, I was an oddity.",
             "How do you feel about it?",
-            "Pilipino pa lang.",
+            "I mean, my husband was a teacher.",
+            "Ibig sabihin, ang mga tao ay umuwi na.",
         ] {
             assert!(!can_open(lost), "{lost}");
         }

@@ -11,6 +11,7 @@ use std::ops::Range;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::apart::hangs;
 use super::lines::{Talk, Told};
 use super::{
     clean_token, ends_sentence, levels, quiet_runs, speaking_time, threshold_from, window_len,
@@ -828,7 +829,24 @@ fn mistakes(w: &[&TranscriptWord], tokens: &[String]) -> Vec<Mistake> {
             }
         }
     }
+    out.extend(stops_open(w, tokens));
     out
+}
+
+/// "Let's" at the end of a recording that stops in the middle of a sentence, with the applause
+/// after it.
+fn stops_open(w: &[&TranscriptWord], tokens: &[String]) -> Option<Mistake> {
+    const FEW: usize = 2;
+    let first = w.iter().rposition(|word| ends_sentence(&word.text))? + 1;
+    let open = first < w.len() && w.len() - first <= FEW && hangs(tokens.last()?);
+    open.then(|| Mistake {
+        words: first..w.len(),
+        reason: CutReason::FalseStart,
+        score: 1.0,
+        sure: true,
+        note: "the recording stops in the middle of a sentence".into(),
+        again: None,
+    })
 }
 
 fn push_retake(
@@ -1177,6 +1195,30 @@ mod tests {
             kept(&plan, 3.0, 4.6),
             "uh runs straight into the next word, so it stays"
         );
+    }
+
+    #[test]
+    fn a_recording_that_stops_in_the_middle_of_a_sentence_ends_before_it() {
+        let end = |last: &str| {
+            let words = [
+                ("We", 0.3, 0.5),
+                ("landed", 0.5, 1.0),
+                ("there.", 1.0, 1.5),
+                (last, 2.1, 2.6),
+            ];
+            let (t, mut pcm) = take(&words, 8.0);
+            // Applause to the end.
+            for (i, sample) in pcm[41_600..].iter_mut().enumerate() {
+                *sample = if i % 3 == 0 { 0.2 } else { -0.1 };
+            }
+            plan_cuts(&t, &pcm, SR, &CutSettings::natural())
+                .keep
+                .last()
+                .unwrap()
+                .1
+        };
+        assert!((1.5..2.1).contains(&end("Let's")));
+        assert!(end("Subscribe") > 2.6);
     }
 
     #[test]

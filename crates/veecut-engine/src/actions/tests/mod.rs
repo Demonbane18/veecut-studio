@@ -143,6 +143,7 @@ impl Desk {
     }
 }
 
+mod cameras;
 mod more;
 mod requests;
 mod results;

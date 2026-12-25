@@ -365,6 +365,58 @@ pub(super) fn inputs(
             ask.clips(this, selected);
             follow
         }
+        "switch_camera" => {
+            let which = ask.named(&[
+                ("OTHERCAM", "other"),
+                ("WHOSPEAKS", "speaker"),
+                ("CAMTURNS", "turns"),
+                ("CAM1", "1"),
+                ("CAM2", "2"),
+                ("CAM3", "3"),
+                ("CAM4", "4"),
+            ]);
+            // "Switch to" is how people ask for the beat as well.
+            let change = ask.take("MAKE") | ask.take("SYNC");
+            let camera = ["camera", "cameras", "cam", "cams", "angle", "angles"];
+            let camera = camera.into_iter().filter(|word| ask.take(word)).count() > 0;
+            ask.skip(&["ADD", "USE", "FOLLOW"]);
+            // "Every 10 seconds"
+            let every = ask.has("ALL") && !matches!(which, Some("other" | "speaker"));
+            let every = every.then(|| ask.lasts()).flatten();
+            ask.take("ALL");
+            if let Some(every) = every {
+                ask.set("every", time(every));
+            }
+            let which = match which {
+                Some(which) => Some(which),
+                None if every.is_some() => Some("turns"),
+                None => (change && camera).then_some("other"),
+            };
+            if let Some(which) = which {
+                ask.set("camera", which.into());
+            }
+            // One moment is where it starts.
+            match ask.pull(|s| matches!(s, Slot::Range(..) | Slot::At(_) | Slot::Here)) {
+                Some(Slot::Range(a, b)) => {
+                    ask.set("from", time(a));
+                    ask.set("to", time(b));
+                }
+                Some(Slot::At(t)) => {
+                    ask.set("from", time(t));
+                    if let Some(long) = ask.lasts() {
+                        ask.set("to", time(t + long));
+                    }
+                }
+                Some(_) => {
+                    if let Some(long) = ask.lasts() {
+                        ask.set("from", time(scene.at));
+                        ask.set("to", time(scene.at + long));
+                    }
+                }
+                None => {}
+            }
+            which.is_some() && (every.is_none() || camera || which == Some("turns"))
+        }
         "cut_to_beat" => {
             let on = ask.take("ONBEAT");
             let beat = ask.take("BEAT") | ask.take("WHEREBEAT") | on;

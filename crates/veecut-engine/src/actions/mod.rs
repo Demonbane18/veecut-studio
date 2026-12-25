@@ -6,6 +6,7 @@
 
 mod asks;
 mod background;
+mod cameras;
 mod captions;
 mod clips;
 mod colors;
@@ -359,6 +360,7 @@ fn run_after(
         "speed_ramp" => clips::ramp(&mut edit),
         "steady" => clips::steady(&mut edit),
         "follow_me" => clips::follow(&mut edit),
+        "switch_camera" => cameras::switch(&mut edit),
         "change_shape" => picture::change_shape(&mut edit),
         "fill_sides" => frame::fill_sides(&mut edit),
         "start_over" => list::start_over(&mut edit),

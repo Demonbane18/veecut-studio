@@ -2,7 +2,7 @@
 //! the window, which asks first when work would be lost.
 use eframe::egui::ViewportCommand;
 use objc2::{
-    MainThreadMarker, define_class, msg_send,
+    ClassType, MainThreadMarker, define_class, msg_send,
     rc::Retained,
     runtime::{AnyObject, NSObject},
     sel,

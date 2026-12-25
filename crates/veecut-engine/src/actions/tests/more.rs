@@ -437,6 +437,35 @@ fn side_by_side_gives_each_a_half_with_the_face_in_its_own() {
 }
 
 #[test]
+fn footage_begins_where_there_is_something_to_see() {
+    let desk = desk();
+    // Two seconds of black, and then the picture.
+    let film = "color=black:s=320x180:r=30:d=2[a];testsrc2=s=320x180:r=30:d=6[b];[a][b]concat";
+    media::run(
+        Command::new(media::ffmpeg().unwrap())
+            .args(["-v", "error", "-filter_complex", film])
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(desk.ws.inbox().join("late.mp4")),
+    )
+    .unwrap();
+    for ask in [
+        "picture_here file=late.mp4 side=full at=4",
+        "picture_here file=late.mp4 at=4",
+        "corner_picture file=late.mp4 at=4",
+        "side_by_side file=late.mp4 at=4",
+    ] {
+        let done = desk.run(ask);
+        let clips = done.project.tracks.iter().skip(1).flat_map(|t| &t.items);
+        let mut clips = clips.filter_map(|item| Some((item, item.clip()?)));
+        let (item, clip) = clips.next().unwrap();
+        assert!((2.0..2.3).contains(&clip.src_in), "{ask}: {}", clip.src_in);
+        assert!(clip.src_out(item.duration) <= 8.05, "{ask}");
+        let file = done.project.asset(&clip.asset).unwrap();
+        assert_eq!(file.role, AssetRole::Broll, "{ask}");
+    }
+}
+
+#[test]
 fn a_split_screen_ends_with_the_whole_picture_again() {
     let mut desk = desk();
     desk.p.canvas = Canvas::landscape();

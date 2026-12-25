@@ -14,7 +14,7 @@ use super::{
     seconds,
 };
 use crate::captions;
-use crate::project::{AssetKind, Canvas, Color, FilterLook, Item, ItemBody};
+use crate::project::{AssetKind, Canvas, Color, FilterLook, Item, ItemBody, SCENERY};
 use crate::stickers;
 
 /// "#FFE100", or a colour by its name here: "yellow", "dilaw".
@@ -2036,8 +2036,19 @@ impl Reader<'_> {
         }
         let next = |i: usize| words.get(i).map_or("", |w| w.word.as_str());
         let clip = |i: usize| ["clip", "part", "shot", "scene", "bit"].contains(&next(i));
-        // "The second clip", "clip 2"
-        let whole = |i: usize| ["clip", "shot", "scene", "eksena"].contains(&next(i));
+        // "The second clip", "clip 2", and "the second photo" where the video is made of photos
+        let photo = |word: &str| {
+            let photos = ["photo", "picture", "pic", "image", "litrato", "larawan"];
+            let project = self.scene.project;
+            let mut main = project.main().items.iter().filter_map(Item::clip);
+            photos.contains(&word)
+                && main.next().is_some_and(|clip| {
+                    let asset = project.asset(&clip.asset);
+                    asset.is_some_and(|asset| asset.kind == AssetKind::Image)
+                })
+        };
+        let whole =
+            |i: usize| ["clip", "shot", "scene", "eksena"].contains(&next(i)) || photo(next(i));
         if whole(1)
             && let Some((_, nth)) = NTH.iter().find(|(name, _)| *name == word)
         {
@@ -2617,14 +2628,6 @@ impl Reader<'_> {
             Slot::This(clip) => Some(*clip),
             _ => None,
         });
-        // "Make the title bigger" is about all there are, "make this title bigger" about one.
-        let titles = ["TITLE", "TEXT"].iter().any(|m| meanings.contains(m))
-            && super::text::written(self.scene.project).next().is_some();
-        let which = ["name", "which", "at"];
-        let which = which.iter().any(|id| found.contains_key(*id));
-        if action.id == "resize" && titles && this.is_none() && !which {
-            return None;
-        }
         // "Mute the clip" means one of them as well.
         let clip = ["mute", "cut_part"].contains(&action.id) && meanings.contains("clip");
         match this.or(clip.then_some(true)) {
@@ -3495,6 +3498,10 @@ impl Reader<'_> {
                 }
             }
             "blur_background" | "remove_background" => {
+                // Nobody stands in front of that one: see the action `background`.
+                if project.track(SCENERY).is_some() {
+                    return None;
+                }
                 if let Some(Slot::Range(from, to)) = ask.pull(|s| matches!(s, Slot::Range(..))) {
                     ask.set("from", time(from));
                     ask.set("to", time(to));

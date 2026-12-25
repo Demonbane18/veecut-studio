@@ -106,6 +106,31 @@ const GAPS: &[Gap] = &[
     },
     Gap {
         words: &[
+            MUSIC,
+            &[
+                "when they talk",
+                "when he talks",
+                "when she talks",
+                "pag nagsasalita",
+            ],
+        ],
+        why: "Music gets quieter by itself while somebody talks.",
+        say: "lower the music",
+        ..NOTHING
+    },
+    Gap {
+        words: &[
+            &["voice", "boses"],
+            &[
+                "man", "woman", "male", "female", "guy", "girl", "lalaki", "babae", "lalake",
+            ],
+        ],
+        why: "VeeCut can't swap the voice of a finished video, only make it deeper or higher.",
+        say: "make my voice deeper",
+        ..NOTHING
+    },
+    Gap {
+        words: &[
             &["blur", "i-blur", "censor", "pixelate"],
             &["face", "faces", "mukha", "plate", "plates"],
         ],

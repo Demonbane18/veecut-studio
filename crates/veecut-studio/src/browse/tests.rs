@@ -337,6 +337,170 @@ fn a_card_let_go_over_the_picture_lands_there() {
     assert_eq!(added(&rig).len(), 1);
 }
 
+/// Drags the card called `name` to `at` seconds in the row of `track`, with `meanwhile` between
+/// taking it and letting it go.
+fn drag(rig: &mut Rig, name: &str, at: f64, track: usize, meanwhile: impl FnOnce(&mut Studio)) {
+    let card = place(rig, name);
+    rig.pointer(card, Some(true));
+    rig.pointer(card + egui::vec2(12.0, 0.0), None);
+    meanwhile(&mut rig.studio);
+    rig.frame(vec![]);
+    let to = egui::pos2(
+        rig.studio.timeline.x_at(at).unwrap(),
+        rig.studio.timeline.row_span(track).unwrap().center(),
+    );
+    rig.pointer(to, None);
+    rig.pointer(to, Some(false));
+    rig.frame(vec![]);
+}
+
+#[test]
+fn a_card_let_go_where_there_is_no_room_gets_a_track() {
+    let name = "a_card_let_go_where_there_is_no_room_gets_a_track";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = rig();
+    rig.studio.seek(1.0);
+    open(&mut rig, "Text");
+    open(&mut rig, "Basic");
+    rig.click("Title", false);
+    rig.frame(vec![]);
+    let title = added(&rig).pop().unwrap();
+    for (tab, card) in [("Text", "Quote"), ("Stickers", "Laughing")] {
+        open(&mut rig, tab);
+        let before = rig.project().clone();
+        let (track, _) = before.find(&title.id).unwrap();
+        // The second sticker has no room either: it is over the first one.
+        for times in 1..=2 {
+            let count = added(&rig).len();
+            drag(&mut rig, card, 2.0, track, |_| {});
+            assert_eq!(added(&rig).len(), count + 1, "{card} {times}");
+        }
+        rig.studio.undo(false);
+        rig.studio.undo(false);
+        assert_eq!(rig.project().tracks, before.tracks, "each is one step");
+    }
+}
+
+#[test]
+fn a_sound_let_go_after_somebody_else_saved_leaves_their_edit() {
+    let name = "a_sound_let_go_after_somebody_else_saved_leaves_their_edit";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = rig();
+    open(&mut rig, "Audio");
+    open(&mut rig, "Sounds");
+    let start = Instant::now();
+    while !rig.sees("Pop") {
+        assert!(start.elapsed() < Duration::from_secs(30), "no sounds");
+        rig.frame(vec![]);
+    }
+    drag(&mut rig, "Pop", 2.0, 0, |studio| {
+        let mut theirs = studio.document.as_ref().unwrap().project.clone();
+        theirs.name = "Theirs".into();
+        let path = studio.document.as_ref().unwrap().path.clone();
+        theirs.save(&path).unwrap();
+        studio.reload_external(true).unwrap();
+    });
+    assert_eq!(rig.project().name, "Theirs");
+    let [sound] = &added(&rig)[..] else {
+        panic!("one sound, {:?}", added(&rig));
+    };
+    assert!((sound.start - 2.0).abs() < 0.2, "{}", sound.start);
+}
+
+#[test]
+fn another_file_under_the_same_id_is_read_anew() {
+    let name = "another_file_under_the_same_id_is_read_anew";
+    if !testing::with_ffmpeg(module_path!(), name, &[]) {
+        return;
+    }
+    let mut rig = rig();
+    let dir = rig.studio.document.as_ref().unwrap().dir().to_owned();
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 8_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    for (name, loud) in [("wrong.wav", 20_000), ("right.wav", 200)] {
+        let mut wav = hound::WavWriter::create(dir.join(name), spec).unwrap();
+        for n in 0..16_000 {
+            wav.write_sample(if n % 20 < 10 { loud } else { -loud })
+                .unwrap();
+        }
+        wav.finalize().unwrap();
+    }
+    let add = |name: &str| {
+        let asset = Asset {
+            id: "song".into(),
+            path: name.into(),
+            kind: AssetKind::Audio,
+            role: AssetRole::Voice,
+            duration: 2.0,
+            width: 0,
+            height: 0,
+            fps: 0.0,
+            has_audio: true,
+        };
+        let asset = Op::Set {
+            path: "/assets/-".into(),
+            value: json!(asset),
+        };
+        vec![asset, add_clip("song".into(), 0.0)]
+    };
+    let peak = |rig: &mut Rig| {
+        let start = Instant::now();
+        loop {
+            if let Some(wave) = rig.studio.waveforms.get("song") {
+                return wave.iter().fold(0.0, |peak: f32, value| peak.max(*value));
+            }
+            assert!(start.elapsed() < Duration::from_secs(30), "no waveform");
+            rig.frame(vec![]);
+        }
+    };
+    assert!(rig.studio.apply(add("wrong.wav")));
+    assert!(peak(&mut rig) > 0.5);
+    rig.studio.undo(false);
+    assert!(rig.studio.apply(add("right.wav")));
+    assert!(peak(&mut rig) < 0.1, "the first file's waveform");
+    // Going back and forth reads it each time.
+    rig.studio.undo(false);
+    rig.studio.undo(true);
+    assert!(peak(&mut rig) < 0.1);
+}
+
+#[test]
+fn another_shape_keeps_the_background() {
+    if !isolated(module_path!(), "another_shape_keeps_the_background") {
+        return;
+    }
+    let mut rig = rig();
+    let blur = json!(Backdrop::Blur { amount: 0.5 });
+    assert!(rig.studio.apply(vec![Op::Set {
+        path: "/canvas/backdrop".into(),
+        value: blur,
+    }]));
+    let before = rig.project().canvas.clone();
+    rig.click("Ratio", false);
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+    // The menu can lie over the timeline.
+    let square = testing::find(&rig.parts, "Square").unwrap().rect.center();
+    rig.pointer(square, Some(true));
+    rig.pointer(square, Some(false));
+    let start = std::time::Instant::now();
+    while rig.project().canvas.width != rig.project().canvas.height {
+        assert!(start.elapsed().as_secs() < 60, "{:?}", rig.project().canvas);
+        rig.frame(vec![]);
+    }
+    let now = &rig.project().canvas;
+    assert_eq!((now.width, now.height), (1080, 1080));
+    assert_eq!(now.backdrop, before.backdrop);
+}
+
 #[test]
 fn a_narrow_card_reaches_its_last_kind_by_the_arrow() {
     if !isolated(

@@ -27,7 +27,7 @@ mod words;
 pub(super) use files::usable;
 use files::{Files, Part};
 use pictures::Pictures;
-pub(super) use projects::{ProjectCard, Thumbnail, on_card, project_cards};
+pub(super) use projects::{BIN, ProjectCard, Thumbnail, on_card, project_cards, to_bin};
 
 /// What somebody has to agree to before a voice reads the script.
 #[derive(Clone)]

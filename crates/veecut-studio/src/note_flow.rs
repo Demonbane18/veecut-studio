@@ -338,7 +338,7 @@ impl Studio {
 
     /// Sends what is in the box, as soon as VeeCut knows whether it can do it itself.
     pub(super) fn send(&mut self, ctx: &egui::Context) {
-        self.apply(inspector::take_draft(ctx));
+        self.finish_typing();
         self.ask.sending = !self.services.prompt.trim().is_empty();
         ctx.request_repaint();
     }
@@ -1000,6 +1000,11 @@ impl Studio {
                         .context("Could not open the original frame"),
                     None => Ok(()),
                 }
+            }
+            notes::Action::Reuse(_) if !self.services.prompt.trim().is_empty() => {
+                let said = "Send or clear what is in the prompt box first.";
+                self.post_status(StatusKind::Warning, said);
+                Ok(())
             }
             notes::Action::Reuse(id) => {
                 if let Some(note) = self.notes.get(id) {

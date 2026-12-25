@@ -1285,6 +1285,18 @@ mod tests {
         }
         let thumb = media::frame_rgba(&still, 3.0, 64).unwrap();
         assert!(thumb.get_pixel(32, 18)[0] > 200, "the thumbnail is early");
+        // A picture has no time: whatever is asked for gives the same one, in every format.
+        for name in ["photo.jpg", "photo.png"] {
+            let photo = dir.path().join(name);
+            let red = image::Rgb([230, 20, 20]);
+            image::RgbImage::from_pixel(64, 36, red)
+                .save(&photo)
+                .unwrap();
+            for t in [0.0, 2.0] {
+                let px = *media::frame_rgba(&photo, t, 64).unwrap().get_pixel(32, 18);
+                assert!(px[0] > 200 && px[2] < 60, "{name} at {t}: {px:?}");
+            }
+        }
     }
 
     /// A cut between two source frames ends on the frame before its out point, not on the first

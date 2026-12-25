@@ -193,7 +193,7 @@ impl Studio {
         let window = ctx.content_rect();
         // Under a window the tools are out of reach.
         let covered =
-            self.in_dialog() || self.comparison.is_some() || self.caption_review.is_some();
+            self.in_dialog(ctx) || self.comparison.is_some() || self.caption_review.is_some();
         let gap = self.notices.gap.take();
         let gap = gap.filter(|_| !covered && self.document.is_some());
         let (pivot, place, width) = match gap {
@@ -233,7 +233,7 @@ impl Studio {
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 // What waits to be dealt with waits for the window over the editor too.
-                if !self.in_dialog() && shows(Line::Waiting) {
+                if !self.in_dialog(ctx) && shows(Line::Waiting) {
                     act = self.edit_toast(ui, room - 70.0);
                     if act.is_none() && (line.is_none() || self.unsaved.is_none()) {
                         act = self.missing_toast(ui, width - 340.0);
@@ -400,9 +400,6 @@ impl Studio {
         match self.workspace.relink_op(&doc.project, doc.dir(), id, file) {
             Ok(op) => {
                 self.apply(vec![op]);
-                self.wave_pending.remove(id);
-                self.waveforms.remove(id);
-                self.queue_waveforms();
                 self.post_status(StatusKind::Success, "Found the file. Undo takes it back.");
             }
             Err(error) => self.notice(format!("{error:#}")),
@@ -422,7 +419,6 @@ impl Studio {
             .find_missing(&doc.project, doc.dir(), &[folder]);
         let mut ops = Vec::new();
         let mut problems = Vec::new();
-        let mut ids = Vec::new();
         for entry in found {
             match entry.found {
                 Some(file) => {
@@ -430,10 +426,7 @@ impl Studio {
                         .workspace
                         .relink_op(&doc.project, doc.dir(), &entry.id, &file)
                     {
-                        Ok(op) => {
-                            ops.push(op);
-                            ids.push(entry.id);
-                        }
+                        Ok(op) => ops.push(op),
                         Err(error) => problems.push(format!("{error:#}")),
                     }
                 }
@@ -443,12 +436,6 @@ impl Studio {
         let relinked = ops.len();
         if relinked > 0 {
             self.apply(ops);
-            // Their waveforms failed while the files were missing; read them again.
-            for id in &ids {
-                self.wave_pending.remove(id);
-                self.waveforms.remove(id);
-            }
-            self.queue_waveforms();
             let noun = if relinked == 1 { "file" } else { "files" };
             self.post_status(
                 StatusKind::Success,

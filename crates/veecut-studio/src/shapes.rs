@@ -20,6 +20,17 @@ pub(crate) fn name(shape: &str) -> &str {
     known.map_or(shape, |(_, name)| name)
 }
 
+/// Asking for it, as the suggestions do.
+pub(crate) fn request(shape: &str) -> String {
+    let into = match shape {
+        "9:16" => "vertical",
+        "16:9" => "wide",
+        "1:1" => "square",
+        _ => shape,
+    };
+    format!("Make it {into}")
+}
+
 /// The shapes as rows of a menu, the numbers quiet at the right. The one that was pressed.
 pub(crate) fn rows(ui: &mut egui::Ui, now: &str) -> Option<&'static str> {
     let mut chosen = None;

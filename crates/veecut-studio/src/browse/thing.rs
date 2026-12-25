@@ -3,7 +3,6 @@
 use super::*;
 use crate::previews::{self, Footage, Subject};
 use crate::timeline::{Dragged, nearest_cut};
-use std::sync::Arc;
 use veecut_engine::{
     graphics,
     stickers::{self, Put, Sticker},
@@ -330,17 +329,17 @@ impl Studio {
         let Some(doc) = self.document.as_ref().filter(|_| card.drag_started()) else {
             return;
         };
-        let (project, dir) = (Arc::new(doc.project.clone()), doc.dir().to_owned());
-        let dropped = thing.clone();
+        let (dir, dropped) = (doc.dir().to_owned(), thing.clone());
         egui::DragAndDrop::set_payload(
             &card.ctx,
             Dragged {
                 name: name.to_owned(),
                 onto: thing.onto(),
+                home: None,
                 seconds: SECONDS,
                 // What cannot be read has no picture on its card either.
-                ops: Box::new(move |at, track| {
-                    let put = dropped.put(&project, &dir, at, track, None);
+                ops: Box::new(move |project, at, track| {
+                    let put = dropped.put(project, &dir, at, track, None);
                     put.map_or_else(|_| Vec::new(), |(changes, _)| changes)
                 }),
             },

@@ -2,7 +2,7 @@
 //! once for each file, off the UI thread, and kept in the workspace.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::mpsc,
     thread,
@@ -47,13 +47,15 @@ pub(super) fn heard<'a>(
 }
 
 /// A project's number since the start of the app and a song in it.
-type Job = (u64, String, PathBuf);
+type Key = (u64, String);
+type Job = (Key, PathBuf);
 
 /// Reads the beats of songs, one after another.
 pub(crate) struct Reader {
     jobs: mpsc::Sender<Job>,
-    done: mpsc::Receiver<(u64, String, Beats)>,
-    asked: HashSet<(u64, String)>,
+    done: mpsc::Receiver<(Key, PathBuf, Beats)>,
+    /// The file each song was read from. After an undo its id can be of another one.
+    asked: HashMap<Key, PathBuf>,
     waiting: usize,
 }
 
@@ -62,7 +64,7 @@ impl Reader {
         let (jobs, work) = mpsc::channel::<Job>();
         let (send, done) = mpsc::channel();
         thread::spawn(move || {
-            while let Ok((epoch, id, path)) = work.recv() {
+            while let Ok((key, path)) = work.recv() {
                 // A song without a steady beat has none to show; the preview says when a file
                 // cannot be read.
                 let found = derive::beats(&ws, &path).map_or_else(
@@ -72,7 +74,7 @@ impl Reader {
                         bars: found.downbeats,
                     },
                 );
-                if send.send((epoch, id, found)).is_err() {
+                if send.send((key, path, found)).is_err() {
                     break;
                 }
                 crate::wake();
@@ -81,24 +83,35 @@ impl Reader {
         Self {
             jobs,
             done,
-            asked: HashSet::new(),
+            asked: HashMap::new(),
             waiting: 0,
         }
     }
 
-    /// Asks once for the beats of every song that plays in the project.
-    pub fn read(&mut self, epoch: u64, project: &Project, dir: &Path) {
+    /// Asks once for the beats of every song that plays in the project. Those in `known` of a song
+    /// that is another file now go.
+    pub fn read(
+        &mut self,
+        epoch: u64,
+        project: &Project,
+        dir: &Path,
+        known: &mut HashMap<String, Beats>,
+    ) {
         let sounds = (project.tracks.iter()).filter(|track| track.kind == TrackKind::Audio);
         for clip in sounds.flat_map(|track| &track.items).filter_map(Item::clip) {
             let Some(asset) = project.asset(&clip.asset) else {
                 continue;
             };
-            if asset.role != AssetRole::Music || self.asked.contains(&(epoch, asset.id.clone())) {
+            if asset.role != AssetRole::Music {
                 continue;
             }
-            let path = project.asset_path(dir, asset);
-            if path.is_file() && self.jobs.send((epoch, asset.id.clone(), path)).is_ok() {
-                self.asked.insert((epoch, asset.id.clone()));
+            let (key, path) = ((epoch, asset.id.clone()), project.asset_path(dir, asset));
+            if self.asked.get(&key) == Some(&path) || !path.is_file() {
+                continue;
+            }
+            if self.jobs.send((key.clone(), path.clone())).is_ok() {
+                known.remove(&asset.id);
+                self.asked.insert(key, path);
                 self.waiting += 1;
             }
         }
@@ -112,10 +125,10 @@ impl Reader {
     /// The next song that is done, of project `epoch`.
     pub fn next(&mut self, epoch: u64) -> Option<(String, Beats)> {
         loop {
-            let (of, id, beats) = self.done.try_recv().ok()?;
+            let (key, path, beats) = self.done.try_recv().ok()?;
             self.waiting -= 1;
-            if of == epoch {
-                return Some((id, beats));
+            if key.0 == epoch && self.asked.get(&key) == Some(&path) {
+                return Some((key.1, beats));
             }
         }
     }

@@ -121,6 +121,10 @@ impl Studio {
                 self.cut_to_the_beat();
                 return;
             }
+            Wish::Captions(look) => {
+                self.wear_look(&look);
+                return;
+            }
             Wish::Lut => {
                 let dialog = rfd::FileDialog::new().add_filter("Color filter", &["cube"]);
                 if let Some(file) = dialog.pick_file() {
@@ -144,7 +148,7 @@ impl Studio {
             self.toggle_play(ctx);
         }
         let Some(doc) = &self.document else { return };
-        self.playhead = doc.project.canvas.snap(from);
+        let back = std::mem::replace(&mut self.playhead, doc.project.canvas.snap(from));
         self.preview_due = None;
         self.playback.request(
             &doc.project,
@@ -154,6 +158,7 @@ impl Studio {
             playback::Mode::Audition { until: to },
             ctx,
         );
+        self.playback.back = Some(back);
     }
 
     /// What several selected items can do together. What they have in common is set below it.

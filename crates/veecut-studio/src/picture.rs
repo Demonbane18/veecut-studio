@@ -804,7 +804,8 @@ impl Picture {
         }
     }
 
-    fn finish_typing(&mut self, project: &Project) -> Option<Op> {
+    /// Ends the typing and says what it changes.
+    pub(super) fn finish_typing(&mut self, project: &Project) -> Option<Op> {
         self.typing.take()?.change(project)
     }
 

@@ -39,26 +39,21 @@ pub(in crate::app) struct Media {
     pub(in crate::app) scrub: Scrub,
 }
 
-/// A video's pictures side by side, ready to draw; none if it could not be read.
-type Sheet = Option<(Strip, egui::TextureHandle)>;
+/// A video's pictures side by side, read or ready to draw; none if it could not be read.
+type Sheet<P> = Option<(Strip, P)>;
 
 /// The pictures of the one video under the pointer, to run through it without opening it.
 #[derive(Default)]
 pub(in crate::app) struct Scrub {
     /// The last video read.
-    shown: Option<(String, Sheet)>,
-    reading: Option<(String, mpsc::Receiver<Option<(Strip, egui::ColorImage)>>)>,
+    shown: Option<(PathBuf, Sheet<egui::TextureHandle>)>,
+    reading: Option<(PathBuf, mpsc::Receiver<Sheet<egui::ColorImage>>)>,
 }
 
 impl Scrub {
-    /// The pictures of the video `id` at `path`, which is under the pointer. One video is read
-    /// at a time and only the last one is kept.
-    fn over(
-        &mut self,
-        ctx: &egui::Context,
-        id: &str,
-        path: &Path,
-    ) -> Option<&(Strip, egui::TextureHandle)> {
+    /// The pictures of the video at `path`, which is under the pointer. One video is read at a
+    /// time and only the last one is kept.
+    fn over(&mut self, ctx: &egui::Context, path: &Path) -> Option<&(Strip, egui::TextureHandle)> {
         if let Some((of, rx)) = &self.reading {
             match rx.try_recv() {
                 Ok(read) => {
@@ -73,12 +68,12 @@ impl Scrub {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        let shown = self.shown.as_ref().is_some_and(|(of, _)| of == id);
+        let shown = self.shown.as_ref().is_some_and(|(of, _)| of == path);
         if !shown && self.reading.is_none() {
             let (tx, rx) = mpsc::channel();
-            let (path, ctx) = (path.to_owned(), ctx.clone());
+            let (file, ctx) = (path.to_owned(), ctx.clone());
             std::thread::spawn(move || {
-                let read = strip::strip(&path, 144, 24).ok().map(|mut strip| {
+                let read = strip::strip(&file, 144, 24).ok().map(|mut strip| {
                     let size = strip.size.map(|side| side as usize);
                     let pixels = std::mem::take(&mut strip.pixels);
                     let image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
@@ -87,9 +82,9 @@ impl Scrub {
                 let _ = tx.send(read);
                 ctx.request_repaint();
             });
-            self.reading = Some((id.to_owned(), rx));
+            self.reading = Some((path.to_owned(), rx));
         }
-        let (_, pictures) = self.shown.as_ref().filter(|(of, _)| of == id)?;
+        let (_, pictures) = self.shown.as_ref().filter(|(of, _)| of == path)?;
         pictures.as_ref()
     }
 }
@@ -240,12 +235,12 @@ impl Studio {
     }
 
     /// The form of Generate is on screen and can start from a picture.
-    pub(in crate::app) fn generating(&self) -> bool {
+    pub(in crate::app) fn generating(&self, ctx: &egui::Context) -> bool {
         self.document.is_some()
             && self.browse.tab == Tab::Media
             && self.browse.media.part == Part::Generate
             && self.services.generate.takes_picture()
-            && !self.in_dialog()
+            && !self.in_dialog(ctx)
     }
 
     fn generate(&mut self, ui: &mut egui::Ui) {
@@ -411,7 +406,7 @@ impl Studio {
                     {
                         let part = ((pointer.x - area.left()) / area.width()).clamp(0.0, 1.0);
                         let path = project.asset_path(doc.dir(), asset);
-                        if let Some((strip, texture)) = scrub.over(ui.ctx(), &asset.id, &path) {
+                        if let Some((strip, texture)) = scrub.over(ui.ctx(), &path) {
                             let [u0, v0, u1, v1] = strip.at(f64::from(part) * asset.duration);
                             let from =
                                 egui::Rect::from_min_max(egui::pos2(u0, v0), egui::pos2(u1, v1));

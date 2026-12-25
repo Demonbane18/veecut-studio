@@ -189,23 +189,20 @@ impl Studio {
     /// A sound of the kit on its way to a moment on the timeline.
     fn carry_sound(&mut self, ctx: &egui::Context, sound: Sound, seconds: f64) {
         let Some(doc) = &self.document else { return };
-        let (ws, project) = (self.workspace.clone(), doc.project.clone());
-        let dir = doc.dir().to_owned();
+        let (ws, dir) = (self.workspace.clone(), doc.dir().to_owned());
         self.browse.carried = None;
         egui::DragAndDrop::set_payload(
             ctx,
             Dragged {
                 name: name(sound).to_owned(),
                 onto: TrackKind::Audio,
+                home: Some(sfx::TRACK),
                 seconds,
-                ops: Box::new(move |at, _| {
+                ops: Box::new(move |project, at, _| {
                     let mut next = project.clone();
                     let cue = sfx::Cue { at, sound };
                     match sfx::place(&ws, &mut next, &dir, &[cue], None) {
-                        Ok(placed) if placed > 0 => vec![Op::Set {
-                            path: "/".into(),
-                            value: json!(next),
-                        }],
+                        Ok(placed) if placed > 0 => ops::added(project, &next),
                         _ => Vec::new(),
                     }
                 }),

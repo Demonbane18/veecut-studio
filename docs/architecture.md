@@ -312,7 +312,8 @@ before the time asked for, and each output frame takes the source frame on scree
 screen recorder stores no frame while nothing moves, so a cut inside such a stretch shows the
 still, and the picture changes when the recording does. A picture that begins after the sound
 shows its first frame until then. Past its last frame a video shows that one: `frame_rgba` and the
-decoders hold it instead of failing, and `probe`'s duration stays the container's. No frame from
+decoders hold it instead of failing, and `probe`'s duration stays the container's. At 0 nothing is
+sought, or ffmpeg 9 leaves out the only frame of a JPEG. No frame from
 a clip's out point on is shown. `media::IN_TIME` fills a sound that begins late, and any gap in
 it, with silence, in the mix and in `pcm_mono`. A clip whose source has no sound there at all is
 silent in the mix.
@@ -1699,7 +1700,9 @@ Callers: short CLI and MCP edits (`ops`, `cut-phrase`, `captions`, `note`, `sour
 project changed while this command ran" and save nothing. Studio saves with the revision it
 loaded. On a conflict it takes the version on disk and keeps the unsaved edit as
 `.history/studio-unsaved-<time>.json`, as it does when it notices an outside change first, or when
-the last save before quitting fails. When that project is opened again and the kept edit is newer
+the last save before quitting fails. If that copy cannot be written either, the edit stays open and the
+window asks before it is left. `Studio::finish_typing` puts what is still being typed into the edit
+before it is saved, exported, sent along or left. When that project is opened again and the kept edit is newer
 than `project.json`, Studio offers it ("Bring it back" is one undo step); once answered the file is
 renamed `studio-seen-<time>.json`. A
 project that loads `ReadOnly` opens in Studio for playing and exporting and refuses edits. Two
@@ -2294,7 +2297,8 @@ the price of Higgsfield pictures, `run.rs` the first cut, `projects.rs`, `empty.
 nothing in it), `shapes.rs` (what people call the shapes of a video), `guide.rs` (First steps),
 `document.rs` (the open project, undo, save and reload), `export.rs`, `note_flow.rs` (what becomes of
 a request), `compare.rs`, `drops.rs`, `shortcuts.rs`, `documentary.rs`, `footage_panel.rs`,
-`closing.rs` (quitting and unsaved edits), `versions.rs`, `listening.rs` (Add captions),
+`closing.rs` (quitting and unsaved edits; `unfinished` names every kind of work that ends with the
+window, and Quit in the menu of a Mac closes the window, `quit.rs`), `versions.rs`, `listening.rs` (Add captions),
 `caption_review.rs` (Listen again), `handoff.rs`, `capture.rs` (pictures for documentation) and
 `flow.rs`.
 `services.rs` holds what runs outside the edit (`Services`: agents, skills, Generate) with
@@ -2310,7 +2314,8 @@ children.
   Grids (`kit::cells`) build only the cards in sight, plus the row before and after them while the
   keyboard is in use, and `kit::follow_focus` scrolls to what Tab reaches.
 - **Commands.** `shortcuts::Command` is the one list of what a key does. The toolbar (`tools.rs`), the
-  menus, the tooltips and the sheet of shortcuts read their keys from it. `shortcuts::group` says where
+  menus, the tooltips and the sheet of shortcuts read their keys from it. While a dialog of any kind is on
+  screen (egui's top modal layer) the keys are its own. `shortcuts::group` says where
   a command stands in the sheet; a new one is under Edit until it is named there.
 - **Inspector.** `inspector/mod.rs` picks the tabs and the form for what is selected; each form edits
   a clone of its value, and the difference becomes one `Op::Patch`. `fields.rs` has its rows and
@@ -2421,7 +2426,8 @@ children.
   call skips lines already stored. They are part of the draft, not an undo step. A note about words
   that may be cut off keeps them in `words`: `recipes::retime` puts its times right after every edit
   and takes it away with the last of them. A run that makes several projects leaves with each only its
-  own lines, and returns to the list with them marked New.
+  own lines, and returns to the list with them marked New, scrolled to and counted ("3 clips are
+  ready"). Projects saved together with numbered names stand by their numbers.
 - **First steps.** A popover of the help button with six steps (add a recording, first cut, play the
   draft, review, ask for a change, export). `guide::done` derives each from what Studio already
   knows; Review counts only after the draft has played three seconds. The next step has its button.
@@ -2578,7 +2584,8 @@ children.
   result is kept in the workspace. Edges snap to beats, or to bars, only while those are 24 points apart.
 - **Pictures on the timeline.** `strips.rs` reads each video and still once with
   `veecut_engine::strip` on a worker of its own: at most 240 pictures, 72 px tall, at least half a
-  second apart, in one texture. A video over 4 gigapixels (about a minute of 1080p) is read at its
+  second apart, in one texture. It remembers which file it read for an asset, as the waveforms, the beats
+  and the run through a card do, so another file under the same id is read again. A video over 4 gigapixels (about a minute of 1080p) is read at its
   keyframes only, so a picture can be a few seconds early. A clip shows only pictures from inside it
   (`Strip::within`), or its ends would show what was cut away. Each picture is
   the frame at its step, not a later one, and the part of a clip that a crossfade shows under the
@@ -2696,12 +2703,14 @@ children.
 - **Export** (`export.rs`, `export_done.rs`, `export_section.rs`, `export_history.rs`). One window that is
   the form, then the progress, then the finished video. A style being tried is kept or left out first.
   `PLACES` are the cards, each with the person's own frame in that shape; the project's size gets a
-  card of its own when it is none of theirs. As in `render --aspect`, both preview and export change the
-  logical canvas of a private snapshot, preserving fps and background. `Level` is the quality: 4K only
+  card of its own when it is none of theirs. Another shape is a private copy that went through the action
+  `change_shape` (`fitted`), as from the menu of ratios under the picture: a screen stays whole, and
+  captions and faces keep their place. A worker makes these copies with the pictures on the cards;
+  the large picture and the export use the same copy. `Level` is the quality: 4K only
   raises `RenderOptions` width and height, so text is drawn larger and the layout stays.
   The preview starts at the playhead and scrubs independently. Only one frame is requested
   at a time; the output dimensions, frame time and document revision identify the result. The cards'
-  pictures come from one worker after it.
+  worker starts after it.
   `Save` is what gets written: the video, its captions (`captions::to_srt`, `to_vtt`) and the shown
   frame as a JPEG in the project's size, all under one name and never over a file. The name is the
   project's as it is now, with a number from the second on; `Workspace::note_export` remembers whose it
@@ -3030,8 +3039,9 @@ Apply. Dropping a single part previews it. Whole and section previews use the sa
 decision. Cards for the timeline are drag sources too (`timeline/cards.rs`). The payload is a
 `TextPreset`, a `TransitionKind`, the ID of a file in the project, or for anything else a
 `timeline::Dragged` that says its name, the kind of track it goes on, how long it is and its ops. The
-timeline shows where it will land, finds it a track with room and selects what was added. A
-transition goes on the cut nearest to the pointer.
+timeline shows where it will land, finds it a track with room and selects what was added. Its ops are
+made from the project as it is when the card is let go. A transition goes on the cut nearest to the
+pointer.
 
 ### Importing skills (`skills/add.rs`)
 

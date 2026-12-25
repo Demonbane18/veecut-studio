@@ -250,6 +250,7 @@ fn lay_out(
     canvas: Canvas,
     style: Option<&Path>,
     files: &[(PathBuf, InboxKind)],
+    stop: &generate::Stop,
 ) -> Result<PathBuf> {
     /// How long a picture stays.
     const STILL: f64 = 4.0;
@@ -259,6 +260,7 @@ fn lay_out(
     let (sounds, pictures): (Vec<_>, Vec<_>) = files.iter().partition(sound);
     let fill = || -> Result<()> {
         for (path, what) in pictures.into_iter().chain(sounds) {
+            anyhow::ensure!(!stop.is_stopped(), recipes::CANCELLED);
             let role = match what {
                 InboxKind::Video => AssetRole::Source,
                 InboxKind::Image => AssetRole::Image,
@@ -284,6 +286,7 @@ fn lay_out(
             let input = look::ApplyInput::default();
             look::apply(ws, &mut project, &dir, style, &input)?;
         }
+        anyhow::ensure!(!stop.is_stopped(), recipes::CANCELLED);
         ws.save_project(&dir, &project)
     };
     if let Err(error) = fill() {
@@ -323,6 +326,7 @@ impl Studio {
         self.start.songs_open = false;
         self.browse.audio.player.stop();
         self.new_projects.clear();
+        self.start.projects.made = 0;
         let job = Job::spawn_cancellable(move |progress, cancel| {
             let kind = request.kind;
             recipes::choose(&ws, &files, Some(kind), &mut request, progress)?;
@@ -367,8 +371,8 @@ impl Studio {
             Some(styles.find(|skill| skill.name == *name)?.dir.clone())
         });
         let ws = self.workspace.clone();
-        let job = Job::spawn(move |_| {
-            lay_out(&ws, &name, kind, canvas, style.as_deref(), &files).map(Made::ByHand)
+        let job = Job::spawn_cancellable(move |_, stop| {
+            lay_out(&ws, &name, kind, canvas, style.as_deref(), &files, stop).map(Made::ByHand)
         });
         self.start.error = None;
         self.start.work = Some(Work { job, by_hand: true });
@@ -441,11 +445,24 @@ impl Studio {
                 self.start.reset();
                 self.open_made(dir);
             }
-            Ok(Made::NeedsVoice(need)) => self.start.question = Some(need),
+            Ok(Made::NeedsVoice(need)) => {
+                if self.document.is_some() {
+                    let said = "Your first cut needs a voice first. Go to Projects to get it.";
+                    self.post_status(StatusKind::Warning, said);
+                }
+                self.start.question = Some(need);
+            }
             Err(error) if error.contains(recipes::CANCELLED) => {
                 self.post_status(StatusKind::Status, "Stopped. Your files are still here.");
             }
-            Err(error) => self.start.error = Some(plain(&error)),
+            Err(error) => {
+                let error = plain(&error);
+                if self.document.is_some() {
+                    // The box that says so is not on screen.
+                    self.notice(format!("Your first cut did not work: {error}"));
+                }
+                self.start.error = Some(error);
+            }
         }
     }
 
@@ -488,12 +505,23 @@ impl Studio {
                     if let Some(wish) = wish {
                         self.services.prompt = wish;
                     }
+                } else if self.document.is_some()
+                    && let Some(wish) = wish
+                {
+                    let wish = crate::changes::quote(&wish);
+                    let said = format!("Your first cut is ready in Projects, but without {wish}.");
+                    self.post_status(StatusKind::Warning, said);
                 }
             }
             several => {
-                let made = format!("{} clips are ready.", several.len());
                 self.refresh_projects();
-                self.post_status(StatusKind::Success, made);
+                let mut said = format!("{} clips are ready", several.len());
+                if self.document.is_some() {
+                    said += " in Projects";
+                }
+                self.post_status(StatusKind::Success, said + ".");
+                let list = &mut self.start.projects;
+                (list.made, list.reveal) = (several.len(), true);
             }
         }
     }
@@ -588,7 +616,9 @@ mod tests {
             (photo, InboxKind::Image),
         ];
         let kind = VideoKind::Vlog;
-        let dir = lay_out(&ws, "By hand", kind, Canvas::landscape(), None, &files).unwrap();
+        let stop = generate::Stop::default();
+        let shape = Canvas::landscape;
+        let dir = lay_out(&ws, "By hand", kind, shape(), None, &files, &stop).unwrap();
         let project = Project::load(&dir.join(PROJECT_FILE)).unwrap();
         let lengths: Vec<_> = project
             .main()
@@ -602,7 +632,11 @@ mod tests {
 
         // A file that cannot be used leaves no half project behind.
         let broken = [(temp.path().join("gone.mp4"), InboxKind::Video)];
-        assert!(lay_out(&ws, "Broken", kind, Canvas::landscape(), None, &broken).is_err());
+        assert!(lay_out(&ws, "Broken", kind, shape(), None, &broken, &stop).is_err());
+        // Nor does somebody who stops it.
+        stop.stop();
+        let stopped = lay_out(&ws, "Stopped", kind, shape(), None, &files, &stop).unwrap_err();
+        assert_eq!(stopped.to_string(), recipes::CANCELLED);
         assert_eq!(ws.list_projects().unwrap().len(), 1);
     }
 }

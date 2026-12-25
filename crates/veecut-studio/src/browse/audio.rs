@@ -264,9 +264,7 @@ impl Studio {
             );
             return;
         }
-        if let Some(ctx) = self.context.clone() {
-            self.apply(inspector::take_draft(&ctx));
-        }
+        self.finish_typing();
         let Some(doc) = &self.document else { return };
         if let Some(field) = &doc.locked {
             self.notice(document::locked_message(field));

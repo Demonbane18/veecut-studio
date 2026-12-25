@@ -125,6 +125,17 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - "Unmute everything" brings back all that was muted, also the music and the voice of a faceless video.
 - A caption look no longer makes the words small in a video that is only words.
 - When VeeCut can't do what you typed it says what is wrong: "There is no staton.jpg here. There is only station.jpg.", "0:50 comes after 0:10.", "There is no clip 40." It never offers to cut or mute something by a guess.
+- Words you are still typing are in the video when you press **Export**, go back to your projects or close the window.
+- Another ratio keeps a tutorial or a screen recording whole, with its captions in place, also from the menu under the picture and on the cards in **Export**. Your background stays.
+- A sound, a title or an effect you drop while an agent or a request is changing the edit lands in the new version and takes nothing back. It shows on the timeline at once where it needs a new track.
+- Undo after you put another file in place of a clip brings back its pictures and its sound on the timeline.
+- Keys go to the question on the screen. Delete no longer takes a clip away behind it, and Space no longer plays.
+- A color you drag for the marked word is one step to undo. **Apply to all** keeps the effects the other clips have.
+- **Reset** on a sticker brings back the size it came with.
+- VeeCut asks before it closes on any work that is still running, also with Cmd+Q, and a project whose folder is gone can be left.
+- Photos show in **Media** with ffmpeg 9. Their cards were gray.
+- Several clips of one recording stand in their order in Projects also after a restart, and "3 clips are ready" says where they are.
+- After you play a part, the playhead is back where you were.
 - Effects work on titles, and the **Neon** title can be added.
 - No message talks about ops, tracks and items any more. **Copy** still has the whole error.
 - **Export** names everything the number at the top counts, also what your last request left to check, with a button that shows a cut-off picture whole.

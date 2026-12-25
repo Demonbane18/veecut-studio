@@ -48,11 +48,17 @@ pub(super) fn form(
     if reset {
         state.keyed.remove(&item.id);
         item.motion = None;
+        let sticker = stickers::is_sticker(scene.project, item);
         match &mut item.body {
+            // Without a frame it fills the video, which no sticker does.
+            ItemBody::Clip(clip) if sticker => {
+                clip.frame = stickers::usual_frame(scene.project, clip);
+                clip.opacity = 1.0;
+            }
             ItemBody::Clip(clip) => (clip.frame, clip.opacity) = (None, 1.0),
             ItemBody::Text(text) => (text.position, text.style.size) = (None, None),
-            ItemBody::Shape(shape) => shape.frame = None,
-            ItemBody::Adjust(_) | ItemBody::Caption(_) => {}
+            // A shape has no other size than the one it was given.
+            ItemBody::Shape(_) | ItemBody::Adjust(_) | ItemBody::Caption(_) => {}
         }
     }
     *item != before

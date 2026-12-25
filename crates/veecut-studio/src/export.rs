@@ -7,8 +7,9 @@ use std::{
 };
 
 use veecut_engine::{
-    captions,
+    actions, captions,
     fix::{self, Fix},
+    generate::Stop,
     media as files,
     qa::{self, QaReport},
     render::{Quality, RenderOptions},
@@ -165,11 +166,57 @@ struct Shot {
     error: Option<String>,
 }
 
-/// The person's own frame in every shape, drawn one after another once the large one is there.
+/// The edit in every shape, laid out and drawn one after another once the large picture is there.
 struct PlaceShots {
     revision: u64,
-    rx: Option<mpsc::Receiver<egui::ColorImage>>,
-    textures: Vec<egui::TextureHandle>,
+    stop: Stop,
+    rx: Option<mpsc::Receiver<Placed<egui::ColorImage>>>,
+    places: Vec<Placed<egui::TextureHandle>>,
+}
+
+impl Drop for PlaceShots {
+    fn drop(&mut self) {
+        self.stop.stop();
+    }
+}
+
+/// The edit in another shape, or why it cannot have that one.
+type Fitted = Result<Arc<Project>, String>;
+
+/// A size, the edit in it, and its picture unless that could not be drawn.
+type Placed<P> = ([u32; 2], Fitted, Option<P>);
+
+/// A copy of `project` of this `size`, changed like asking for that shape changes it: a screen stays
+/// whole, faces and captions keep their place.
+fn fitted(
+    ws: &Workspace,
+    file: &Path,
+    project: &Project,
+    size: [u32; 2],
+    stop: &Stop,
+) -> Result<Project> {
+    let [width, height] = size;
+    let mut canvas = project.canvas.clone();
+    if size == [canvas.width, canvas.height] {
+        return Ok(project.clone());
+    }
+    (canvas.width, canvas.height) = (width, height);
+    let shape = canvas.aspect_name();
+    if project.duration() <= 0.0 || Canvas::from_aspect(&shape).is_none() {
+        let mut project = project.clone();
+        project.canvas = canvas;
+        return Ok(project);
+    }
+    let scene = actions::Scene {
+        ws,
+        project,
+        file,
+        at: 0.0,
+        selection: &[],
+    };
+    let inputs = actions::Inputs::from([("shape".into(), shape)]);
+    let done = actions::run("change_shape", &inputs, &scene, &mut |_| {}, stop)?;
+    Ok(done.project)
 }
 
 /// What the worker says about itself.
@@ -348,12 +395,12 @@ impl Export {
         }
     }
 
-    /// Text and captions use the logical canvas, not the raster size. Match `render --aspect`
-    /// in both the small preview and the encoder, without editing the open project.
-    fn snapshot(&self, source: &Project) -> Project {
-        let mut output = source.clone();
-        output.canvas = self.output_canvas(&source.canvas);
-        output
+    /// The edit of this `revision` in another shape, once that is worked out.
+    fn fitted(&self, size: [u32; 2], revision: u64) -> Option<&Fitted> {
+        let shots = self.places.as_ref()?;
+        let mut places = shots.places.iter();
+        let place = places.find(|(place, ..)| shots.revision == revision && *place == size);
+        place.map(|(_, fitted, _)| fitted)
     }
 
     /// For captures: what the window shows has its pictures.
@@ -371,7 +418,8 @@ impl Export {
             return !matches!(self.check, Some(Check::Running(_)));
         }
         let places = |places: &PlaceShots| places.rx.is_none();
-        self.shot.as_ref().is_some_and(|shot| shot.rx.is_none())
+        let chosen = |shot: &Shot| self.preset.is_none_or(|size| shot.key.0 == size);
+        (self.shot.as_ref()).is_some_and(|shot| shot.rx.is_none() && chosen(shot))
             && (self.section.is_some() || self.places.as_ref().is_some_and(places))
     }
 
@@ -522,6 +570,7 @@ impl Studio {
     }
 
     pub(super) fn open_export(&mut self) {
+        self.finish_typing();
         let Some(doc) = &self.document else { return };
         self.menus.review = false;
         let kept = std::mem::take(&mut self.export.resume) && self.export.belongs_to(doc);
@@ -671,7 +720,7 @@ impl Studio {
         });
         if let Some(keep) = settle {
             if keep {
-                self.apply(inspector::take_draft(ctx));
+                self.finish_typing();
             }
             self.finish_style_trial(keep);
         } else if dialog.close {
@@ -765,7 +814,7 @@ impl Studio {
                 self.open_section();
             }
             Some(Act::HandOff) => {
-                self.apply(inspector::take_draft(ctx));
+                self.finish_typing();
                 self.hand_off();
             }
             Some(Act::Only(save)) => {
@@ -815,8 +864,7 @@ impl Studio {
         let places = places(project);
         let own = [project.width, project.height];
         let chosen = self.export.preset.unwrap_or(own);
-        self.draw_places(ui.ctx(), &places);
-        let textures = self.export.places.as_ref().map(|places| &places.textures);
+        let drawn = self.export.places.as_ref().map(|shots| &shots.places);
         let mut picked = None;
         kit::card_grid(ui, places.len(), 1.15, None, |ui, index| {
             let (name, size) = places[index];
@@ -833,11 +881,11 @@ impl Studio {
                 card
             };
             let card = card.show(ui, |ui, rect| {
-                match textures.and_then(|textures| textures.get(index)) {
-                    Some(texture) => {
+                match drawn.and_then(|drawn| drawn.get(index)) {
+                    Some((_, _, Some(texture))) => {
                         paint_texture(ui, rect.shrink(8.0), texture);
                     }
-                    None => {
+                    _ => {
                         // The shape alone, until the picture is there.
                         let sides = egui::vec2(size[0] as f32, size[1] as f32);
                         let room = rect.shrink(8.0).size() / sides;
@@ -1091,50 +1139,73 @@ impl Studio {
             {
                 shot.texture = Some(texture.clone());
             } else {
-                let (tx, rx) = mpsc::channel();
-                let [width, height] = playback::preview_size(canvas, SHOT_EDGE);
-                let project = self.export.snapshot(&doc.project);
-                let dir = doc.dir().to_owned();
-                let ctx = ctx.clone();
-                thread::spawn(move || {
-                    let frame = render::render_frame(&project, &dir, at, width, height)
-                        .map_err(|error| format!("{error:#}"));
-                    let _ = tx.send(frame);
-                    ctx.request_repaint();
-                });
-                shot.rx = Some(rx);
+                let project = if canvas.width == doc.project.canvas.width
+                    && canvas.height == doc.project.canvas.height
+                {
+                    Ok(Arc::new(doc.project.clone()))
+                } else {
+                    // Until it is there, the busy sign stands for it.
+                    self.export.fitted(key.0, doc.revision)?.clone()
+                };
+                match project {
+                    Ok(project) => {
+                        let (tx, rx) = mpsc::channel();
+                        let [width, height] = playback::preview_size(canvas, SHOT_EDGE);
+                        let dir = doc.dir().to_owned();
+                        let ctx = ctx.clone();
+                        thread::spawn(move || {
+                            let frame = render::render_frame(&project, &dir, at, width, height)
+                                .map_err(|error| format!("{error:#}"));
+                            let _ = tx.send(frame);
+                            ctx.request_repaint();
+                        });
+                        shot.rx = Some(rx);
+                    }
+                    Err(error) => shot.error = Some(error),
+                }
             }
             self.export.shot = Some(shot);
         }
         self.export.shot.as_ref()
     }
 
-    /// Asks for the pictures on the cards, after the large one, and takes those that are done.
-    fn draw_places(&mut self, ctx: &egui::Context, places: &[(&str, [u32; 2])]) {
+    /// Asks for the edit in every shape and its picture on the card, after the large one, and takes
+    /// those that are done.
+    fn draw_places(&mut self, ctx: &egui::Context) {
         let Some(doc) = &self.document else { return };
         let current = |shots: &PlaceShots| shots.revision == doc.revision;
         if !self.export.places.as_ref().is_some_and(current) {
-            if self
-                .export
-                .shot
-                .as_ref()
-                .is_none_or(|shot| shot.rx.is_some())
-            {
+            // In another shape the large one waits for this.
+            let first = match &self.export.shot {
+                Some(shot) => shot.rx.is_some(),
+                None => self.export.preset.is_none(),
+            };
+            if first {
                 return;
             }
             let (tx, rx) = mpsc::channel();
-            let (mut project, dir) = (doc.project.clone(), doc.dir().to_owned());
+            let (mut project, file) = (doc.project.clone(), doc.path.clone());
+            let (ws, dir) = (self.workspace.clone(), doc.dir().to_owned());
             let at = playback::paused_frame_time(&doc.project, self.export.at);
-            let sizes: Vec<_> = places.iter().map(|(_, size)| *size).collect();
+            let places = places(&project.canvas);
+            let sizes: Vec<_> = places.into_iter().map(|(_, size)| size).collect();
+            let stop = Stop::default();
+            let stopped = stop.clone();
             thread::spawn(move || {
-                for [width, height] in sizes {
-                    (project.canvas.width, project.canvas.height) = (width, height);
-                    let [width, height] = playback::preview_size(&project.canvas, CARD_EDGE);
-                    // Without one, the card keeps the plain shape.
-                    let Ok(frame) = render::render_frame(&project, &dir, at, width, height) else {
-                        return;
-                    };
-                    if tx.send(pixmap_image(&frame)).is_err() {
+                for size in sizes {
+                    let fitted = fitted(&ws, &file, &project, size, &stopped);
+                    let fitted = fitted.map(Arc::new).map_err(|error| format!("{error:#}"));
+                    let mut picture = None;
+                    if let Ok(fitted) = &fitted {
+                        // Whom one shape was aimed at, the next one need not look for.
+                        project.faces.clone_from(&fitted.faces);
+                        project.cameras.clone_from(&fitted.cameras);
+                        let [width, height] = playback::preview_size(&fitted.canvas, CARD_EDGE);
+                        // Without one, the card keeps the plain shape.
+                        let frame = render::render_frame(fitted, &dir, at, width, height);
+                        picture = frame.ok().map(|frame| pixmap_image(&frame));
+                    }
+                    if stopped.is_stopped() || tx.send((size, fitted, picture)).is_err() {
                         return;
                     }
                     crate::wake();
@@ -1142,8 +1213,9 @@ impl Studio {
             });
             self.export.places = Some(PlaceShots {
                 revision: doc.revision,
+                stop,
                 rx: Some(rx),
-                textures: Vec::new(),
+                places: Vec::new(),
             });
         }
         let Some(shots) = &mut self.export.places else {
@@ -1151,11 +1223,11 @@ impl Studio {
         };
         while let Some(rx) = &shots.rx {
             match rx.try_recv() {
-                Ok(image) => {
+                Ok((size, fitted, image)) => {
                     let linear = egui::TextureOptions::LINEAR;
-                    shots
-                        .textures
-                        .push(ctx.load_texture("export place", image, linear));
+                    let texture =
+                        image.map(|image| ctx.load_texture("export place", image, linear));
+                    shots.places.push((size, fitted, texture));
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => shots.rx = None,
@@ -1172,6 +1244,7 @@ impl Studio {
         let guide = self.safe_guide;
         let missing = missing_words(&self.missing_media());
         let cover = self.export.section.is_none() && self.export.save.cover;
+        self.draw_places(ui.ctx());
         let shot = self.shot(ui.ctx(), canvas, self.export.at);
         if let Some(error) = shot.and_then(|shot| shot.error.as_ref()) {
             let words = missing.unwrap_or("This moment could not be drawn".into());
@@ -1274,13 +1347,20 @@ impl Studio {
         if !video && beside.is_empty() {
             return Err("Choose what to save first.".into());
         }
-        let project = self.export.snapshot(&doc.project);
+        let canvas = self.export.output_canvas(&doc.project.canvas);
+        let size = [canvas.width, canvas.height];
+        let project = match self.export.fitted(size, doc.revision) {
+            Some(Ok(project)) => Arc::clone(project),
+            // Not worked out yet: the worker does that first.
+            _ => Arc::new(doc.project.clone()),
+        };
+        let (ws, file) = (self.workspace.clone(), doc.path.clone());
         let dir = doc.dir().to_owned();
-        let mut opts = RenderOptions::for_canvas(&project.canvas, self.export.level.quality());
-        [opts.width, opts.height] = self.export.level.size(&project.canvas);
+        let mut opts = RenderOptions::for_canvas(&canvas, self.export.level.quality());
+        [opts.width, opts.height] = self.export.level.size(&canvas);
         opts.replace_existing = false;
         opts.range = range;
-        let at = playback::paused_frame_time(&project, self.export.at);
+        let at = playback::paused_frame_time(&doc.project, self.export.at);
         let (tx, rx) = mpsc::channel();
         let (check_tx, check_rx) = mpsc::channel();
         self.export.exported = doc.revision;
@@ -1302,6 +1382,13 @@ impl Studio {
             let mut loudness = None;
             let work = || -> Result<Saved> {
                 let mut saved = Saved::default();
+                let project = if size == [project.canvas.width, project.canvas.height] {
+                    project
+                } else {
+                    say("Fitting the picture", 0.0);
+                    let stop = Arc::clone(&cancel).into();
+                    Arc::new(fitted(&ws, &file, &project, size, &stop)?)
+                };
                 if video {
                     // The window reads this ten times a second; a redraw for every encoded frame
                     // would take that time from the export.
@@ -1738,6 +1825,14 @@ mod tests {
 
     #[test]
     fn output_shape_reflows_graphics_but_keeps_timing_background_and_the_original() {
+        let folder = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(folder.path()).unwrap();
+        let file = folder.path().join("projects/a").join(PROJECT_FILE);
+        let snapshot = |export: &Export, source: &Project| {
+            let canvas = export.output_canvas(&source.canvas);
+            let size = [canvas.width, canvas.height];
+            fitted(&ws, &file, source, size, &Stop::default()).unwrap()
+        };
         let mut custom = canvas(2160, 3840);
         custom.fps = 23.976;
         custom.background = Color::rgb(20, 30, 40);
@@ -1746,7 +1841,7 @@ mod tests {
         for (_, dest) in PLACES {
             let dest = dest();
             export.preset = Some([dest.width, dest.height]);
-            let output = export.snapshot(&source);
+            let output = snapshot(&export, &source);
             assert_eq!(
                 (output.canvas.width, output.canvas.height),
                 (dest.width, dest.height)
@@ -1761,7 +1856,7 @@ mod tests {
             2.4,
             Path::new("/w/outbox/a.mp4"),
         );
-        assert_eq!(export.snapshot(&source), source);
+        assert_eq!(snapshot(&export, &source), source);
     }
 
     fn ended(export: &mut Export, video: &str) {
@@ -1976,6 +2071,57 @@ mod tests {
                 assert!(error.contains(problem), "{error}");
             }
             assert_eq!(names(&ws.outbox()).len(), 2);
+        }
+
+        /// The card, the large picture and the file are the edit as asking for the shape makes it.
+        #[test]
+        fn a_tutorial_is_whole_in_every_shape_and_its_edit_stays() {
+            let name = "a_tutorial_is_whole_in_every_shape_and_its_edit_stays";
+            if !testing::with_ffmpeg(module_path!(), name, &[]) {
+                return;
+            }
+            let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+            let ws = Workspace::init(&home.join("videos")).unwrap();
+            let (dir, mut project) = ws
+                .create_project("How to", VideoKind::Tutorial, Canvas::landscape())
+                .unwrap();
+            // Gray, with a red bar down its left side.
+            let clip = ws.inbox().join("screen.mp4");
+            let screen = "color=gray:s=128x72:d=2,drawbox=w=16:c=red:t=fill";
+            let made = std::process::Command::new(veecut_engine::media::ffmpeg().unwrap())
+                .args(["-v", "error", "-f", "lavfi", "-i", screen])
+                .args(["-pix_fmt", "yuv420p"])
+                .arg(&clip)
+                .status();
+            assert!(made.unwrap().success());
+            let role = AssetRole::Source;
+            let asset = ws.add_asset(&mut project, &dir, &clip, role).unwrap();
+            ops::apply(&mut project, &add_clip(asset, 0.0)).unwrap();
+            ws.save_project(&dir, &project).unwrap();
+            let mut rig = Rig::on(dir.join(PROJECT_FILE));
+            let before = rig.project().clone();
+            rig.studio.open_export();
+            press(&mut rig, "TikTok and Reels");
+            until(&mut rig, "the tall picture", |studio| {
+                let shot = studio.export.shot.as_ref();
+                shot.is_some_and(|shot| shot.key.0 == [1080, 1920] && shot.texture.is_some())
+            });
+            let revision = rig.studio.document.as_ref().unwrap().revision;
+            let tall = rig.studio.export.fitted([1080, 1920], revision).unwrap();
+            let clip = tall.as_ref().unwrap().main().items[0].clip().unwrap();
+            assert_eq!(clip.fit, Fit::Contain);
+            press(&mut rig, "More");
+            press(&mut rig, "Only the cover");
+            until(&mut rig, "the cover", |studio| studio.export.receipt);
+            let cover = image::open(ws.outbox().join("How to.jpg")).unwrap();
+            let cover = cover.to_rgb8();
+            assert_eq!(cover.dimensions(), (1080, 1920));
+            let [red, green, _] = cover.get_pixel(20, 960).0;
+            assert!(
+                red > 150 && green < 80,
+                "the side is cut off: {red} {green}"
+            );
+            assert_eq!(*rig.project(), before);
         }
 
         #[test]

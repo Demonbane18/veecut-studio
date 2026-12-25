@@ -1623,12 +1623,11 @@ fn finalize_caption_placement(job: &mut Job, dir: &Path, project: &mut Project) 
         ));
     }
     if report.gaps > 0 {
-        let at = first(FaceFit::Unchecked)
-            .map(|t| format!(", first at {}", clock(t)))
+        let near = first(FaceFit::Unchecked)
+            .map(|t| format!(" near {}", clock(t)))
             .unwrap_or_default();
         job.report.review.push(format!(
-            "VeeCut lost sight of the face during {}{at}. Check that they do not cover it.",
-            count(report.gaps, "caption")
+            "Look at the captions{near}. They may cover your face: VeeCut could not always see it."
         ));
     }
     Ok(())

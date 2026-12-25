@@ -193,6 +193,27 @@ pub(crate) struct Studio {
     inspector: inspector::Inspector,
 }
 
+/// The loudest sample of every hundredth of a second, for a waveform. It is read ten minutes at a
+/// time, because a recording of some hours would fill the memory.
+fn peaks(path: &Path) -> Result<Vec<f32>> {
+    const RATE: u32 = 8_000;
+    const PART: usize = 600;
+    let mut peaks = Vec::new();
+    for part in 0.. {
+        let from = (part * PART) as f64;
+        let range = Some((from, from + PART as f64));
+        let pcm = veecut_engine::media::pcm_mono(path, RATE, range)?;
+        let loudest = |chunk: &[f32]| chunk.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
+        peaks.extend(pcm.chunks(RATE as usize / 100).map(loudest));
+        // A full part can be some samples short.
+        if pcm.len() < (PART - 1) * RATE as usize {
+            break;
+        }
+        peaks.resize((part + 1) * PART * 100, 0.0);
+    }
+    Ok(peaks)
+}
+
 impl Studio {
     pub fn new(opts: StudioOptions) -> Result<Self> {
         let workspace =
@@ -202,19 +223,9 @@ impl Studio {
         let (wave_results, wave_rx) = mpsc::channel();
         thread::spawn(move || {
             while let Ok((epoch, id, path)) = wave_jobs.recv() {
-                let result = veecut_engine::media::pcm_mono(&path, 8_000, None)
-                    .map(|pcm| {
-                        pcm.chunks(80)
-                            .map(|chunk| {
-                                chunk
-                                    .iter()
-                                    .fold(0.0_f32, |peak, sample| peak.max(sample.abs()))
-                            })
-                            .collect()
-                    })
-                    .map_err(|error| {
-                        format!("Could not read the sound of {}: {error:#}", filename(&path))
-                    });
+                let result = peaks(&path).map_err(|error| {
+                    format!("Could not read the sound of {}: {error:#}", filename(&path))
+                });
                 if wave_results.send((epoch, id, path, result)).is_err() {
                     break;
                 }
@@ -1762,5 +1773,24 @@ mod tests {
             .map(|(path, _)| filename(path))
             .collect();
         assert_eq!(names, ["c.mp4", "e.aac", "z.wav", "a.jpg", "b.PNG"]);
+    }
+
+    #[test]
+    fn the_waveform_of_a_long_sound_has_no_gap_where_its_parts_meet() {
+        let Ok(ffmpeg) = veecut_engine::media::ffmpeg() else {
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let sound = temp.path().join("long.wav");
+        veecut_engine::media::run(
+            std::process::Command::new(ffmpeg)
+                .args(["-v", "error", "-f", "lavfi", "-i", "sine=r=8000:d=1205"])
+                .arg(&sound),
+        )
+        .unwrap();
+        let peaks = peaks(&sound).unwrap();
+        assert!(peaks.len().abs_diff(120_500) < 3, "{}", peaks.len());
+        let quiet = peaks[..120_400].iter().position(|&peak| peak < 0.05);
+        assert_eq!(quiet, None);
     }
 }

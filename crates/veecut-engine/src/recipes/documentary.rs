@@ -2343,7 +2343,7 @@ mod tests {
         .arg(&path);
         media::run(&mut cmd).unwrap();
         assert!(black_at(&path, 1.0) && !black_at(&path, 6.0));
-        let night = dir.path().join("night.png");
+        let night = dir.path().join("night.jpg");
         let mut picture = image::RgbImage::from_pixel(120, 80, image::Rgb([4, 6, 20]));
         picture.put_pixel(60, 40, image::Rgb([200, 60, 60]));
         picture.save(&night).unwrap();

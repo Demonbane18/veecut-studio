@@ -40,7 +40,7 @@ veecut-engine = { path = "../veecut-engine", default-features = false, features 
 # The system's reduce-motion setting, and Quit in the menu of a Mac. All were already in the lock file.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSWindow", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSWorkspace"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

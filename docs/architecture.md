@@ -2210,7 +2210,7 @@ nothing in it), `shapes.rs` (what people call the shapes of a video), `guide.rs`
 `document.rs` (the open project, undo, save and reload), `export.rs`, `note_flow.rs` (what becomes of
 a request), `compare.rs`, `drops.rs`, `shortcuts.rs`, `documentary.rs`, `footage_panel.rs`,
 `closing.rs` (quitting and unsaved edits; `unfinished` names every kind of work that ends with the
-window, and Quit in the menu of a Mac closes the window, `quit_like_closing`), `versions.rs`, `listening.rs` (Add captions),
+window, and Quit in the menu of a Mac closes the window, `quit.rs`), `versions.rs`, `listening.rs` (Add captions),
 `caption_review.rs` (Listen again), `handoff.rs`, `capture.rs` (pictures for documentation) and
 `flow.rs`.
 `services.rs` holds what runs outside the edit (`Services`: agents, skills, Generate) with

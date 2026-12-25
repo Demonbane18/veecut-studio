@@ -19,6 +19,8 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - `veecut list transitions`, or `effects`, `filters`, `animations`, `shapes` or `fonts`, prints the names an edit can use with a line about each. Agents get the same over MCP.
 - One box to start from: "What are you making?". Drop in a recording, a folder of clips with a song, or pictures, paste a script, or type what you want in English, Filipino or Taglish. VeeCut works out the kind of video, asks for what is missing and makes the first cut.
 - Paste a script on the first screen and get a finished faceless video: a voice on your computer reads it, with captions and, if you like, free pictures. VeeCut asks before it downloads the voice.
+- A faceless video without pictures stands on a background that moves gently all the time, in colors that suit what it is about.
+- **Find pictures**, or `veecut do "hanapan ng pictures"`, looks for free pictures of the things a script names, in English or Taglish. Each one shows only while its thing is talked about.
 - Hear who reads your script and choose another voice right on the first screen.
 - **Recent recordings** on the first screen shows the newest files of your workspace with a picture and their length.
 - An empty project shows where to drop your videos. Several at once lie on the timeline one after another.

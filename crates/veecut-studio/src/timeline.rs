@@ -1283,6 +1283,9 @@ fn caption_words_under(project: &Project, start: f64, end: f64) -> Option<String
 }
 
 pub(crate) fn item_label(item: &Item, project: &Project, kind: TrackKind) -> String {
+    if item.group.as_deref() == Some(SCENERY) {
+        return "Background".into();
+    }
     match &item.body {
         ItemBody::Text(text) => on_one_line(&strip_emphasis(&text.text)),
         ItemBody::Caption(caption) => {

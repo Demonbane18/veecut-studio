@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use super::finding::{self, Share};
 use super::{
     EditRequest, Job, Recording, SAMPLE_RATE, add_captions, audio_track, edges, hear, hook,
-    hook_from, lay_main, music_bed, pcm, place_audio, place_broll, text_sfx, track_face,
+    hook_from, lay_main, music_bed, pcm, place_audio, place_broll, scenery, text_sfx, track_face,
 };
 use crate::analyze::{self, CutReason};
 use crate::captions;
@@ -820,7 +821,7 @@ fn moment(plan: &analyze::CutPlan, t: &Transcript, m: &analyze::Highlight) -> Ve
 /// slow push, videos play muted), captions as the main text, a ducked music bed.
 /// The narration of an explainer, and what is seen meanwhile. Bad files are refused before there is
 /// a project that could become the default.
-pub(super) fn narration(req: &EditRequest) -> Result<(PathBuf, Vec<PathBuf>)> {
+fn narration(req: &EditRequest) -> Result<(PathBuf, Vec<PathBuf>)> {
     let mut visuals: Vec<PathBuf> = Vec::new();
     let mut voice = req.voice.clone();
     let mut first_video = None;
@@ -911,8 +912,10 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
         .enumerate()
         .map(|(i, &s)| (s, starts.get(i + 1).copied().unwrap_or(total)))
         .collect();
+    let said = finding::timeline(&transcript, &p);
+    let find = job.req.find && !synced_picture;
     if job.req.picture_style.is_none() {
-        explainer_picture_style(&mut p, !visual_ids.is_empty());
+        explainer_picture_style(&mut p, &said, total, !visual_ids.is_empty() && !find)?;
     }
     if job.req.picture_style.is_some() {
         let sentences =
@@ -936,10 +939,8 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
         let topic = lines.first().map_or("", |line| line.text);
         slots.extend(job.pictures(&dir, &mut p, &lines[supplied..], topic, progress)?);
         // A failed line keeps the large caption on a slate; later pictures keep their own times.
-        explainer_picture_style(
-            &mut p,
-            !slots.is_empty() && slots.iter().all(Option::is_some),
-        );
+        let all = !slots.is_empty() && slots.iter().all(Option::is_some);
+        explainer_picture_style(&mut p, &said, total, all)?;
         for (index, (line, slot)) in lines.iter().zip(&slots).enumerate() {
             if let Some(id) = slot {
                 lay_explainer_visuals(
@@ -947,7 +948,7 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
                     std::slice::from_ref(id),
                     &[(line.start, line.end)],
                     job.req.motion,
-                    Some(index),
+                    Some((index, "broll")),
                 )?;
             }
         }
@@ -958,12 +959,32 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
                 .review
                 .push("VeeCut found no sentences in the narration, so it made no pictures.".into());
         }
+    } else if find {
+        // The person's own come first, one for each sentence.
+        let own = visual_ids.len().min(shots.len());
+        for (index, (id, shot)) in visual_ids.iter().zip(&shots).enumerate() {
+            let id = std::slice::from_ref(id);
+            let timed = Some((index, "broll"));
+            lay_explainer_visuals(&mut p, id, &[*shot], job.req.motion, timed)?;
+        }
+        let share = Share {
+            after: if own > 0 { shots[own - 1].1 } else { 0.0 },
+            ..Share::WORDS
+        };
+        progress("Finding footage for the pictures");
+        let places = finding::places(&said, total, share);
+        let motion = job.req.motion;
+        let gate = || job.gate();
+        let made = finding::illustrate(job.ws, &dir, &mut p, places, motion, progress, &gate)?;
+        finding::report(&mut job.report, &made.found, made.unanswered, made.warnings);
+        if own == 0 && made.items.is_empty() {
+            job.report.check(NO_PICTURES, Fix::Pictures);
+        } else {
+            below_pictures(&mut p.captions);
+        }
     } else if visual_ids.is_empty() {
         // The words are the picture.
-        job.report.check(
-            "There are no pictures yet, so the captions carry the video. Add some for more to look at.",
-            Fix::Pictures,
-        );
+        job.report.check(NO_PICTURES, Fix::Pictures);
     } else if synced_picture {
         lay_explainer_synced_video(&mut p, &visual_ids[0], &plan.keep, job.req.motion)?;
         job.report
@@ -1000,10 +1021,27 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
     job.finish(&dir, &mut p, progress)
 }
 
-fn explainer_picture_style(p: &mut Project, has_visuals: bool) {
+const NO_PICTURES: &str =
+    "There are no pictures yet, so the captions carry the video. Add some for more to look at.";
+
+/// Makes room for pictures in a faceless video that had none: its large words go below the middle,
+/// where the thing is, and are a little smaller.
+pub(crate) fn below_pictures(captions: &mut CaptionStyle) {
+    captions.position = 0.68;
+    captions.size *= 0.75;
+}
+
+/// How the words look, and what is behind them, with a picture for all of it or not.
+fn explainer_picture_style(
+    p: &mut Project,
+    said: &Transcript,
+    total: f64,
+    has_visuals: bool,
+) -> Result<()> {
     if !has_visuals {
-        // Clear blackdetect's 10% threshold even between caption pages.
-        p.canvas.background = crate::project::Color::rgb(40, 48, 64);
+        let words: Vec<&str> = said.words.iter().map(|word| word.text.as_str()).collect();
+        let starts: Vec<f64> = said.sentences().iter().map(|s| s.start).collect();
+        scenery::lay(p, &words, &starts, total)?;
         // One to three big words. Narrow letters are the largest that fit; `captions::settle` finds
         // the size at which the longest words still do.
         let wide = p.canvas.width > p.canvas.height;
@@ -1020,6 +1058,7 @@ fn explainer_picture_style(p: &mut Project, has_visuals: bool) {
     } else if p.canvas.width > p.canvas.height && p.captions.position < 0.4 {
         p.captions.position = 0.8;
     }
+    Ok(())
 }
 
 fn check_visuals(job: &mut Job, reviews: Vec<(String, Fix)>) {
@@ -1203,14 +1242,15 @@ fn lay_explainer_synced_video(
     Ok(())
 }
 
-/// Fill main-track sentences, or timed B-roll starting with the supplied shot index.
+/// Fill main-track sentences, or lay timed pictures on an overlay track, starting with the
+/// supplied shot index. Returns the new items.
 pub(super) fn lay_explainer_visuals(
     p: &mut Project,
     visuals: &[String],
     shots: &[(f64, f64)],
     motion: Option<super::ExplainerMotion>,
-    timed_shot: Option<usize>,
-) -> Result<()> {
+    timed_shot: Option<(usize, &str)>,
+) -> Result<Vec<String>> {
     use super::ExplainerMotion;
 
     if visuals.is_empty() {
@@ -1246,7 +1286,7 @@ pub(super) fn lay_explainer_visuals(
                 let canvas = p.canvas.width as f32 / p.canvas.height as f32;
                 let dx = room * (canvas / source).min(1.0);
                 let dy = room * (source / canvas).min(1.0);
-                let direction = if (n + timed_shot.unwrap_or(0)).is_multiple_of(2) {
+                let direction = if (n + timed_shot.map_or(0, |(shot, _)| shot)).is_multiple_of(2) {
                     1.0
                 } else {
                     -1.0
@@ -1291,14 +1331,7 @@ pub(super) fn lay_explainer_visuals(
             }
             edits.push(Op::AddClip {
                 asset: asset.id.clone(),
-                track: Some(
-                    if timed_shot.is_some() {
-                        "broll"
-                    } else {
-                        "main"
-                    }
-                    .into(),
-                ),
+                track: Some(timed_shot.map_or("main", |(_, track)| track).into()),
                 start: timed_shot.map(|_| start + elapsed),
                 index: None,
                 src_in: cursor[k],
@@ -1325,7 +1358,8 @@ pub(super) fn lay_explainer_visuals(
         }
     }
     let added = ops::apply_all(p, &edits)?;
-    for (id, camera) in added.iter().flat_map(|op| &op.items).zip(motions) {
+    let items: Vec<String> = added.into_iter().flat_map(|op| op.items).collect();
+    for (id, camera) in items.iter().zip(motions) {
         ops::apply(
             p,
             &Op::Patch {
@@ -1334,14 +1368,14 @@ pub(super) fn lay_explainer_visuals(
             },
         )?;
     }
-    Ok(())
+    Ok(items)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ops::apply;
-    use crate::project::{Asset, Canvas, ItemBody};
+    use crate::project::{Asset, Canvas, ItemBody, SCENERY};
     use crate::transcript::TranscriptWord;
 
     #[test]
@@ -1350,10 +1384,12 @@ mod tests {
         lay_voice(&mut p, "voice", &[(0.0, 10.0)]).unwrap();
         let slots = [Some("still".to_string()), None, Some("short".to_string())];
         let shots = [(0.0, 2.0), (2.0, 6.0), (6.0, 10.0)];
-        explainer_picture_style(&mut p, slots.iter().all(Option::is_some));
+        let all = slots.iter().all(Option::is_some);
+        explainer_picture_style(&mut p, &spoken(), 10.0, all).unwrap();
         for (index, (slot, &shot)) in slots.iter().zip(&shots).enumerate() {
             if let Some(id) = slot {
-                lay_explainer_visuals(&mut p, std::slice::from_ref(id), &[shot], None, Some(index))
+                let timed = Some((index, "broll"));
+                lay_explainer_visuals(&mut p, std::slice::from_ref(id), &[shot], None, timed)
                     .unwrap();
             }
         }
@@ -1382,7 +1418,7 @@ mod tests {
                 &["still".into()],
                 &[(start, start + 3.0)],
                 Some(super::super::ExplainerMotion::Glide),
-                Some(index),
+                Some((index, "broll")),
             )
             .unwrap();
         }
@@ -1393,6 +1429,24 @@ mod tests {
         assert_eq!(first.from_focus, second.to_focus);
         assert_eq!(first.to_focus, second.from_focus);
         assert!(first.smooth && second.smooth);
+    }
+
+    fn spoken() -> Transcript {
+        let words = ["Keys", "stay", "here.", "Phones", "too."];
+        Transcript {
+            asset: "voice".into(),
+            provider: "test".into(),
+            language: None,
+            duration: 10.0,
+            words: (words.iter().enumerate())
+                .map(|(i, text)| TranscriptWord {
+                    text: (*text).into(),
+                    start: i as f64 * 2.0,
+                    end: i as f64 * 2.0 + 1.9,
+                    confidence: None,
+                })
+                .collect(),
+        }
     }
 
     fn explainer_project(video_duration: f64) -> Project {
@@ -1635,16 +1689,11 @@ mod tests {
     }
 
     #[test]
-    fn explainer_caption_picture_uses_nonblack_background_and_large_centered_words() {
+    fn words_without_pictures_are_large_in_the_middle_of_a_moving_background() {
         let mut p = explainer_project(1.0);
         p.captions.mode = CaptionMode::Off;
-        explainer_picture_style(&mut p, false);
-        let bg = p.canvas.background;
-        let luma = 0.2126 * bg.r as f64 + 0.7152 * bg.g as f64 + 0.0722 * bg.b as f64;
-        assert!(
-            luma > 255.0 * 0.1,
-            "background must clear QA's black threshold"
-        );
+        explainer_picture_style(&mut p, &spoken(), 10.0, false).unwrap();
+        assert!(p.track(SCENERY).unwrap().locked);
         assert_eq!(p.captions.position, 0.5);
         assert!(p.captions.size >= 0.08);
         assert_eq!(p.captions.max_words, 3);
@@ -1656,10 +1705,10 @@ mod tests {
         let mut p = explainer_project(1.0);
         p.canvas = Canvas::landscape();
         p.captions.position = 0.25;
-        explainer_picture_style(&mut p, true);
+        explainer_picture_style(&mut p, &spoken(), 10.0, true).unwrap();
         assert_eq!(p.captions.position, 0.8);
         p.captions.position = 0.65;
-        explainer_picture_style(&mut p, true);
+        explainer_picture_style(&mut p, &spoken(), 10.0, true).unwrap();
         assert_eq!(
             p.captions.position, 0.65,
             "keep already safe style position"

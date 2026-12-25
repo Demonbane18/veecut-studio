@@ -1716,11 +1716,47 @@ All changes use ops, and preview/export share the Rust transform. Character gene
 external renderers and depth/parallax models are outside this recipe.
 
 In Studio the box of the start screen takes the same request: a script or a narration, pictures and
-clips, a song, a voice, and More for the shape, style and movement. A script with **Find free
-ones** runs the Documentary recipe with `find` in the shape of a faceless video, because this
-recipe does not search. To see the start screen without starting anything, run
+clips, a song, a voice, and More for the shape, style and movement. **Find free ones** sets `find`:
+the person's own pictures go to the first sentences, and `recipes/finding.rs` looks for the rest. To see the start screen without starting anything, run
 `VEECUT_STUDIO_SHOTS=<empty-dir> VEECUT_STUDIO_NEW_KIND=auto veecut --workspace <ws> studio`; a kind
 such as `explainer` instead of `auto` chooses it.
+
+#### The background without pictures (`recipes/scenery.rs`)
+
+`scenery::lay` gives a voice without pictures something to stand on: `canvas.backdrop` runs from one dark
+color to another, and the overlay track `project::SCENERY` (`background`, locked) has three ellipses
+with a `frame` of the whole canvas, sized and moved by their keys, so nothing counts them as taken
+space. The far, middle and near disc go on to another of five arrangements when a sentence begins
+(at most every 2.2 s), the near one farther and faster, and drift in between, so no second stands
+still. `subjects::topic` picks one of nine palettes by the things that are named; the letters of the
+script pick the first arrangement, and the palette when nothing is named. The track is drawn only
+where no main clip plays and while the backdrop is a gradient, has no length (`Project::duration`
+leaves it out), records no click target, and its shapes are round in every canvas.
+Three flat shapes cost far less time and room than a light effect: 22 s in 1080x1920 is about 1.8 MB.
+
+#### What to search for (`recipes/subjects.rs`, `recipes/finding.rs`)
+
+`subjects(words)` lists what is named that a picture can show, without a model: everyday things from
+`THINGS` in English and Tagalog with what to search for ("susi" is "key ring"), names by their capital
+letters, and other words that stand where a noun stands and are no verb, time, amount or idea. In
+Taglish an unlisted word counts only when it is spelled as Tagalog never is. A name or a thing of the sky
+that comes back anchors plain nouns ("moon craters"); a short script without one has no anchor. Each
+subject has one or two searches, best first, and an everyday thing or a name of several words also
+the article of the English Wikipedia about it: `footage::of_articles` gets the first picture of all of them in
+two calls, which is quicker than searches and shows the thing itself. Whoever adds a row to `THINGS` looks at
+that picture first, and leaves the article out where it is a drawing, a painting or a collage.
+
+`finding::places` gives each its stretch: the first of a sentence from the sentence's start, the next
+from its own word, at least 0.5 s and at most 4.5 s. `Finder` asks nothing twice, 24 searches at most per
+video, leaves a site out after a rate limit, two timeouts or three other failures in a row, and
+waits and asks again when the connection itself was gone. A title has to name the thing, `UNFIT` words
+(charts, leaflets, awards), museum pieces for everyday things and unsafe titles are out, and short
+titles and upright pictures come first. `illustrate` downloads the best one for each place and lays it
+on an overlay track for that stretch only; what nobody found a picture for keeps its words on the
+background. Once there are pictures, `below_pictures` puts the words below the middle and makes them
+a quarter smaller. The action `find_pictures` does the same for an edit that is there already; with a
+speaker on camera it leaves the first 3 s and 3 s between pictures to them. Nothing is searched for unless `find`
+or that action asks.
 
 #### Missing pictures
 
@@ -1801,16 +1837,16 @@ optional lyrics and a song without supplied footage.
   archive made it up (`IMG_0130`, long numbers); then it is the kind and the day, "Vlog, Dec 25".
 - Cut edges: `edges::settle` looks at the picture around each edge and takes cards, dips to black
   and other shots out of the breath. Stretches under 0.3 s without a word go.
-- Documentary find: an acronym spoken once (SLS) can be the subject; every query keeps one subject
-  anchor and a result title must contain it as a whole word. Providers try medium/smaller renditions
-  first and skip known over-cap files.
+- Finding pictures: see [What to search for](#what-to-search-for-recipessubjectsrs-recipesfindingrs).
+  Providers try medium/smaller renditions first and skip known over-cap files.
 - Rights: `Workspace::add_asset` imports an adjacent `<file>.source.json` into `project.sources`
   (approval reset: it is project-local), so credits and the final-render gate follow fetched files
   into any recipe; Studio and `cutout --world` persist those sources with the assets.
 - Explainer: glide starts at 1.06x and keeps focus endpoints inside 80% of the initial pan room, so
   the cover crop never clamps mid-shot. Crops discarding over 30% of a picture are named in review
   with a `fit: contain` patch. Headings attach to the shot where the narration says them (in order);
-  unmatched lines go to review. Voice-only edits show one to three large words in Anton, in one size, on a slate background.
+  unmatched lines go to review. Voice-only edits show one to three large words in Anton, in one
+  size, on the moving background of `recipes/scenery.rs`.
   16:9 explainers default captions to 0.8. A sole narration video keeps picture and voice on the
   same source cuts. Every visual is probed before the project is created.
 
@@ -1970,11 +2006,11 @@ Defaults to 16:9. Cuts pauses and mistakes like the talking-head recipes and cro
 plans beats on word onsets: runs of about 4 s of pictures (0.6 to 1.5 s each, aim 0.95; past 180 s the
 body after the first 10 s uses 1.2 to 2.0, aim 1.6) between face beats of 1.2 to 2.5 s (aim 1.8). It
 opens on pictures and never places two face beats in a row; without material the face stays on screen.
-`--broll` files come first; `find` searches one query per run (the run's own name or concrete word,
-anchored to `topic_terms`: concrete words said at least twice, names weighted), keeps results whose
-title shares a five-letter stem with the query and has no `UNSAFE_WORDS` stem, skips flagged candidates,
-prefers video, takes at most 2 files per run and 12 per edit, and leaves out a provider after its second
-failure. Video pictures start at `past_opening` (max of 10 % and min(10 s, 25 %)) and `lit_start` steps
+`--broll` files come first; `find` looks for what each other run names (see below), prefers video and
+takes at most 2 files per run. A found file is only shown in its own run, one still for as long as
+the run needs it. A run without one belongs to the speaker, or in a script to the moving background.
+A script whose pictures are all looked for has a run for each thing it names (`named_beats`).
+Video pictures start at `past_opening` (max of 10 % and min(10 s, 25 %)) and `lit_start` steps
 past starts whose middle frame is 95 % under 10 % luma. Each picture is an overlay clip on `broll`, muted, with a
 `grade` chosen from the line's words (warm, mono, cold, teal) or an eight-step rotation (natural 3, teal 2,
 mono 2, warm 1), halftone 0.22 on non-mono stills, vignette 0.35 natural or 0.25, and a Ken Burns push of

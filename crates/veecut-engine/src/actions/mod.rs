@@ -21,6 +21,7 @@ mod loudness;
 mod near;
 mod parts;
 mod picture;
+mod pictures;
 mod place;
 mod said;
 mod shorter;
@@ -52,6 +53,7 @@ pub use downloads::{Download, Model, agree, download_first};
 pub use inputs::{check, parse_seconds};
 pub use loudness::measure;
 pub use near::{Closest, closest};
+pub use pictures::without_pictures;
 pub use spoken::{Spoken, cut, regroup_captions, restyle_captions, spoken};
 pub use suggest::suggest;
 pub use understand::{understand, understand_with};
@@ -249,6 +251,11 @@ pub fn find(id: &str) -> Option<&'static Action> {
     all().iter().find(|action| action.id == id)
 }
 
+/// Whether an action asks a site on the web for something. Every other one stays on this computer.
+pub fn goes_online(action: &str) -> bool {
+    action == "find_pictures"
+}
+
 /// A run in progress: the working copy and what to report about it.
 struct Edit<'a> {
     scene: &'a Scene<'a>,
@@ -355,6 +362,7 @@ fn run_after(
         "save_sound" => voice::save(&mut edit),
         "picture_here" => picture::here(&mut edit),
         "add_broll" => picture::broll(&mut edit),
+        "find_pictures" => pictures::find(&mut edit),
         "hide_this" => picture::hide(&mut edit),
         "blur_background" => background::blur(&mut edit),
         "remove_background" => background::remove(&mut edit),

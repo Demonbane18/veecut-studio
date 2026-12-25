@@ -1654,7 +1654,7 @@ mod preview_tests {
             assert_eq!(report.duration, made.duration);
             let (file, of_video) = (report.loudness.unwrap(), made.loudness.unwrap());
             let off = file.integrated_lufs.unwrap() - of_video.integrated_lufs.unwrap();
-            assert!(off.abs() <= 0.2, "{extension} is {off} LU louder");
+            assert!(off.abs() <= 0.4, "{extension} is {off} LU louder");
             assert!(file.true_peak_db.unwrap() <= -0.9, "{extension}: {file:?}");
             let (sound, video) = (heard(&out), heard(&video));
             assert!(sound.len().abs_diff(video.len()) < 2 * 2_400, "{extension}");

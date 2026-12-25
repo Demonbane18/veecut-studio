@@ -1377,6 +1377,20 @@ mod tests {
             on_screen(self.picture(), area).center()
         }
 
+        /// Two clicks at `at`, however long a slow computer takes for them.
+        fn double_click(&mut self, at: Pos2) {
+            let delay = |ctx: &egui::Context, seconds| {
+                ctx.options_mut(|options| {
+                    let input = &mut options.input_options;
+                    std::mem::replace(&mut input.max_double_click_delay, seconds)
+                })
+            };
+            let usual = delay(&self.rig.ctx, 60.0);
+            self.drag(at, Vec2::ZERO);
+            self.drag(at, Vec2::ZERO);
+            delay(&self.rig.ctx, usual);
+        }
+
         /// Presses at `from`, moves by `by` and lets go.
         fn drag(&mut self, from: Pos2, by: Vec2) {
             self.rig.pointer(from, Some(true));
@@ -1444,8 +1458,7 @@ mod tests {
         // still selects what it landed on.
         let at = editor.spot("title");
         let before = editor.picture();
-        editor.drag(at, Vec2::ZERO);
-        editor.drag(at, Vec2::ZERO);
+        editor.double_click(at);
         editor.rig.frame(vec![]);
         editor.rig.frame(vec![]);
         assert!(editor.typing());
@@ -1468,8 +1481,7 @@ mod tests {
         // Done ends it too, also with several lines.
         editor.rig.settle();
         let at = editor.spot("title");
-        editor.drag(at, Vec2::ZERO);
-        editor.drag(at, Vec2::ZERO);
+        editor.double_click(at);
         editor.rig.frame(vec![]);
         editor.rig.frame(vec![]);
         for words in ["Isa", "Dalawa", "Tatlo"] {

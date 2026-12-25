@@ -2681,7 +2681,7 @@ mod tests {
             cmd.args(["-f", "lavfi", "-i", &picture]);
         }
         cmd.args(["-filter_complex", &format!("concat=n=3{more}")]);
-        cmd.args(["-fps_mode", "vfr", "-pix_fmt", "yuv420p"]);
+        cmd.args(["-y", "-fps_mode", "vfr", "-pix_fmt", "yuv420p"]);
         media::run(cmd.arg(&file)).unwrap();
         let mut p = still(dir, (64, 64), &RgbaImage::new(64, 64));
         (p.assets[0].path, p.assets[0].kind) = (file, AssetKind::Video);

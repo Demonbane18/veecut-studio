@@ -13,8 +13,8 @@ It runs on your own machine, so there is no account and no watermark. Drop in a 
 
 ## Get it
 
-1. Install FFmpeg, the free tool VeeCut uses to open and save video. On a Mac: `brew install ffmpeg` (with [Homebrew](https://brew.sh)). On Windows: `winget install Gyan.FFmpeg`.
-2. [Download VeeCut](https://github.com/Demonbane18/veecut-studio/releases/latest), unzip it and open it. The first time, [your Mac asks you to allow it](docs/install.md#download-for-apple-silicon). On [Windows](docs/install.md#windows) you start it from PowerShell.
+1. [Download VeeCut](https://github.com/Demonbane18/veecut-studio/releases/latest), unzip it and open it. The first time, [your Mac asks you to allow it](docs/install.md#download-for-apple-silicon). On [Windows](docs/install.md#windows) you start it from PowerShell.
+2. If VeeCut says that ffmpeg is missing, press **Get it**. That is the free tool that opens and saves video, about 60 MB on a Mac.
 3. Press **Try the sample**, then **Make a first cut**. Next, drop in a video of your own.
 
 ## Say what should change

@@ -27,6 +27,7 @@ Studio starts no agent and asks Higgsfield, Pexels or Groq nothing until you con
 
 ## What VeeCut downloads
 
+- FFmpeg, when you press **Get it** or run `veecut doctor --ffmpeg`: for a Mac from [Martin Riedl's build server](https://ffmpeg.martin-riedl.de), for Windows from [Gyan Doshi's builds](https://github.com/GyanD/codexffmpeg) on GitHub. VeeCut checks each file against a checksum it carries
 - the speech model (574 MB) and the cut-out model (about 26 MB), the first time each is needed
 - the voices, only after you agreed (an agent VeeCut starts cannot agree for you): 68 MB for English, 2.0 GB for Filipino and seven more languages. The second one includes llama.cpp's `llama-server`, the program that runs them. It answers only VeeCut and stops when the voice-over is done
 - the skills catalog from GitHub, once a day; `auto_sync_hours = 0` under `[skills]` in `~/.veecut/config.toml` turns that off

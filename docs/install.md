@@ -2,15 +2,15 @@
 
 VeeCut is tested on Macs with Apple silicon. Windows (x64) is early. There is no Linux download, but you can [build it from source](#install-from-source).
 
-It needs FFmpeg 5.1 or newer, with ffprobe, which you install yourself. If FFmpeg is missing, the app says so and copies the command that installs it.
+VeeCut opens and saves video with FFmpeg 5.1 or newer. If your computer has none, or an old one, the app offers to get one that only VeeCut uses. `veecut doctor --ffmpeg` does the same in a terminal.
 
 These pages describe the newest code. The [changelog](../CHANGELOG.md) lists under Unreleased what is not in a download yet.
 
 ## Download for Apple silicon
 
-1. Install FFmpeg: `brew install ffmpeg`. If your Mac does not know `brew`, get [Homebrew](https://brew.sh) first.
-2. Download [`veecut-macos-arm64.zip`](https://github.com/Demonbane18/veecut-studio/releases/latest/download/veecut-macos-arm64.zip) from the [newest release](https://github.com/Demonbane18/veecut-studio/releases/latest) and unzip it.
-3. Move `VeeCut Studio.app` to Applications and open it. Your projects go in `~/Movies/VeeCut`.
+1. Download [`veecut-macos-arm64.zip`](https://github.com/Demonbane18/veecut-studio/releases/latest/download/veecut-macos-arm64.zip) from the [newest release](https://github.com/Demonbane18/veecut-studio/releases/latest) and unzip it.
+2. Move `VeeCut Studio.app` to Applications and open it. Your projects go in `~/Movies/VeeCut`.
+3. If the start screen says that FFmpeg is missing, press **Get it**. If you use [Homebrew](https://brew.sh), `brew install ffmpeg` works too.
 
 **If your Mac blocks it:** the app is not notarized by Apple. Try to open it once, then press **Open Anyway** in **System Settings > Privacy & Security**. If you trust the download, you can also run this in the unzipped folder before you move the app:
 
@@ -35,14 +35,15 @@ CI builds VeeCut and runs every test on macOS, Ubuntu and Windows (x64).
 
 ## Windows
 
-1. Install FFmpeg: `winget install Gyan.FFmpeg`. Then open a new terminal.
-2. Download [`veecut-windows-x64.zip`](https://github.com/Demonbane18/veecut-studio/releases/latest/download/veecut-windows-x64.zip) and unzip it.
-3. Open PowerShell in that folder, make a workspace and start the editor:
+1. Download [`veecut-windows-x64.zip`](https://github.com/Demonbane18/veecut-studio/releases/latest/download/veecut-windows-x64.zip) and unzip it.
+2. Open PowerShell in that folder, make a workspace and start the editor:
 
 ```powershell
 .\veecut.exe init "$HOME\Videos\VeeCut"
 .\veecut.exe --workspace "$HOME\Videos\VeeCut" studio
 ```
+
+3. If the start screen says that FFmpeg is missing, press **Get it**, or install it yourself with `winget install Gyan.FFmpeg`.
 
 `veecut.exe` is not signed, so SmartScreen may warn the first time. `.\veecut.exe doctor` shows what is ready and what is missing.
 
@@ -63,12 +64,13 @@ VeeCut fetches these once, the first time you use what needs them, and then work
 
 | For | Size |
 | --- | --- |
+| FFmpeg, if your computer has none | 58 MB, 120 MB on Windows |
 | Hearing what is said, for cuts and captions | 574 MB |
 | AI voices in English | 68 MB |
 | AI voices in Filipino, Taglish and seven more languages | 2.0 GB |
 | Finding a person, to blur or remove the background | 26 MB |
 
-They go to `~/.veecut`. VeeCut asks before it downloads a voice.
+They go to `~/.veecut`. VeeCut asks before it downloads FFmpeg or a voice.
 
 ## Install with a coding agent
 
@@ -114,7 +116,7 @@ anything.
 
 ## Install from source
 
-Install Rust 1.95 or newer, FFmpeg, CMake and a C++ compiler. On Ubuntu, install `clang`, `libclang-dev`, `pkg-config` and `libasound2-dev` as well.
+Install Rust 1.95 or newer, FFmpeg (the tests need it), CMake and a C++ compiler. On Ubuntu, install `clang`, `libclang-dev`, `pkg-config` and `libasound2-dev` as well.
 
 ```sh
 git clone https://github.com/Demonbane18/veecut-studio
@@ -152,7 +154,7 @@ Those ZIPs also hold `THIRD_PARTY_NOTICES`, the licences of everything built int
 
 `veecut doctor` checks FFmpeg, speech to text, the agents you connected and the skills catalog. It changes nothing. For Claude Code and Codex it tells a signed-out account from a broken configuration.
 
-VeeCut looks for FFmpeg on your `PATH` and in the usual install folders. To use another one, set `VEECUT_FFMPEG` and `VEECUT_FFPROBE`.
+VeeCut looks for FFmpeg on your `PATH`, in the usual install folders and then for the one it got itself, in `~/.veecut/tools`. To use another one, set `VEECUT_FFMPEG` and `VEECUT_FFPROBE`.
 
 ## Speech to text
 

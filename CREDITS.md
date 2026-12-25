@@ -173,7 +173,7 @@ Licenses as reported by `cargo metadata --format-version 1`.
 
 ## Not bundled
 
-ffmpeg and ffprobe are separate programs that you install yourself. VeeCut runs them and does not ship them; they come under their own license, which depends on how your build was made. Whisper models are downloaded on first use from the whisper.cpp model repository on Hugging Face into `~/.veecut/models`.
+ffmpeg and ffprobe are separate programs that VeeCut runs and does not ship. You install them yourself, or VeeCut downloads them when you ask it to: for a Mac the builds of [Martin Riedl](https://ffmpeg.martin-riedl.de), for Windows the essentials build of [Gyan Doshi](https://www.gyan.dev/ffmpeg/builds/), both of FFmpeg 9.1 under the GPL, version 3. Their sources are at [ffmpeg.org](https://ffmpeg.org/download.html). Whisper models are downloaded on first use from the whisper.cpp model repository on Hugging Face into `~/.veecut/models`.
 
 ## Found footage
 

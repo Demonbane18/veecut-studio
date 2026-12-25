@@ -2501,6 +2501,7 @@ mod tests {
         assert_eq!(read_words(&file).unwrap(), sung);
     }
 
+    #[cfg(unix)]
     #[test]
     fn words_never_come_from_a_hidden_file_or_through_a_link_out_of_the_workspace() {
         use std::os::unix::fs::symlink;

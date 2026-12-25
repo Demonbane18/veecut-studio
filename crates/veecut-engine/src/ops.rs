@@ -759,7 +759,8 @@ pub(crate) fn end_without_music(p: &Project) -> f64 {
         let asset = item.clip().and_then(|clip| p.asset(&clip.asset));
         asset.is_some_and(|asset| asset.role == AssetRole::Music)
     };
-    (p.tracks.iter().flat_map(|track| &track.items))
+    (p.tracks.iter().filter(|track| track.id != SCENERY))
+        .flat_map(|track| &track.items)
         .filter(|item| !music(item))
         .map(Item::end)
         .fold(0.0, f64::max)

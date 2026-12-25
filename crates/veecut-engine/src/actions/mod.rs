@@ -25,6 +25,7 @@ mod parts;
 mod picture;
 mod pictures;
 mod place;
+mod reading;
 mod said;
 mod shorter;
 mod sound;
@@ -375,6 +376,8 @@ fn run_after(
         "remove_music" => sound::remove_music(&mut edit),
         "add_sounds" => sound::add_sounds(&mut edit),
         "voice_over" => voice::voice_over(&mut edit),
+        "change_voice" => reading::change_voice(&mut edit),
+        "say_instead" => reading::say_instead(&mut edit),
         "clean_voice" => voice::clean(&mut edit),
         "voice_effect" => voice::effect(&mut edit),
         "volume" => voice::volume(&mut edit),

@@ -61,7 +61,7 @@ fn score(file: &str, inputs: bool, scene: &Scene) -> (Vec<String>, f64, f64) {
         }
         acted += usize::from(found != "-");
         wanted += usize::from(expected != "-");
-        if found == expected {
+        if means(&found, &expected) {
             right += usize::from(expected != "-");
         } else {
             wrong.push(format!(
@@ -74,6 +74,20 @@ fn score(file: &str, inputs: bool, scene: &Scene) -> (Vec<String>, f64, f64) {
         right as f64 / f64::from(acted.max(1) as u32),
         right as f64 / f64::from(wanted.max(1) as u32),
     )
+}
+
+/// Whether two readings are the same. Times count from the length of the sample recording, which
+/// some versions of ffmpeg make two frames longer.
+fn means(found: &str, expected: &str) -> bool {
+    let near = |(found, expected): (&str, &str)| {
+        let number = |word: &str| word.rsplit('=').next()?.parse::<f64>().ok();
+        let name = |word: &str| word.split('=').next().map(str::to_owned);
+        found == expected
+            || name(found) == name(expected)
+                && matches!((number(found), number(expected)), (Some(a), Some(b)) if (a - b).abs() < 0.1)
+    };
+    let (found, expected) = (found.split(' '), expected.split(' '));
+    found.clone().count() == expected.clone().count() && found.zip(expected).all(near)
 }
 
 #[test]

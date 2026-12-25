@@ -417,18 +417,17 @@ pub(super) fn end_card(edit: &mut Edit) -> Result<Report> {
     }
     replace(edit, old)?;
     edit.find_faces()?;
-    let mut start = (end - lasts).max(0.0);
-    // After the caption that is there, when that is soon over.
-    let pages = crate::captions::current(&edit.p).iter();
-    let mut there = pages.filter(|page| page.start < start && page.end() > start + 0.1);
-    if let Some(page) = there
-        .next()
-        .filter(|page| page.end() < start + 0.35 * lasts)
-    {
-        start = page.end();
-    }
-    let lasts = end - start;
     let mut graphics = edit.graphics();
+    let start = (end - lasts).max(0.0);
+    // After the caption that is there, when that is soon over. It is on for a moment longer than
+    // its words.
+    let mut pages = graphics.caption_placements(&edit.p).into_iter();
+    let there = pages.find(|page| page.start < start && page.end > start);
+    let over = there.map(|page| page.end);
+    let start = over
+        .filter(|over| *over < start + 0.35 * lasts)
+        .unwrap_or(start);
+    let lasts = end - start;
     let mut said = |p: &Project| -> Vec<Rect> {
         let pages = graphics.caption_placements(p).into_iter();
         let pages = pages.filter(|page| page.end > start + 0.2);
@@ -457,9 +456,8 @@ pub(super) fn end_card(edit: &mut Edit) -> Result<Report> {
     let mut detail = format!("last {}", super::seconds(lasts));
     if said(&edit.p) != before {
         // There is no room for both, and the card has the last word.
-        crate::captions::rework(&mut edit.p, |from, _| {
-            (from >= start - 0.05).then_some(None)
-        });
+        let tail = crate::captions::TAIL;
+        crate::captions::rework(&mut edit.p, |_, to| (to > start - tail).then_some(None));
         detail.push_str(", without captions");
     }
     Ok((

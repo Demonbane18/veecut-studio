@@ -25,3 +25,4 @@ developer-vault/
 !/looks/*/sounds/*.wav
 # Exception: the sample recording's bundled voice (crates/veecut-engine/src/recipes/sample.rs).
 !/crates/veecut-engine/assets/sample/voice.m4a
+__pycache__/

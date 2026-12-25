@@ -13,6 +13,7 @@ use anyhow::{Result, bail};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::analyze;
 use crate::generate::Stop;
 use crate::media;
 use crate::transcript::Transcript;
@@ -104,6 +105,9 @@ pub fn transcribe(
             cancel,
         )?,
     };
+    for word in &mut transcript.words {
+        word.end = word.end.min(word.start + analyze::longest_word(&word.text));
+    }
     transcript.asset = asset_id.to_string();
     transcript.duration = transcript.duration.max(info.duration);
     if transcript.words.is_empty() {

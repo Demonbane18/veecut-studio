@@ -18,7 +18,7 @@ pub mod sample;
 mod scenery;
 pub(crate) mod speaker;
 mod speech;
-mod subjects;
+pub(crate) mod subjects;
 pub(crate) mod writing;
 pub(crate) use beat::cut_twice_as_often;
 pub use choose::{Missing, Need, choose, folder, quoted, quoted_path};
@@ -34,6 +34,7 @@ pub(crate) use scenery::lay as lay_scenery;
 pub(crate) use speaker::{SOFT, aimed_by_hand, follow, note_people, punched, unsure_note};
 pub(crate) use speech::{Camera, below_pictures, line_up, punch_between, speed_label, speed_place};
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -706,6 +707,7 @@ impl Job<'_> {
     ) -> Result<()> {
         self.gate()?;
         aim_clips_at_faces(project);
+        faces::keep_whole(project, &[])?;
         if let Some(name) = self.req.skill.clone() {
             let skill_dir = skill_look_dir(self.ws, &name)?;
             let n = crate::look::apply(
@@ -753,6 +755,7 @@ impl Job<'_> {
             other.canvas.width = flip.width;
             other.canvas.height = flip.height;
             follow(&mut other, &[])?;
+            faces::keep_whole(&mut other, &[])?;
             let stem = out
                 .file_stem()
                 .unwrap_or_default()
@@ -895,19 +898,11 @@ pub(crate) fn aim_clips_at_faces(project: &mut Project) {
         let Some(clip) = item.clip_mut() else {
             continue;
         };
-        let (Some(track), Some(_)) = (faces.get(&clip.asset), clip.focus) else {
+        let track = clip.focus.and(faces_of(&faces, &cameras, clip, len));
+        let Some(track) = track else {
             continue;
         };
         let (src_in, speed) = (clip.src_in, clip.speed);
-        let camera = cameras.get(&clip.asset);
-        let turn = camera.and_then(|camera| camera.turn(src_in + len * speed / 2.0));
-        let track = match turn {
-            Some(turn) => {
-                let from = track.partition_point(|face| face.t < turn.from);
-                &track[from..track.partition_point(|face| face.t < turn.to).max(from)]
-            }
-            None => track,
-        };
         if let Some(f) = face_between(track, src_in, src_in + len * speed) {
             clip.focus = Some(f);
         }
@@ -918,6 +913,25 @@ pub(crate) fn aim_clips_at_faces(project: &mut Project) {
             }
         }
     }
+}
+
+/// The faces that count for a clip `len` seconds long: those of whoever speaks in it.
+fn faces_of<'f>(
+    faces: &'f BTreeMap<String, Vec<FaceSample>>,
+    cameras: &BTreeMap<String, crate::project::Camera>,
+    clip: &crate::project::Clip,
+    len: f64,
+) -> Option<&'f [FaceSample]> {
+    let track = faces.get(&clip.asset)?;
+    let camera = cameras.get(&clip.asset);
+    let turn = camera.and_then(|camera| camera.turn(clip.src_in + len * clip.speed / 2.0));
+    Some(match turn {
+        Some(turn) => {
+            let from = track.partition_point(|face| face.t < turn.from);
+            &track[from..track.partition_point(|face| face.t < turn.to).max(from)]
+        }
+        None => track,
+    })
 }
 
 /// Face samples farther than this from a stretch (seconds) no longer say where the face is.
@@ -1016,7 +1030,7 @@ fn heard_key(recording: &Recording, opts: &TranscribeOptions) -> Result<String> 
     use sha2::{Digest, Sha256};
     /// Raise it when words or their times are worked out another way, so that old ones are not used
     /// again.
-    const HEARD: u32 = 3;
+    const HEARD: u32 = 4;
     let mut hash = Sha256::new();
     hash.update(serde_json::to_vec(&(
         HEARD,
@@ -1200,6 +1214,79 @@ pub fn set_music(ws: &Workspace, project: &mut Project, dir: &Path, file: &Path)
     Ok(())
 }
 
+/// A video without a camera became longer than `was` at its end: its background, its music and its
+/// end card go on to the new end. `said` is every voice in it.
+pub(crate) fn go_on(
+    ws: &Workspace,
+    project: &mut Project,
+    dir: &Path,
+    was: f64,
+    said: &[Transcript],
+) -> Result<()> {
+    let end = ops::end_without_music(project);
+    let ends = |item: &Item| (item.end() - was).abs() < 0.3;
+    let cards = project.tracks.iter().flat_map(|track| &track.items);
+    let cards = cards.filter(|item| {
+        matches!(&item.body, ItemBody::Text(text) if text.preset == TextPreset::Cta) && ends(item)
+    });
+    let cards: Vec<Op> = cards
+        .map(|item| Op::Move {
+            item: item.id.clone(),
+            start: Some(item.start + end - was),
+            track: None,
+            index: None,
+        })
+        .collect();
+    ops::apply_all(project, &cards)?;
+    let mut starts: Vec<f64> = (said.iter())
+        .flat_map(|voice| finding::timeline(voice, project).sentences())
+        .map(|sentence| sentence.start)
+        .collect();
+    starts.sort_by(f64::total_cmp);
+    scenery::follow(project, &starts, end)?;
+    // One song under all of it. Music that somebody put under a part stays there.
+    let bed: Vec<Item> = project
+        .tracks
+        .iter()
+        .flat_map(|track| &track.items)
+        .filter(|item| {
+            let asset = item.clip().and_then(|clip| project.asset(&clip.asset));
+            asset.is_some_and(|asset| asset.role == AssetRole::Music)
+        })
+        .cloned()
+        .collect();
+    let song = |item: &Item| item.clip().map(|clip| clip.asset.clone());
+    let (Some(first), Some(last)) = (bed.first(), bed.last()) else {
+        return Ok(());
+    };
+    if first.start > 0.1 || !ends(last) || bed.iter().any(|item| song(item) != song(first)) {
+        return Ok(());
+    }
+    let (Some(clip), Some(asset)) = (first.clip(), music(project)) else {
+        return Ok(());
+    };
+    let file = project.asset_path(dir, asset);
+    match sfx::made_bed(&file) {
+        Some(kind) => {
+            sfx::lay_bed(ws, project, dir, kind)?;
+        }
+        None => set_music(ws, project, dir, &file)?,
+    }
+    let as_it_was =
+        serde_json::json!({ "volume": clip.volume, "duck": clip.duck, "muted": clip.muted });
+    let id = music(project).map(|asset| asset.id.clone());
+    let items = project.tracks.iter().flat_map(|track| &track.items);
+    let laid: Vec<Op> = items
+        .filter(|item| song(item).is_some() && song(item) == id)
+        .map(|item| Op::Patch {
+            item: item.id.clone(),
+            patch: as_it_was.clone(),
+        })
+        .collect();
+    ops::apply_all(project, &laid)?;
+    Ok(())
+}
+
 /// The volume that keeps the music in `file` under the voice. A finished song is far louder than
 /// somebody talking quietly, and quiet speech takes the music down less.
 fn under_voice(project: &Project, dir: &Path, file: &Path) -> f32 {
@@ -1370,6 +1457,7 @@ pub(crate) fn hook(
         .unwrap_or(0.52);
     // Frame the shot first: the text has to clear the face where people see it.
     aim_clips_at_faces(project);
+    faces::keep_whole(project, &[])?;
     let duration = until.clamp(1.5, 3.0);
     let mut text = Text {
         text: text.into(),
@@ -1652,6 +1740,7 @@ pub(crate) fn find_picture_faces(job: &mut Job, project: &mut Project) -> Result
     };
     let clips = faces::pictures(project);
     faces::find(project, &dir, &clips, &mut || job.gate())?;
+    faces::aim(project, &clips)?;
     let texts = project.tracks.iter().flat_map(|track| &track.items);
     let texts = texts.filter(|item| matches!(item.body, ItemBody::Text(_)));
     let texts: Vec<String> = texts.map(|item| item.id.clone()).collect();
@@ -2040,7 +2129,8 @@ mod tests {
             "They did.",
             "No, I was an oddity.",
             "How do you feel about it?",
-            "Pilipino pa lang.",
+            "I mean, my husband was a teacher.",
+            "Ibig sabihin, ang mga tao ay umuwi na.",
         ] {
             assert!(!can_open(lost), "{lost}");
         }

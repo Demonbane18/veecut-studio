@@ -597,6 +597,8 @@ mod tests {
         assert!(!rig.studio.browse.audio.music.finder.open());
     }
 
+    // GitHub's Linux has no sound card, and playback waits for one.
+    #[cfg_attr(target_os = "linux", ignore = "needs a sound card")]
     #[test]
     fn a_take_is_heard_kept_and_never_lost() {
         let name = "a_take_is_heard_kept_and_never_lost";

@@ -46,12 +46,18 @@ pub fn download_first(steps: &[Match], scene: &Scene) -> Vec<Download> {
         model: Model::Cutout,
         bytes,
     });
-    let voices = steps.iter().filter(|step| step.action == "voice_over");
+    let reads = ["voice_over", "change_voice", "say_instead"];
+    let voices = steps.iter().filter(|step| reads.contains(&step.action));
     let voices = voices.filter_map(|step| {
         let given = |id: &str| step.inputs.get(id).filter(|value| !value.trim().is_empty());
-        let request = Speak {
-            voice: given("voice").cloned(),
-            ..Speak::new(given("text")?.as_str())
+        let request = if step.action == "voice_over" {
+            let text = given("text")?.as_str();
+            Speak {
+                voice: super::voice::reader(scene, given("voice").cloned(), text),
+                ..Speak::new(text)
+            }
+        } else {
+            super::reading::request(scene, step.action, given("voice").map(String::as_str))?
         };
         let needs = speak::needs_download(&request)?;
         Some(Download {

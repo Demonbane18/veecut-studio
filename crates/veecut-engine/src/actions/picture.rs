@@ -449,13 +449,14 @@ pub(super) fn punch_ins(edit: &mut Edit) -> Result<Report> {
     }
     recipes::punch_between(&mut next, &gaps, camera);
     recipes::aim_clips_at_faces(&mut next);
-    for id in recipes::aimed_by_hand(&edit.p) {
+    let by_hand = recipes::aimed_by_hand(&edit.p);
+    for id in &by_hand {
         let own = edit
             .p
-            .item(&id)
+            .item(id)
             .and_then(Item::clip)
             .and_then(|clip| clip.focus);
-        if let Some(clip) = next.item_mut(&id).and_then(Item::clip_mut) {
+        if let Some(clip) = next.item_mut(id).and_then(Item::clip_mut) {
             clip.focus = own;
         }
     }
@@ -490,6 +491,7 @@ pub(super) fn punch_ins(edit: &mut Edit) -> Result<Report> {
         });
     }
     ops::apply_all(&mut edit.p, &ops)?;
+    recipes::faces::keep_whole(&mut edit.p, &by_hand)?;
     if edit.p.main() == edit.scene.project.main() {
         return nothing("The zooms are already there.");
     }
@@ -903,6 +905,7 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
         })
         .collect();
     ops::apply_all(&mut edit.p, &ops)?;
+    recipes::faces::keep_whole(&mut edit.p, &by_hand)?;
     super::frame::turn_halves(edit, before, after)?;
     captions_beside(edit, &old)?;
     keep_clear(edit, WHOLE)?;

@@ -1018,22 +1018,23 @@ pub(super) fn fix_word(edit: &mut Edit) -> Result<Report> {
     if edit.p == before {
         return nothing(format!("It already says {}.", quote(&right, 40)));
     }
-    keep_right(edit, &wanted, &right);
-    // A voice that was made says what it was made from.
-    let spoken = |heard: &[Transcript]| {
-        let made = |t: &Transcript| t.provider.starts_with(crate::speak::PROVIDER);
-        heard.iter().any(made)
-    };
-    if !touched.is_empty()
-        && recipes::known(edit.scene.dir(), &edit.p).is_ok_and(|(heard, _)| spoken(&heard))
-    {
-        let says = format!("The voice still says {}.", quote(&wrong, 40));
-        edit.warnings.push(says);
+    if super::reading::still_says(edit, &wrong) {
+        edit.warnings.push(format!(
+            "The voice still says {}. “Say it differently” has it read again.",
+            quote(&wrong, 40)
+        ));
     }
+    keep_right(edit, &wanted, &right);
     Ok((
         format!("Changed {} to {}", quote(&wrong, 30), quote(&right, 30)),
         Some(count(fixed, "place")),
     ))
+}
+
+/// Whether `text` is among the `words`.
+pub(super) fn says(words: &[(usize, Word)], text: &str) -> bool {
+    let wanted = letters(text);
+    !wanted.is_empty() && (0..words.len()).any(|i| said_at(&words[i..], &wanted).is_some())
 }
 
 /// How many words from the first on spell `wanted`, ignoring case, punctuation, spaces and an
@@ -1055,6 +1056,12 @@ fn said_at(words: &[(usize, Word)], wanted: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// Puts `right` in place of `wrong` wherever the `words` say it. What stands beside each word stays
+/// with it; that of every place where something changed comes back.
+pub(super) fn swap(words: &mut Vec<(usize, Word)>, wrong: &str, right: &str) -> Vec<usize> {
+    respell_all(words, &letters(wrong), right)
 }
 
 /// Writes `right` wherever `words` say `wanted`. Returns the page of each place.

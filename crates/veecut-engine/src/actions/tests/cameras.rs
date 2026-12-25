@@ -224,21 +224,45 @@ fn a_stabilized_camera_is_still_that_camera() {
     assert_eq!(before.clip().unwrap().asset, steady);
 }
 
+/// From when to when the name `name` stands in the picture.
+fn tag(p: &Project, name: &str) -> (f64, f64) {
+    let named = |item: &&Item| match &item.body {
+        ItemBody::Text(text) => is_name(item) && text.text.starts_with(name),
+        _ => false,
+    };
+    let mut items = p.tracks.iter().flat_map(|track| &track.items);
+    let tag = items.find(named).unwrap();
+    (tag.start, tag.end())
+}
+
+fn is_name(item: &Item) -> bool {
+    matches!(&item.body, ItemBody::Text(text) if text.preset == TextPreset::LowerThird)
+}
+
+#[test]
+fn a_name_stays_beside_its_person_when_the_talk_gets_shorter() {
+    let mut desk = podcast();
+    desk.keep("switch_camera camera=speaker");
+    desk.keep("name_tag name=Ana Reyes");
+    desk.keep("name_tag name=Bea Cruz");
+    // Ana's first turn goes, and with it the moment her name was on.
+    desk.keep("cut_part from=0 to=10.5");
+    assert_eq!(on(&desk.p), [(0.0, 2), (6.0, 1)]);
+    let (from, to) = tag(&desk.p, "Ana");
+    assert!(from >= 6.0 - 1e-6 && to - from >= 2.0, "{from} {to}");
+    let (from, to) = tag(&desk.p, "Bea");
+    assert!(to <= 6.0 + 1e-6 && to - from >= 2.0, "{from} {to}");
+    // Nobody of that name is left in the video.
+    let done = desk.run("cut_part from=6 to=14");
+    let items = done.project.tracks.iter().flat_map(|track| &track.items);
+    let names: Vec<&Item> = items.filter(|item| is_name(item)).collect();
+    assert_eq!(names.len(), 1, "{names:?}");
+}
+
 #[test]
 fn a_name_goes_to_the_one_who_speaks_and_the_next_to_somebody_else() {
     let mut desk = podcast();
     desk.keep("switch_camera camera=speaker");
-    let tag = |p: &Project, name: &str| {
-        let named = |item: &&Item| match &item.body {
-            ItemBody::Text(text) => {
-                text.preset == TextPreset::LowerThird && text.text.starts_with(name)
-            }
-            _ => false,
-        };
-        let mut items = p.tracks.iter().flat_map(|track| &track.items);
-        let tag = items.find(named).unwrap();
-        (tag.start, tag.end())
-    };
     let done = desk.keep("name_tag name=Ana Reyes");
     // Two people, and nothing says which of them is Ana.
     assert_eq!(done.warnings.len(), 1, "{:?}", done.warnings);

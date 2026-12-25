@@ -622,6 +622,47 @@ pub(super) static ACTIONS: &[Action] = &[
         kinds: &[],
     },
     Action {
+        id: "change_voice",
+        name: "Another voice",
+        about: "Reads the script again, about as long as it takes to listen to it",
+        icon: "chat-circle-dots",
+        group: Group::Sound,
+        words: &[
+            "change the voice",
+            "use a different voice",
+            "palitan mo yung boses",
+        ],
+        inputs: &[
+            text("voice", "Voice", false),
+            choice(
+                "download",
+                "Get the voice",
+                &[("ask", "Ask first"), ("yes", "Yes")],
+                "ask",
+            ),
+        ],
+        kinds: &[VideoKind::Explainer],
+    },
+    Action {
+        id: "say_instead",
+        name: "Say it differently",
+        about: "Changes words in the script and reads it again",
+        icon: "chat-circle-text",
+        group: Group::Sound,
+        words: &[],
+        inputs: &[
+            text("wrong", "Instead of", true),
+            text("right", "Say", true),
+            choice(
+                "download",
+                "Get the voice",
+                &[("ask", "Ask first"), ("yes", "Yes")],
+                "ask",
+            ),
+        ],
+        kinds: &[],
+    },
+    Action {
         id: "clean_voice",
         name: "Clean voice",
         about: "Takes the noise away and evens out the voice",

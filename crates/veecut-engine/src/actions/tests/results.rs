@@ -631,7 +631,7 @@ fn an_end_card_does_not_read_as_a_caption() {
     let size = (desk.p.canvas.width, desk.p.canvas.height);
     let place = graphics.text_box(&desk.p.canvas, &card, size).unwrap();
     for page in graphics.caption_placements(&desk.p) {
-        if page.end > card.start + 0.4 {
+        if page.end > card.start + 0.01 {
             assert_eq!(overlap(page.bounds, place), 0.0, "{page:?} on {place:?}");
         }
     }

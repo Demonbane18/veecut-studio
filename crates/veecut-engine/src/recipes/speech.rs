@@ -1,6 +1,7 @@
 //! Recipes driven by speech: talking heads (short and long), screen tutorials, podcasts, long
 //! videos cut into clips, and faceless explainers.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -1224,17 +1225,27 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
         for (index, (id, shot)) in visual_ids.iter().zip(&shots).enumerate() {
             let id = std::slice::from_ref(id);
             let timed = Some((index, "broll"));
-            lay_explainer_visuals(&mut p, id, &[*shot], job.req.motion, timed)?;
+            let laid = lay_explainer_visuals(&mut p, id, &[*shot], job.req.motion, timed)?;
+            past_openings(&mut p, &dir, &laid)?;
         }
         let share = Share {
             after: if own > 0 { shots[own - 1].1 } else { 0.0 },
             ..Share::WORDS
         };
         progress("Finding footage for the pictures");
-        let places = finding::places(&said, total, share);
         let motion = job.req.motion;
         let gate = || job.gate();
-        let made = finding::illustrate(job.ws, &dir, &mut p, places, motion, progress, &gate)?;
+        let made = finding::illustrate(
+            job.ws,
+            &dir,
+            &mut p,
+            &said,
+            share,
+            &[],
+            motion,
+            progress,
+            &gate,
+        )?;
         finding::report(&mut job.report, &made.found, made.unanswered, made.warnings);
         if own == 0 && made.items.is_empty() {
             job.report.check(NO_PICTURES, Fix::Pictures);
@@ -1251,7 +1262,8 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
             .push("Narration video's picture follows the same source cuts as its voice".into());
         check_visuals(job, explainer_visual_reviews(&p, &visual_ids, 1));
     } else {
-        lay_explainer_visuals(&mut p, &visual_ids, &shots, job.req.motion, None)?;
+        let laid = lay_explainer_visuals(&mut p, &visual_ids, &shots, job.req.motion, None)?;
+        past_openings(&mut p, &dir, &laid)?;
         job.report.summary.push(format!(
             "{} for {}",
             super::count(visual_ids.len(), "picture"),
@@ -1501,6 +1513,28 @@ fn lay_explainer_synced_video(
     Ok(())
 }
 
+/// Gives the videos among the clips `laid` their own footage: past the slate or title card they open
+/// with, one stretch after the other, and without black. One without the room for that stays as it is.
+fn past_openings(p: &mut Project, dir: &Path, laid: &[String]) -> Result<()> {
+    let mut next: HashMap<String, f64> = HashMap::new();
+    for id in laid {
+        let item = p.item(id).context("clip vanished")?;
+        let clip = item.clip().context("a picture is a clip")?;
+        let asset = p.asset(&clip.asset).context("visual vanished")?;
+        let (long, len) = (asset.duration, item.duration);
+        if asset.kind != AssetKind::Video || long < len + 1.0 {
+            continue;
+        }
+        let goes_on = next.get(&asset.id).filter(|&&from| from + len <= long);
+        let from = goes_on.map_or_else(|| super::documentary::past_opening(long), |&from| from);
+        let start = super::shows_from(&p.asset_path(dir, asset), long, from, len);
+        next.insert(asset.id.clone(), start + len);
+        let (item, patch) = (id.clone(), serde_json::json!({ "src_in": start }));
+        ops::apply(p, &Op::Patch { item, patch })?;
+    }
+    Ok(())
+}
+
 /// Fill main-track sentences, or lay timed pictures on an overlay track, starting with the
 /// supplied shot index. Returns the new items.
 pub(super) fn lay_explainer_visuals(
@@ -1665,6 +1699,44 @@ mod tests {
         assert_eq!(p.captions.position, 0.5);
         assert_eq!(p.captions.max_words, 3);
         assert!(p.captions.size >= 0.08);
+    }
+
+    #[test]
+    fn footage_begins_past_its_title_card_and_goes_on_from_there() {
+        let Ok(ffmpeg) = crate::media::ffmpeg() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let film = tmp.path().join("film.mp4");
+        let filter = "color=blue:s=160x90:r=10:d=3[a];testsrc2=s=160x90:r=10:d=17[b];[a][b]concat";
+        let mut make = std::process::Command::new(ffmpeg);
+        make.args([
+            "-v",
+            "error",
+            "-filter_complex",
+            filter,
+            "-pix_fmt",
+            "yuv420p",
+        ]);
+        crate::media::run(make.arg(&film)).unwrap();
+        let mut p = explainer_project(20.0);
+        let short = p
+            .assets
+            .iter_mut()
+            .find(|asset| asset.id == "short")
+            .unwrap();
+        short.path = film;
+        let shots = [(0.0, 3.0), (3.0, 6.0)];
+        let laid = lay_explainer_visuals(&mut p, &["short".into()], &shots, None, None).unwrap();
+        past_openings(&mut p, tmp.path(), &laid).unwrap();
+        let starts = laid
+            .iter()
+            .map(|id| p.item(id).unwrap().clip().unwrap().src_in);
+        let starts: Vec<f64> = starts.collect();
+        assert!(
+            starts[0] >= 3.0 && starts[1] >= starts[0] + 3.0,
+            "{starts:?}"
+        );
     }
 
     #[test]

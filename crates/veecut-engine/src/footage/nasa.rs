@@ -42,6 +42,8 @@ struct Data {
     #[serde(default)]
     media_type: String,
     description: Option<String>,
+    #[serde(default)]
+    keywords: Vec<String>,
     photographer: Option<String>,
     secondary_creator: Option<String>,
 }
@@ -86,6 +88,8 @@ fn parse(answer: Search) -> Vec<(Candidate, String)> {
             } else {
                 d.title.trim().to_string()
             };
+            c.about = plain(d.description.as_deref().unwrap_or_default());
+            c.about = [c.about.as_str(), &d.keywords.join(" ")].join(" | ");
             c.page_url = format!(
                 "https://images.nasa.gov/details/{}",
                 super::encode(&d.nasa_id)
@@ -359,6 +363,7 @@ mod tests {
         let d = Data {
             nasa_id: "a".into(),
             title: String::new(),
+            keywords: Vec::new(),
             media_type: "image".into(),
             description: Some("Image copyright Jane Doe, used with permission.".into()),
             photographer: None,
@@ -379,6 +384,7 @@ mod tests {
         let d = Data {
             nasa_id: "a".into(),
             title: String::new(),
+            keywords: Vec::new(),
             media_type: "video".into(),
             description: Some("Artemis I launches.".into()),
             photographer: Some("NASA/Sam Lott".into()),

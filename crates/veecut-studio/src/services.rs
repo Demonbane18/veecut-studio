@@ -22,6 +22,11 @@ mod agent_panel;
 mod connections;
 #[cfg(all(test, unix))]
 pub(crate) use connections::tests::isolated;
+/// The fake programs of the real one are shell scripts, so elsewhere such a test does nothing.
+#[cfg(all(test, not(unix)))]
+pub(crate) fn isolated(_module: &str, _test: &str) -> bool {
+    false
+}
 #[path = "save_look.rs"]
 mod save_look;
 #[path = "skills_window.rs"]

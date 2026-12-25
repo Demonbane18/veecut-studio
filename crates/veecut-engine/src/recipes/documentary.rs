@@ -13,7 +13,7 @@ use super::finding::{self, Finder, MOST, Share};
 use super::speech::{
     cut_summary, lay_voice, narration_cuts, note_reviews, set_focus, source_video,
 };
-use super::subjects::{Subject, subjects};
+use super::subjects::{Story, Subject};
 use super::{Job, add_captions, pcm, scenery, track_face};
 use crate::analyze;
 use crate::fix::{Fix, Stuck};
@@ -150,7 +150,7 @@ fn without_face(beats: &mut [Beat]) {
 
 /// The beats of a script whose pictures are all looked for: one for each thing it names, which is a
 /// run of its own, and the moving background between them.
-fn named_beats(said: &Transcript, total: f64) -> Vec<Beat> {
+fn named_beats(story: &Story, said: &Transcript, total: f64) -> Vec<Beat> {
     let mut beats = Vec::new();
     let mut at = 0.0;
     let mut add = |kind, end, run| {
@@ -165,7 +165,7 @@ fn named_beats(said: &Transcript, total: f64) -> Vec<Beat> {
             at = end;
         }
     };
-    let places = finding::places(said, total, Share::WORDS);
+    let places = finding::places(story, said, total, Share::WORDS);
     for (run, place) in places.iter().enumerate() {
         add(BeatKind::Face, place.from, run);
         add(BeatKind::Material, place.to, run);
@@ -426,6 +426,25 @@ fn grade_for(words: &[&str], shot: usize, is_image: bool) -> Treatment {
         recolor: None,
         pixelate: 0.0,
     }
+}
+
+/// A picture that is no lighter than this in all but a twentieth of it was taken at night.
+const NIGHT: f32 = 0.12;
+
+/// The grade for a picture that is no lighter than `light` in all but a twentieth of it. A look over
+/// a photo of the night leaves nothing to see, so that keeps its own colors, and its shadows open
+/// up. A spacecraft before black space is light enough.
+fn lit_grade(grade: Treatment, light: f32) -> (Treatment, Option<Tune>) {
+    if light >= 0.3 {
+        return (grade, None);
+    }
+    let own = Treatment::default();
+    let open = Tune {
+        shadows: 1.0,
+        brightness: 0.35,
+        ..Tune::default()
+    };
+    (own, (light < NIGHT).then_some(open))
 }
 
 /// How a picture comes in: tiles for the very first frame and every third run, a double
@@ -823,8 +842,8 @@ struct Material {
     duration: f64,
     next_in: f64,
     uses: usize,
-    /// A picture of the night, almost black.
-    dark: bool,
+    /// How light a still is, see [`light_at`].
+    light: Option<f32>,
 }
 
 /// Keep user files on the first runs (three per run), and found files on their own run.
@@ -1016,8 +1035,15 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         !materials.is_empty() || job.req.find || make_pictures,
     );
     let all_found = narrated && job.req.find && user_files == 0 && !make_pictures;
+    let said = finding::timeline(&transcript, &p);
+    let mut story = finding::story(&said);
+    let mut finder = Finder::new(&p, true);
+    if job.req.find && materials.len() < beats.len() {
+        progress("Finding footage for the pictures");
+        finder.read(&mut story, progress);
+    }
     if all_found {
-        beats = named_beats(&finding::timeline(&transcript, &p), total);
+        beats = named_beats(&story, &said, total);
     } else if narrated {
         without_face(&mut beats);
     }
@@ -1030,10 +1056,17 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         .count();
     if all_found || (job.req.find || make_pictures) && materials.len() < picture_beats {
         if job.req.find {
-            progress("Finding footage for the pictures");
-            let unanswered;
-            (by_run, unanswered) =
-                find_material(job, &dir, &mut p, &beats, &words, &mut materials, progress)?;
+            by_run = find_material(
+                job,
+                &dir,
+                &mut p,
+                &beats,
+                (&story, &said),
+                &mut materials,
+                &mut finder,
+                progress,
+            )?;
+            let unanswered = finder.unanswered();
             if materials.is_empty() && narrated && !make_pictures {
                 let why = if unanswered {
                     "The free picture sites did not answer. Try again in a few minutes, or add your own."
@@ -1176,13 +1209,11 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         {
             last_whip = beat.start;
         }
-        let mut grade = grade_for(&word_refs, shot, m.is_image);
-        let mut tune = Tune::default();
-        if m.dark {
-            // Another tint would leave nothing of it to see.
-            grade = Treatment::default();
-            tune.brightness = 0.4;
-        }
+        let path = p.asset_path(&dir, p.asset(&m.asset).expect("material asset"));
+        let light = (m.light)
+            .or_else(|| light_at(&path, src_in + len / 2.0, 0.95))
+            .unwrap_or(1.0);
+        let (grade, tune) = lit_grade(grade_for(&word_refs, shot, m.is_image), light);
         let push = (1.0 + PUSH_PER_SECOND * len).min(1.2) as f32;
         let (from_focus, to_focus) = if shot % 2 == 0 {
             (Point::new(0.47, 0.5), Point::new(0.53, 0.5))
@@ -1206,7 +1237,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         let mut patch = serde_json::json!({
             "muted": true,
             "grade": grade,
-            "tune": (tune != Tune::default()).then_some(tune),
+            "tune": tune,
             "ken_burns": KenBurns { from_scale: 1.0, to_scale: push, from_focus: Some(from_focus), to_focus: Some(to_focus), smooth: false, phase: [0.0, 1.0] },
         });
         if let Some(t) = &transition {
@@ -1431,7 +1462,8 @@ fn material(p: &Project, dir: &Path, id: &str) -> Material {
             past_opening(a.duration)
         },
         uses: 0,
-        dark: a.kind == AssetKind::Image && black_at(&p.asset_path(dir, a), 0.0),
+        light: (a.kind == AssetKind::Image)
+            .then(|| light_at(&p.asset_path(dir, a), 0.0, 0.95).unwrap_or(1.0)),
     }
 }
 
@@ -1446,13 +1478,16 @@ fn least_used(materials: &[Material]) -> usize {
         // The dark ones come again last.
         .min_by_key(|&i| {
             let one = &materials[i];
-            (one.uses + 2 * usize::from(one.dark), one.is_image)
+            (
+                one.uses + 2 * usize::from(one.light.is_some_and(|light| light < NIGHT)),
+                one.is_image,
+            )
         })
         .unwrap_or(0)
 }
 
 /// Where to start a `len`-second shot in a video at or after `start`: the first of four tries,
-/// a step apart, whose middle frame does not read as black. Found videos open on slates and
+/// a step apart, whose middle frame is neither black nor an empty page. Found videos open on slates and
 /// fades, and space footage is often nearly black; a black picture beat looks like a fault and
 /// fails the render check. Falls back to `start`.
 pub(super) fn lit_start(path: &Path, start: f64, len: f64, duration: f64) -> f64 {
@@ -1466,21 +1501,40 @@ pub(super) fn lit_start(path: &Path, start: f64, len: f64, duration: f64) -> f64
                 0.0
             }
         })
-        .find(|&t| !black_at(path, t + len / 2.0))
+        .find(|&t| shows_at(path, t + len / 2.0))
         .unwrap_or(start)
 }
 
-/// Whether the frame at `t` reads as black: 95 % of its pixels under 10 % luma, a little
-/// stricter than the render check's blackdetect (98 %). An unreadable frame counts as lit.
-pub(super) fn black_at(path: &Path, t: f64) -> bool {
-    let Ok(img) = media::frame_rgba(path, t, 96) else {
-        return false;
+/// Whether there is something to see at `t`: no empty page, and no black, which is 95 % of the
+/// pixels under 10 % luma, a little stricter than the render check's blackdetect (98 %). A frame
+/// that nobody can read counts.
+fn shows_at(path: &Path, t: f64) -> bool {
+    let Some(lumas) = lumas(path, t) else {
+        return true;
     };
+    let at = |of: f32| light(&lumas, of);
+    at(0.95) >= 0.1 && at(0.98) - at(0.02) > 0.05
+}
+
+/// How bright, from 0 to 1, the frame at `t` is where the share `of` of its pixels is darker.
+fn light_at(path: &Path, t: f64, of: f32) -> Option<f32> {
+    Some(light(&lumas(path, t)?, of))
+}
+
+fn light(lumas: &[f32], of: f32) -> f32 {
+    let at = (lumas.len() as f32 * of) as usize;
+    lumas.get(at).map_or(0.0, |luma| luma / 255.0)
+}
+
+/// The brightness of the pixels at `t`, the darkest first.
+fn lumas(path: &Path, t: f64) -> Option<Vec<f32>> {
+    let img = media::frame_rgba(path, t, 96).ok()?;
     let luma = |p: &image::Rgba<u8>| {
         0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2])
     };
-    let dark = img.pixels().filter(|p| luma(p) < 25.5).count();
-    dark * 100 >= (img.width() * img.height()).max(1) as usize * 95
+    let mut lumas: Vec<f32> = img.pixels().map(luma).collect();
+    lumas.sort_by(f32::total_cmp);
+    Some(lumas)
 }
 
 /// Sentences with their timeline start and end, for the ones that play.
@@ -1543,18 +1597,19 @@ fn documentary_captions(p: &mut Project) {
     c.max_chars = if landscape { 32 } else { 20 };
 }
 
-/// Finds pictures for the runs that have none, each for what is said in it, and says which run
-/// each file of `materials` is for, and whether no site answered.
+/// Finds pictures for the runs that have none, each for what is said in it, or else of what all of
+/// it is about, and says which run each file of `materials` is for.
 #[allow(clippy::too_many_arguments)]
 fn find_material(
     job: &mut Job,
     dir: &Path,
     p: &mut Project,
     beats: &[Beat],
-    words: &[PlacedWord],
+    (story, words): (&Story, &Transcript),
     materials: &mut Vec<Material>,
+    finder: &mut Finder,
     progress: &mut dyn FnMut(&str),
-) -> Result<(BTreeMap<usize, Vec<usize>>, bool)> {
+) -> Result<BTreeMap<usize, Vec<usize>>> {
     let mut by_run: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     let mut runs: Vec<(usize, f64, f64, usize)> = Vec::new();
     for b in beats.iter().filter(|b| b.kind == BeatKind::Material) {
@@ -1566,19 +1621,18 @@ fn find_material(
             _ => runs.push((b.run, b.start, b.end, 1)),
         }
     }
-    let texts: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
-    let said = subjects(&texts);
+    let about = story.about.as_ref().filter(|_| story.wide());
     // The person's own files cover the first runs.
     let own = materials.len().div_ceil(3).min(runs.len());
-    let mut wanted: Vec<(usize, usize, &Subject)> = (runs[own..].iter())
+    let mut wanted: Vec<(usize, usize, &Subject, Vec<String>)> = (runs[own..].iter())
         .filter_map(|&(run, from, to, shots)| {
-            let here = said.iter().filter(|subject| {
-                let at = words[subject.word].timeline_start;
-                at >= from && at < to
-            });
+            let at = |time: f64| words.words.partition_point(|word| word.start < time);
+            let (first, end) = (at(from), at(to));
+            let here = story.subjects.iter();
+            let here = here.filter(|subject| (first..end).contains(&subject.word));
             // The first of the ones that are easiest to find.
-            let best = here.max_by_key(|s| (s.score, std::cmp::Reverse(s.word)))?;
-            Some((run, shots, best))
+            let best = here.max_by_key(|s| (s.score, std::cmp::Reverse(s.word)));
+            Some((run, shots, best.or(about)?, story.near(first, end)))
         })
         .collect();
     let all = wanted.len();
@@ -1593,13 +1647,13 @@ fn find_material(
     // Two of the same thing where there is room for them.
     let each = if wanted.len() * 2 <= MOST { 2 } else { 1 };
     // Moving footage first (Editor V1: 50 to 75 percent of the runtime moves), then stills.
-    let mut finder = Finder::new(p, true);
-    finder.look_up(wanted.iter().map(|(.., subject)| *subject), progress);
+    // What it is about chooses first.
+    wanted.sort_by_key(|(_, _, subject, _)| !subject.main);
     let mut found = Vec::new();
-    for (run, shots, subject) in wanted {
+    for (run, shots, subject, near) in wanted {
         for _ in 0..each.min(shots) {
             job.gate()?;
-            let Some(id) = finder.bring(job.ws, dir, p, subject, progress) else {
+            let Some(id) = finder.bring(job.ws, dir, p, subject, &near, progress) else {
                 break;
             };
             materials.push(material(p, dir, &id));
@@ -1611,8 +1665,9 @@ fn find_material(
         }
     }
     let unanswered = finder.unanswered();
-    finding::report(&mut job.report, &found, unanswered, finder.warnings);
-    Ok((by_run, unanswered))
+    let warnings = std::mem::take(&mut finder.warnings);
+    finding::report(&mut job.report, &found, unanswered, warnings);
+    Ok(by_run)
 }
 
 /// One picture for as long as its run needs it: beats that would show the same still follow each
@@ -2048,7 +2103,7 @@ mod tests {
             duration: 14.0,
             words: words.collect(),
         };
-        let beats = named_beats(&said, 14.0);
+        let beats = named_beats(&finding::story(&said), &said, 14.0);
         let pictures: Vec<_> = (beats.iter())
             .map(|beat| {
                 (
@@ -2095,7 +2150,7 @@ mod tests {
             duration: 30.0,
             next_in: 0.0,
             uses: 0,
-            dark: false,
+            light: None,
         };
         // Two stills for the first run, nothing for the second, a film for the third.
         let materials = [file(true), file(true), file(false)];
@@ -2343,14 +2398,25 @@ mod tests {
         ])
         .arg(&path);
         media::run(&mut cmd).unwrap();
-        assert!(black_at(&path, 1.0) && !black_at(&path, 6.0));
-        let night = dir.path().join("night.jpg");
-        let mut picture = image::RgbImage::from_pixel(120, 80, image::Rgb([4, 6, 20]));
-        picture.put_pixel(60, 40, image::Rgb([200, 60, 60]));
-        picture.save(&night).unwrap();
-        assert!(black_at(&night, 0.0), "a moon in the night sky");
+        assert!(!shows_at(&path, 1.0) && shows_at(&path, 6.0));
         let t = lit_start(&path, 0.0, 1.0, 8.0);
         assert!(t + 0.5 >= 4.0 && t + 1.0 <= 8.0, "start {t}");
         assert_eq!(lit_start(&path, 5.0, 1.0, 8.0), 5.0, "a lit start stays");
+
+        // A small moon over a dark town: seen as it is, but black and white it was all black.
+        let night = dir.path().join("night.png");
+        let mut photo = image::RgbaImage::from_pixel(160, 90, image::Rgba([14, 14, 20, 255]));
+        for (x, y) in (0..6).flat_map(|x| (0..6).map(move |y| (x + 70, y + 20))) {
+            photo.put_pixel(x, y, image::Rgba([230, 230, 210, 255]));
+        }
+        photo.save(&night).unwrap();
+        let mono = Treatment {
+            look: TreatLook::Mono,
+            ..Treatment::default()
+        };
+        let (grade, tune) = lit_grade(mono.clone(), light_at(&night, 0.0, 0.95).unwrap());
+        assert_eq!(grade, Treatment::default());
+        assert!(tune.unwrap().shadows > 0.0);
+        assert_eq!(lit_grade(mono.clone(), 0.5), (mono, None));
     }
 }

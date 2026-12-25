@@ -12,7 +12,7 @@ On this page: [make a first cut](#make-a-first-cut) · [the window](#the-window)
 2. VeeCut works out the [kind of video](recipes.md) and asks for what is missing. Click the kind to change it. The sliders icon has the ratio, style, pace, language, voice and name.
 3. Press **Make a first cut**. The draft opens on the timeline. **Edit by hand** opens your files uncut, and **Start empty** opens an empty timeline.
 
-A voice on your computer reads a pasted script aloud. Press its name in the box to hear the others. VeeCut says how large a download is and asks first. No pictures? **Find free ones** searches [free sources](recipes.md#found-footage-and-rights) for words of your script. Without pictures, the captions carry the video on a moving background. Later you can still press **Find pictures**, or type "make the background blue" or "stop the background from moving".
+A voice on your computer reads a pasted script aloud. Press its name in the box to hear the others. VeeCut says how large a download is and asks first. No pictures? **Find free ones** searches [free sources](recipes.md#found-footage-and-rights) for words of your script. Without pictures, the captions carry the video on a moving background. Later you can still press **Find pictures**, or type "make the background blue" or "stop the background from moving". **Another voice** has the script read by somebody else, and **Say it differently** changes what the voice says. Captions and pictures stay on their words.
 
 VeeCut never moves or changes your files. If it hears the wrong language, choose the right one under the sliders icon and it remembers. Anything else you asked for waits in the prompt box of the editor until you press Enter.
 

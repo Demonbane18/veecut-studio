@@ -1,7 +1,7 @@
 //! Cutting and changing the speed of stretches of the timeline without leaving marks a viewer
 //! notices: captions stay on their words, a title is not split in two, the music plays on.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Result, bail};
 
@@ -174,6 +174,14 @@ pub(super) fn reshape(p: &mut Project, spans: &[Span], silent: bool) -> Result<(
                 .collect()
         })
         .collect();
+    // Whose picture each name stands in.
+    let named: HashMap<String, String> = (p.tracks.iter().flat_map(|track| &track.items))
+        .filter(|item| is_name(item))
+        .filter_map(|item| {
+            let (_, under) = p.main_at(item.start + item.duration.min(1.0) / 2.0)?;
+            Some((item.id.clone(), under.clip()?.asset.clone()))
+        })
+        .collect();
     let mut loose: Vec<Vec<Item>> = Vec::new();
     let mut ops = Vec::new();
     for (ti, track) in p.tracks.iter().enumerate() {
@@ -220,11 +228,13 @@ pub(super) fn reshape(p: &mut Project, spans: &[Span], silent: bool) -> Result<(
                 .iter()
                 .cloned()
                 .partition(|item| ops::is_bed(p, track, item));
-            items.extend(
-                others
-                    .iter()
-                    .filter_map(|item| move_item(p, item, spans, old_end, new_end)),
-            );
+            items.extend(others.iter().filter_map(|item| {
+                let moved = move_item(p, item, spans, old_end, new_end)?;
+                match named.get(&item.id) {
+                    Some(whose) => beside(p, moved, whose),
+                    None => Some(moved),
+                }
+            }));
             let place = |t: f64| moved(spans, t);
             items.extend(ops::play_on(p, &beds, place, place, (old_end, new_end)));
         }
@@ -339,6 +349,34 @@ fn retime(p: &mut Project, span: &Span, by: f64, mute: bool) -> Result<()> {
     Ok(())
 }
 
+fn is_name(item: &Item) -> bool {
+    matches!(&item.body, ItemBody::Text(text) if text.preset == TextPreset::LowerThird)
+}
+
+/// A name goes where the recording of its person shows for long enough to read it, from its place
+/// on or else before. `None` when they are not in the video any more.
+fn beside(p: &Project, mut name: Item, whose: &str) -> Option<Item> {
+    let needs = name.duration.min(MIN_TEXT);
+    let mut shown: Vec<(f64, f64)> = Vec::new();
+    for item in &p.main().items {
+        if item.clip().is_none_or(|clip| clip.asset != whose) {
+            continue;
+        }
+        match shown.last_mut() {
+            Some(last) if item.start - last.1 < EPS => last.1 = item.end(),
+            _ => shown.push((item.start, item.end())),
+        }
+    }
+    let fits = |from: f64, to: f64| to - from >= needs - EPS;
+    let on = shown.iter().find(|on| fits(on.0.max(name.start), on.1));
+    let (from, to) = *on.or(shown.iter().rfind(|on| fits(on.0, on.1)))?;
+    if !fits(from.max(name.start), to) || name.start < from {
+        name.start = from;
+    }
+    name.duration = name.duration.min(to - name.start);
+    Some(name)
+}
+
 /// A title, picture, box or sound that lies over the video. `None` when what it was about is gone.
 fn move_item(p: &Project, item: &Item, spans: &[Span], old_end: f64, new_end: f64) -> Option<Item> {
     let mut out = item.clone();
@@ -354,7 +392,7 @@ fn move_item(p: &Project, item: &Item, spans: &[Span], old_end: f64, new_end: f6
         .and_then(|clip| p.asset(&clip.asset))
         .is_some_and(|asset| asset.role == AssetRole::Sfx);
     // Who is talking stays true when the line under the name goes.
-    let name = text == Some(TextPreset::LowerThird);
+    let name = is_name(item);
     let gone = end - start <= EPS && !name;
     if opening || name {
         out.start = start;
@@ -400,13 +438,15 @@ fn move_item(p: &Project, item: &Item, spans: &[Span], old_end: f64, new_end: f6
 fn hold_texts(items: &mut Vec<Item>, old: &[Item], end: f64) {
     let before = |id: &str| old.iter().find(|o| o.id == id);
     let text = |item: &Item| matches!(item.body, ItemBody::Text(_));
-    // What stayed at the end comes after everything it came after.
+    // What stayed at the end comes after everything it came after. Names go with their person.
     for i in 0..items.len() {
-        let Some(was) = before(&items[i].id).filter(|was| text(was)) else {
+        let Some(was) = before(&items[i].id).filter(|was| text(was) && !is_name(was)) else {
             continue;
         };
         let earlier = items.iter().filter(|item| {
-            text(item) && before(&item.id).is_some_and(|other| other.end() <= was.start + EPS)
+            text(item)
+                && !is_name(item)
+                && before(&item.id).is_some_and(|other| other.end() <= was.start + EPS)
         });
         let free = earlier.map(Item::end).fold(0.0, f64::max);
         let item = &mut items[i];
@@ -423,7 +463,8 @@ fn hold_texts(items: &mut Vec<Item>, old: &[Item], end: f64) {
             continue;
         };
         let room = next.map_or(end, |next| next.0.min(end)) - item.start;
-        let apart = matches!(next, Some((_, Some(next))) if was.end() <= next.start + EPS);
+        let apart = matches!(next, Some((_, Some(next)))
+            if was.end() <= next.start + EPS || next.end() <= was.start + EPS);
         if apart {
             item.duration = item.duration.min(room.max(0.1));
         }

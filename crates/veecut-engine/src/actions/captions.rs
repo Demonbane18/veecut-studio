@@ -524,6 +524,11 @@ fn put(edit: &mut Edit, place: &str) -> Result<bool> {
             heights.filter(|at| (0.05..0.95).contains(at)).collect()
         }
     };
+    // Somebody put them there before.
+    let is = |at: &f32| (at - edit.p.captions.position).abs() < 0.001;
+    if edit.p.captions.fixed && !["higher", "lower"].contains(&place) && heights.iter().any(is) {
+        return Ok(false);
+    }
     let mut best: Option<(usize, f32)> = None;
     for height in heights {
         (other.captions.position, other.captions.fixed) = (height, true);

@@ -43,7 +43,7 @@ From the vlog recipe in [kmilo93sd/agent-video-editor](https://github.com/kmilo9
 - Under speech, music sits 18 to 25 dB under the voice and ducked. In montages without speech it can lead.
 - Cut music on its phrases and use the downbeats for the key cuts.
 - Music playing at the location (a café, a shop) can trigger copyright claims. Mute that clip or cover it.
-- People in the background did not agree to be filmed. Ask the user about identifiable bystanders, plates or personal data. Cut those shots, or hide a still one with a blurred box: an adjustment layer with a `frame` and a `blur` effect (`add_item` in `reference/editor-api.md`). The box does not follow anyone who moves. When everybody behind the person talking should go soft, `veecut do "blur the background"` does it for the whole video.
+- People in the background did not agree to be filmed. Ask the user about identifiable bystanders, plates or personal data. Cut those shots, or blur the place with `veecut do hide_this area=right from=0:12 to=0:15`. The blur does not follow anyone who moves. When everybody behind the person talking should go soft, `veecut do "blur the background"` does it for the whole video.
 
 From [znyupup/ai-video-editing-skill](https://github.com/znyupup/ai-video-editing-skill/blob/b6429ab550a64c595dc68d42c47cf2b489a50619/SKILL.md) (MIT), a travel vlog pipeline:
 
@@ -58,6 +58,8 @@ From [znyupup/ai-video-editing-skill](https://github.com/znyupup/ai-video-editin
 
 ## Common notes
 
+Try `veecut do "THE NOTE"` first, in the user's own words. The rows below are what it understands, or what to do when it says it cannot.
+
 | Note | Fix |
 | --- | --- |
 | "I want to hear the sound in this clip" | Unmute it: `{"op":"patch","item":"clip-7","patch":{"muted":false}}`. The music is one long item, so to lower it only there, split it at the clip's start and end (`{"op":"split","at":14.0,"track":"music"}` and again at the end), then patch the middle piece: `{"volume":0.12}`. |
@@ -65,10 +67,10 @@ From [znyupup/ai-video-editing-skill](https://github.com/znyupup/ai-video-editin
 | "Use the beach clip first" | `{"op":"move","item":"clip-9","index":0}` |
 | "Drop this shot" | `{"op":"delete","item":"clip-4"}` also cuts that stretch out of the music, so the song jumps ahead. To keep the song whole, swap the shot instead: `{"op":"patch","item":"clip-4","patch":{"asset":"asset-5","src_in":12.0}}` with footage that is not used elsewhere. |
 | "Longer video" | More footage. Run the edit again with the extra files. |
-| "Add a title card for each place" | `{"op":"add_text","text":"Day 2: *Cloud 9*","start":14.0,"duration":2.5,"preset":"title"}` |
-| "Blur the background" | `veecut do "blur the background"` for every shot with a face in it, or `veecut do blur_background from=0:14 to=0:20` for one part |
-| "Smooth my skin", "pakinisin ang balat ko" | `veecut do "smooth my skin"`. `veecut do smooth_skin strength=light`, `medium`, `strong` or `off` sets how much, and `clips=this` keeps it to one clip |
-| "Warmer colors" | `{"op":"set","path":"/look/preset","value":"warm"}` |
+| "Make it 60 seconds", "cut to the beat" | `veecut do "make it 60 seconds and cut to the beat"` keeps the best shots and ends the song with them. `veecut beats --snap 0-20` moves the cuts of one part |
+| "Add a title card for each place" | `veecut do add_title text="Day 2: Cloud 9" at=0:14`, once for each |
+| "Smooth my skin" | `veecut do "smooth my skin"`, and `veecut do "blur the background"` for every shot with a face in it. `strength=off` takes either off. |
+| "Warmer colors" | `veecut do "warmer colors"`, or `veecut do filter look=golden` |
 | "Music fades too early" | `patch` the music item's `fade_out`, for example `{"fade_out":3.0}` |
 
 More in `reference/editor-api.md`, relative to the loaded `SKILL.md` directory, never the workspace root.

@@ -16,7 +16,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::json;
 use veecut_engine::{
     agent::{self, AgentKind, Outcome, Output, Selection, Stop, Usage},
-    analyze, media,
+    derive,
     project::Canvas,
     recipes::{self, EditRequest},
     transcribe::{Provider, TranscribeOptions},
@@ -136,10 +136,10 @@ pub fn baselines(root: &Path, manifest_dir: &Path, fixtures: &[&Fixture]) -> Res
                 })
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             ensure!(!paths.is_empty(), "Recipe returned no projects");
-            let beats = if let Some(music) = req.music {
-                analyze::beats(&media::pcm_mono(&music, 16000, None)?, 16000).beats
-            } else {
-                vec![]
+            // The beats VeeCut cuts on and shows.
+            let beats = match &req.music {
+                Some(music) => derive::beats(&ws, music)?.beats,
+                None => vec![],
             };
             let baseline = Baseline {
                 fixture: fixture.id.clone(),

@@ -95,6 +95,8 @@ pub(super) fn find(edit: &mut Edit) -> Result<Report> {
     if bare && captions.position == 0.5 && !captions.fixed {
         below_pictures(captions);
     }
+    // And off the faces in the new pictures.
+    edit.find_faces()?;
     picture::raise_bars(&mut edit.p)?;
     edit.look_at = made
         .items

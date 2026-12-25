@@ -951,12 +951,176 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
     }
 }
 
+/// What a command is called as a tool, where that is another name.
+const TOOL_NAMES: [(&str, &str); 3] = [
+    ("find", "find_footage"),
+    ("fetch", "fetch_footage"),
+    ("copy", "copy_project"),
+];
+
+/// The input a command takes without a name.
+fn unnamed(tool: &str) -> Option<&'static str> {
+    Some(match tool {
+        "edit" | "add" => "files",
+        "do" => "request",
+        "cut_phrase" | "transcript_search" => "phrase",
+        "say" => "text",
+        "music" | "skills_check" | "skills_apply" => "name",
+        "status" | "actions" => "project",
+        "schema" => "op",
+        _ => return None,
+    })
+}
+
+/// "veecut captions --rebuild" as the call that does the same: `captions {"rebuild":true}`. None for
+/// a command without a tool, or with something the tool does not take: those are for a person.
+fn as_call(command: &str) -> Option<String> {
+    let mut words = Vec::new();
+    let (mut word, mut quote) = (None::<String>, None);
+    for c in command.chars() {
+        match quote {
+            Some(open) if open == c => quote = None,
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            None if c.is_whitespace() => words.extend(word.take()),
+            _ => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    let mut words = words
+        .into_iter()
+        .skip_while(|word| word == "veecut")
+        .peekable();
+    let mut name = words.next()?.replace('-', "_");
+    if name == "skills" {
+        name = format!("skills_{}", words.next()?);
+    }
+    if let Some((_, tool)) = TOOL_NAMES.iter().find(|(command, _)| *command == name) {
+        name = (*tool).into();
+    }
+    let tool = tools().iter().find(|tool| tool.name == name)?;
+    let fields = tool.schema["properties"].as_object()?;
+    let is = |field: &str, kind: &str| match &fields[field]["type"] {
+        Value::Array(kinds) => kinds.iter().any(|one| one == kind),
+        one => one == kind,
+    };
+    let mut input = serde_json::Map::new();
+    let mut give = |field: &str, value: String| {
+        let value = match value.parse::<f64>() {
+            Ok(number) if is(field, "number") => json!(number),
+            Ok(number) if is(field, "integer") => json!(number as i64),
+            _ => Value::String(value),
+        };
+        if is(field, "array") {
+            let list = input.entry(field).or_insert_with(|| json!([]));
+            list.as_array_mut().expect("made a list").push(value);
+        } else if let Some(Value::String(before)) = input.get_mut(field) {
+            // Words of a request nobody put in quotes.
+            *before = format!("{before} {}", value.as_str().unwrap_or_default());
+        } else {
+            input.insert(field.into(), value);
+        }
+    };
+    let mut inputs = serde_json::Map::new();
+    let (mut switches, mut action) = (Vec::new(), None);
+    while let Some(word) = words.next() {
+        let flag = match word.strip_prefix("--") {
+            Some("json") => continue,
+            Some(flag) => Some(flag.replace('-', "_")),
+            None => (word == "-p").then(|| "project".into()),
+        };
+        match flag {
+            Some(flag) if !fields.contains_key(&flag) => return None,
+            Some(flag) if is(&flag, "boolean") => switches.push(flag),
+            Some(flag) if is(&flag, "array") => {
+                while let Some(value) = words.next_if(|word| !word.starts_with("--")) {
+                    give(&flag, value);
+                }
+            }
+            Some(flag) => give(&flag, words.next()?),
+            None if name == "do" && actions::find(&word).is_some() => action = Some(word),
+            None => match word.split_once('=') {
+                Some((id, value)) if name == "do" => {
+                    inputs.insert(id.into(), value.into());
+                }
+                _ => give(unnamed(tool.name)?, word),
+            },
+        }
+    }
+    input.extend(switches.into_iter().map(|flag| (flag, Value::Bool(true))));
+    input.extend(action.map(|action| ("action".into(), Value::String(action))));
+    if !inputs.is_empty() {
+        input.insert("inputs".into(), Value::Object(inputs));
+    }
+    Some(match input.is_empty() {
+        true => name,
+        false => format!("{name} {}", Value::Object(input)),
+    })
+}
+
+/// `text`, which was written for the command line, for somebody who has the tools and may have no
+/// shell: a command becomes the call that does the same. In an error (`flags`) an option becomes the
+/// input of that name too. A line about the person's own terminal stays.
+fn for_tools(text: &str, flags: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        if line.contains("terminal") {
+            out.push_str(line);
+            continue;
+        }
+        for (at, part) in line.split('`').enumerate() {
+            let code = at % 2 == 1;
+            if at > 0 {
+                out.push('`');
+            }
+            if code {
+                let call = part.starts_with("veecut ").then(|| as_call(part)).flatten();
+                out.push_str(call.as_deref().unwrap_or(part));
+                continue;
+            }
+            // "This works: veecut edit a.mp4 --kind vlog"
+            let (words, command) = match part.find(": veecut ") {
+                Some(at) => part.split_at(at + 2),
+                None => (part, ""),
+            };
+            if flags {
+                for (at, word) in words.split(' ').enumerate() {
+                    if at > 0 {
+                        out.push(' ');
+                    }
+                    let name = word.strip_prefix("--").unwrap_or_default();
+                    let end = name.find(|c: char| !c.is_ascii_lowercase() && c != '-');
+                    let (name, rest) = name.split_at(end.unwrap_or(name.len()));
+                    match name.is_empty() {
+                        true => out.push_str(word),
+                        false => out.push_str(&format!("`{}`{rest}", name.replace('-', "_"))),
+                    }
+                }
+            } else {
+                out.push_str(words);
+            }
+            let end = command.trim_end().len();
+            match as_call(&command[..end]) {
+                Some(call) if !command.is_empty() => {
+                    out.push_str(&format!("`{call}`{}", &command[end..]));
+                }
+                _ => out.push_str(command),
+            }
+        }
+    }
+    out
+}
+
 fn tool_result(out: Result<Out>) -> Value {
     match out {
         Ok(out) => {
-            let mut content = vec![
-                json!({ "type": "text", "text": if out.text.is_empty() { "done".to_string() } else { out.text } }),
-            ];
+            let text = match out.text.is_empty() {
+                true => "done".into(),
+                false => for_tools(&out.text, false),
+            };
+            let mut content = vec![json!({ "type": "text", "text": text })];
             if let Some(png) = out.png {
                 content.push(json!({ "type": "image", "data": base64::engine::general_purpose::STANDARD.encode(png), "mimeType": "image/png" }));
             }
@@ -969,7 +1133,8 @@ fn tool_result(out: Result<Out>) -> Value {
             result
         }
         Err(e) => {
-            json!({ "content": [{ "type": "text", "text": crate::fix_cmd::printed(&e) }], "isError": true })
+            let text = for_tools(&crate::fix_cmd::printed(&e), true);
+            json!({ "content": [{ "type": "text", "text": text }], "isError": true })
         }
     }
 }
@@ -994,7 +1159,7 @@ fn handle(
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false }, "prompts": { "listChanged": false } },
                 "serverInfo": { "name": "veecut", "title": "VeeCut Studio", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "VeeCut edits the user's videos in this workspace. `edit` runs a recipe on a recording and renders a draft unless no_render=true. For a change to an edit, try `do` first with the user's own words: it needs no ids, times or `status`. Use `actions` for what to do next, and `ops` (after `status`) for anything `do` cannot do. `render` makes the next draft; `frame`/`frames` let you look at the result. Never modify inbox/. Ask before paid services. For Higgsfield, quote first, tell the human the price and get approval before generate. A start image is uploaded to Higgsfield even for a quote: ask before sending it. No other uploads or publishing. Never request or handle tokens."
+                "instructions": "VeeCut edits the user's videos in this workspace. `edit` runs a recipe on a recording and renders a draft unless no_render=true; new clips of a long recording are made with it too (`kind` clips, `about` the words said in them). For a change to an edit, try `do` first with the user's own words: it needs no ids, times or `status`, and changes nothing when it does not understand. To remove spoken words use `cut_phrase` with the exact words. For anything else use `ops`: `status` has the ids and values, `schema` every op with its fields. `actions` says what would help most and lists what `do` can do. `render` makes the next draft; `frame`/`frames` let you look at the result. Never modify inbox/. Ask before paid services. For Higgsfield, quote first, tell the human the price and get approval before generate. A start image is uploaded to Higgsfield even for a quote: ask before sending it. No other uploads or publishing. Never request or handle tokens."
             }))
         }
         "ping" => Ok(json!({})),
@@ -1247,6 +1412,82 @@ mod tests {
             assert!(got["messages"][0]["content"]["text"].is_string());
         }
         assert!(handle(&None, "prompts/get", &json!({"name": "nope"})).is_err());
+    }
+
+    #[test]
+    fn what_was_written_for_a_shell_names_the_tools() {
+        for (shell, tools) in [
+            (
+                "It is gone. `veecut undo` takes it back.",
+                "It is gone. `undo` takes it back.",
+            ),
+            (
+                "`veecut do add_hook text=\"Your words\"` adds one.",
+                "`do {\"action\":\"add_hook\",\"inputs\":{\"text\":\"Your words\"}}` adds one.",
+            ),
+            (
+                "Give it with --music FILE, or `veecut captions --rebuild -p talk`.",
+                "Give it with `music` FILE, or `captions {\"project\":\"talk\",\"rebuild\":true}`.",
+            ),
+            (
+                "Music is missing\nThis works: veecut edit 'inbox/our trip' b.png --kind vlog --no-render --music inbox/song.wav\n",
+                "Music is missing\nThis works: `edit {\"files\":[\"inbox/our trip\",\"b.png\"],\"kind\":\"vlog\",\"music\":\"inbox/song.wav\",\"no_render\":true}`\n",
+            ),
+            (
+                "Run `veecut cutout --at 3.50 --dur 2.00 --mega MOON`.",
+                "Run `cutout {\"at\":3.5,\"dur\":2.0,\"mega\":\"MOON\"}`.",
+            ),
+        ] {
+            assert_eq!(for_tools(shell, true), tools);
+        }
+        // What only the person can do stays a command for the person.
+        for own in [
+            "The user can run `veecut connect claude --login`.",
+            "They run `veecut sources --approve asset-4`.",
+            "or run `veecut say` with --download in their own terminal",
+        ] {
+            assert_eq!(for_tools(own, true), own);
+        }
+        // Something somebody said is not an option.
+        assert_eq!(for_tools("well --you know", false), "well --you know");
+    }
+
+    #[test]
+    fn a_missing_file_over_mcp_is_answered_with_the_call_that_works() {
+        if veecut_engine::media::ffprobe().is_err() {
+            return;
+        }
+        let (_temp, ctx, _dir) = crate::commands::tests::speech_project();
+        std::fs::create_dir_all(ctx.ws.inbox()).unwrap();
+        std::fs::write(ctx.ws.inbox().join("words.txt"), "Sun\nSea\n").unwrap();
+        let args = json!({"files": ["inbox/words.txt"], "kind": "music-video"});
+        let result = tool_result(call(&Some(ctx.ws.root.clone()), "edit", &args));
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert_eq!(result["isError"], true, "{text}");
+        assert!(!text.contains("veecut "), "{text}");
+        let call = text.split("`edit ").nth(1).expect(text);
+        let call = call.split('`').next().unwrap();
+        let call: Value = serde_json::from_str(call).unwrap();
+        assert_eq!(call["kind"], "music-video");
+        validate_args("edit", &call).unwrap();
+    }
+
+    /// The note Studio sends, this server and the skill are read by the same agents.
+    #[test]
+    fn every_guide_names_the_simplest_way_first() {
+        let hello = handle(&None, "initialize", &json!({})).unwrap();
+        let hello = hello["instructions"].as_str().unwrap().replace('`', "");
+        let skill = include_str!("../../veecut-engine/skill/SKILL.md");
+        let skill = skill.split("## Notes from VeeCut Studio").nth(1).unwrap();
+        let note = veecut_engine::agent::studio_prompt(Path::new("p"), "", None, &[], None);
+        for (guide, [first, then, last]) in [
+            (hello.as_str(), ["try do first", "cut_phrase", "use ops"]),
+            (skill, ["veecut do ", "veecut cut-phrase", "veecut ops"]),
+            (&note, ["veecut do ", "veecut cut-phrase", "veecut ops"]),
+        ] {
+            let at = |way: &str| guide.find(way).unwrap_or_else(|| panic!("{way}: {guide}"));
+            assert!(at(first) < at(then) && at(then) < at(last), "{guide}");
+        }
     }
 
     #[test]
@@ -1729,6 +1970,9 @@ mod tests {
         let size = list.to_string().len();
         assert!(size < 8_000, "{size} bytes");
         assert!(list.get("structuredContent").is_none(), "{list}");
+        // The short form of a caption's words, or an agent works out a time for each of them.
+        let text = list["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(r#"{"words":""#), "{text}");
         let one = reply(json!({"op": "trim"}));
         let text = one["content"][0]["text"].as_str().unwrap();
         let op: Value = serde_json::from_str(text).unwrap();

@@ -20,7 +20,7 @@ mod subjects;
 pub(crate) use beat::cut_twice_as_often;
 pub use choose::{Missing, Need, choose, folder, quoted, quoted_path};
 pub(crate) use edges::{Breath, SLIVER, by_fours};
-pub use listen::{NobodySpeaks, heard, listen, unheard};
+pub use listen::{NobodySpeaks, heard, listen, unheard, whole};
 pub(crate) use listen::{known, listen_downloads, no_words, speakers};
 pub use named::{chosen_name, video_name};
 pub(crate) use receipt::{REVIEW_PREFIX, SUMMARY_PREFIX};
@@ -125,6 +125,9 @@ pub struct EditRequest {
     pub transcribe: Option<TranscribeOptions>,
     /// How many clips the `clips` recipe makes.
     pub clips: usize,
+    /// What the clips are about: words that are said in them, "navigation, descent". None takes
+    /// the strongest moments.
+    pub about: Option<String>,
     /// Render a draft at the end.
     pub render: bool,
     /// Documentaries and explainers: search free, licence-tracked pictures for lines without any.
@@ -157,6 +160,7 @@ impl EditRequest {
             language: None,
             transcribe: None,
             clips: 3,
+            about: None,
             render: true,
             find: false,
             motion: None,
@@ -233,6 +237,9 @@ pub fn edit_until(
         bail!(
             "motion is only supported for explainer edits; choose --kind explainer or omit motion"
         );
+    }
+    if req.about.is_some() && req.kind != VideoKind::Clips {
+        bail!("about chooses the clips of a long recording; choose --kind clips or omit about");
     }
     if req.picture_style.is_some()
         && !matches!(

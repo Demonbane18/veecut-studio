@@ -299,7 +299,11 @@ impl Ctx {
                 .map_err(project_error)?;
             done.keep_words(&dir)?;
         }
-        Ok(report(&done, &steps, changed, place.dry_run))
+        let mut out = report(&done, &steps, changed, place.dry_run);
+        if changed && !place.dry_run {
+            out.text.push_str(&self.unnamed(arg, &dir));
+        }
+        Ok(out)
     }
 }
 

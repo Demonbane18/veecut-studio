@@ -66,16 +66,19 @@ From BrewReel, [Finderchangchang/promo-video-skill](https://github.com/Findercha
 
 ## Common notes
 
+Try `veecut do "THE NOTE"` first, in the user's own words. The rows below are what it understands, or what to do when it says it cannot.
+
 | Note | Fix |
 | --- | --- |
 | "Change this line" | `{"op":"patch","item":"text-3","patch":{"text":"Edit in *minutes*"}}` |
 | "Make this word pop" | Wrap it in asterisks in the text: `"Ship *today*"` |
+| "Add a line" | `veecut do add_title text="Out now" at=0:12`. `ops` says so when a text lies over another one; give them different times. |
 | "Make this line big" | `{"op":"patch","item":"text-2","patch":{"preset":"kinetic"}}` (best for one to three words) |
-| "Too long" | Run the recipe again with fewer lines, or `cut_range` a line's two bars |
+| "Too long" | `veecut do "make it 15 seconds"`, or run the recipe again with fewer lines |
 | "Show the logo at the end" | `veecut add logo.png --role logo`, then `add_clip` it on `broll` with a `frame` over the end card, using the printed id |
 | "Use our brand color" | `{"op":"patch","item":"text-5","patch":{"style":{"accent":"#FF4F00"}}}` on each text, and save it as a rule |
 | "Square version" | `veecut render --aspect 1:1` |
-| "No sound effects" | `{"op":"set","path":"/tracks/5/muted","value":true}` after checking that track 5 is `sfx` |
+| "No sound effects" | `veecut do "mute the sounds"` |
 
 More in `reference/editor-api.md`, relative to the loaded `SKILL.md` directory, never the workspace root.
 

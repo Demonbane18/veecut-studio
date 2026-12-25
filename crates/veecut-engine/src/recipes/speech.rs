@@ -744,19 +744,32 @@ pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()>
     let opts = job.transcribe_options()?;
     let transcript = hear(job.ws, &recording, "source", &opts, &job.cancel, progress)?;
     let plan = analyze::plan_cuts(&transcript, &samples, SAMPLE_RATE, &job.cut_settings());
+    let said = match &job.req.about {
+        Some(about) => transcript.about(about)?,
+        None => Vec::new(),
+    };
     let wanted = job.req.clips.max(1);
     // With the breath around it a clip still is under a minute.
-    let moments = analyze::highlights(&transcript, &plan.keep, 20.0, 59.0, wanted);
+    let moments = analyze::highlights(&transcript, &plan.keep, 20.0, 59.0, wanted, &said);
     if moments.is_empty() {
         bail!(
             "found no self-contained moment between 20 and 60 seconds; is the recording long enough?"
         );
     }
     if moments.len() < wanted {
-        job.report.summary.push(format!(
-            "Made {}: no other part makes sense by itself",
-            super::count(moments.len(), "clip")
-        ));
+        match &job.req.about {
+            Some(about) => job.report.review.push(format!(
+                "Only {} about {about:?}, so there are no more clips.",
+                match moments.len() {
+                    1 => "one part of the recording is".into(),
+                    n => format!("{n} parts of the recording are"),
+                }
+            )),
+            None => job.report.summary.push(format!(
+                "Made {}: no other part makes sense by itself",
+                super::count(moments.len(), "clip")
+            )),
+        }
     }
     for (n, m) in moments.iter().enumerate() {
         progress(&format!(
@@ -1910,7 +1923,7 @@ mod tests {
         }
         t.duration = t.words.last().unwrap().end;
         let keep: Vec<_> = t.words.iter().map(|w| (w.start, w.end)).collect();
-        let moments = analyze::highlights(&t, &keep, 20.0, 60.0, 1);
+        let moments = analyze::highlights(&t, &keep, 20.0, 60.0, 1, &[]);
         assert_eq!(moments.len(), 1);
         let m = &moments[0];
         let ranges: Vec<_> = keep

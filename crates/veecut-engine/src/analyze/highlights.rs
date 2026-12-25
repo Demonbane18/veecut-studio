@@ -43,13 +43,20 @@ const FRAME: f64 = 1.0 / 30.0;
 /// Beside that a strong first sentence counts (a question, a number, a bold claim, talking to
 /// "you"), the video's topic words, lively delivery, one topic and a length around 40 seconds. A
 /// story told twice is in one clip, once.
+///
+/// `said` are the moments a clip has to have one of (see [`Transcript::about`]); without any, every
+/// part may become a clip.
 pub fn highlights(
     transcript: &Transcript,
     keep: &[(f64, f64)],
     min_len: f64,
     max_len: f64,
     count: usize,
+    said: &[(f64, f64)],
 ) -> Vec<Highlight> {
+    /// What each time the topic comes up adds to a score, for as many as [`OFTEN`].
+    const TOPIC: f64 = 0.1;
+    const OFTEN: usize = 4;
     let talk = Talk::new(transcript);
     let lines = &talk.lines;
     let words = &transcript.words;
@@ -96,6 +103,13 @@ pub fn highlights(
                 {
                     continue;
                 }
+                let heard = |&&(from, to): &&(f64, f64)| {
+                    from >= start && to <= end && kept_len(keep, from, to) > (to - from) / 2.0
+                };
+                let topical = said.iter().filter(heard).count();
+                if topical == 0 && !said.is_empty() {
+                    continue;
+                }
                 let inside = &lines[i..=k];
                 let topics = || inside.iter().flat_map(|line| &line.topics);
                 let known = topics()
@@ -111,6 +125,7 @@ pub fn highlights(
                     + 0.24 * talk.begins(k + 1)
                     + 0.22 * talk.begins(i)
                     + 0.12 * density
+                    + TOPIC * topical.min(OFTEN) as f64
                     + 0.05 * energy
                     - 0.004 * (kept - 38.0).abs()
                     - 0.3 * apart;
@@ -307,7 +322,7 @@ mod tests {
             duration: 20.0,
             words,
         };
-        let found = highlights(&t, &[(0.0, 20.0)], 3.0, 8.0, 2);
+        let found = highlights(&t, &[(0.0, 20.0)], 3.0, 8.0, 2, &[]);
         assert_eq!(found.len(), 2);
         assert!(found[0].title.starts_with("Why do 90%"), "{found:?}");
         assert!(found[0].end <= found[1].start || found[1].end <= found[0].start);
@@ -350,7 +365,7 @@ mod tests {
     #[test]
     fn a_clip_makes_sense_to_somebody_who_saw_nothing_else() {
         let t = words_of(FIRESIDE);
-        let found = highlights(&t, &[(0.0, t.duration)], 8.0, 32.0, 9);
+        let found = highlights(&t, &[(0.0, t.duration)], 8.0, 32.0, 9, &[]);
         assert!(found.len() >= 2, "{found:?}");
         let said = |clip: &Highlight| -> String {
             let words = t.words.iter();
@@ -396,7 +411,7 @@ mod tests {
              We repeat that measurement before we go down.",
         );
         let keep = vec![(0.0, t.duration)];
-        let found = highlights(&t, &keep, 1.0, 30.0, 1);
+        let found = highlights(&t, &keep, 1.0, 30.0, 1, &[]);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(
             found[0].title.starts_with("We have done"),
@@ -406,10 +421,37 @@ mod tests {
     }
 
     #[test]
+    fn clips_about_a_topic_are_those_in_which_it_is_said() {
+        let talk = "Why do 90% of you never stop here? Creators always win big. \
+                    We looked at the map. Navigation takes us down slowly. \
+                    The food was good. We ate dinner late. \
+                    Then came the descents. They were long and dark.";
+        let t = words_of(talk);
+        let keep = [(0.0, t.duration)];
+        let titles = |topic: Option<&str>| -> Vec<String> {
+            let said = topic.map_or(Vec::new(), |topic| t.about(topic).unwrap());
+            let found = highlights(&t, &keep, 2.0, 5.0, 3, &said);
+            found.into_iter().map(|clip| clip.title).collect()
+        };
+        assert!(titles(None)[0].starts_with("Why do 90%"));
+        let clips = titles(Some("navigation and descent"));
+        assert_eq!(clips.len(), 2, "{clips:?}");
+        assert!(
+            clips.iter().all(|clip| !clip.starts_with("Why")),
+            "{clips:?}"
+        );
+        // A word that was cut out is in no clip.
+        let map = t.about("Navigation").unwrap();
+        let without = [(0.0, map[0].0), (map[0].1, t.duration)];
+        assert!(highlights(&t, &without, 2.0, 5.0, 3, &map).is_empty());
+        assert!(t.about("rockets").is_err() && t.about(" , ").is_err());
+    }
+
+    #[test]
     fn window_extends_until_kept_time_meets_the_floor() {
         let t = words_of(&"Creators can learn. ".repeat(50));
         let keep: Vec<_> = t.words.iter().map(|w| (w.start, w.end)).collect();
-        let found = highlights(&t, &keep, 20.0, 60.0, 1);
+        let found = highlights(&t, &keep, 20.0, 60.0, 1, &[]);
         assert_eq!(found.len(), 1, "{found:?}");
         let kept: f64 = keep
             .iter()
@@ -463,7 +505,7 @@ mod tests {
             duration: 380.38,
             words,
         };
-        let found = highlights(&t, &[(371.92, 380.38)], 1.0, 30.0, 1);
+        let found = highlights(&t, &[(371.92, 380.38)], 1.0, 30.0, 1, &[]);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(
             found[0].title.starts_with("And"),

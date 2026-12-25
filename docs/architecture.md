@@ -754,8 +754,9 @@ pub fn face_track(path: &Path, range: (f64, f64)) -> Result<Vec<FaceSample>>;
 /// Median center of the detected boxes, used for crop focus.
 pub fn focus(faces: &[FaceSample]) -> Option<Point>;
 pub struct Highlight { pub start: f64, pub end: f64, pub score: f32, pub title: String, pub reason: String }
-/// `keep` is the keep list of a `plan_cuts`: a clip is measured by what it plays.
-pub fn highlights(transcript: &Transcript, keep: &[(f64, f64)], min_len: f64, max_len: f64, count: usize) -> Vec<Highlight>;
+/// `keep` is the keep list of a `plan_cuts`: a clip is measured by what it plays. With
+/// `said` (`Transcript::about`) each clip has one of those moments.
+pub fn highlights(transcript: &Transcript, keep: &[(f64, f64)], min_len: f64, max_len: f64, count: usize, said: &[(f64, f64)]) -> Vec<Highlight>;
 /// How well a line can be the first thing somebody hears or reads: 0 for "Did it?" and "That is why.".
 pub fn stands_alone(text: &str) -> f64;
 /// Sentences by their end marks; a breath in the middle ends nothing.
@@ -1307,7 +1308,8 @@ pub enum Output {
 pub fn run(ws: &Workspace, kind: AgentKind, prompt: &str, selection: &Selection, stop: &Stop, on_output: &mut dyn FnMut(Output)) -> Result<Outcome>;
 pub fn run_with_fallback(ws: &Workspace, kind: AgentKind, prompt: &str, selection: &Selection, fallback: &[AgentKind], stop: &Stop, on_output: &mut dyn FnMut(Output)) -> Result<Outcome>;
 pub fn sign_in(kind: AgentKind) -> Result<std::process::ExitStatus>; // the CLI's own sign-in in this terminal; AgentKind::sign_in_command() names it
-pub const AGENT_RUN_ENV: &str = "VEECUT_AGENT_RUN"; // "1" in every agent `run` starts, "mcp" in `veecut mcp` of any other
+pub const AGENT_RUN_ENV: &str = "VEECUT_AGENT_RUN"; // set in every agent `run` starts, "mcp" in `veecut mcp` of any other
+pub fn end_with_the_run(server: bool); // called by main: ends this program once the person stopped the run it belongs to
 pub fn in_agent_run() -> bool;       // either of them
 pub fn started_by_veecut() -> bool;  // "1": nobody can answer its questions
 pub struct NoteAnnotation<'a> { pub region: Option<Rect>, pub frame_path: Option<&'a Path> }
@@ -1333,9 +1335,19 @@ Agents run in a separate Unix process group or a Windows Job Object. Stop and CL
 terminate that group/job, reap the agent and drain output before reporting Stopped. Studio
 also stops its agent on exit. Unix helpers that deliberately create a new session/group
 escape group termination; ordinary inherited hooks and MCP children remain in the group.
-Studio and the evaluation harness share `agent::studio_prompt`: phrase cuts use `cut-phrase`
-with optional `--occurrence` and `transcript-search` to list matches (MCP `cut_phrase` and
-`transcript_search`); other edits use ops. The prompt asks for a short reply and forbids render
+oh-my-pi and others start each shell command in a group of its own, so `veecut` ends itself: a run
+holds a lock on a small temporary file (`process::Leash`) whose path is the value of
+`VEECUT_AGENT_RUN`, and `end_with_the_run`, which `main` calls for every command but `studio`, waits
+for that lock on a thread. When the run was stopped or failed, or VeeCut is gone, it kills its own
+process group, the speech model and ffmpeg included. After a run that ended by itself the file says
+so, and a command left in the background finishes. `veecut mcp` has no path; it ends when the agent
+that started it is gone.
+Studio and the evaluation harness share `agent::studio_prompt`. It names the ways in this order,
+and so do the MCP server's `instructions` and the skill: `do` with the user's own words, `cut-phrase`
+for spoken words (with optional `--occurrence`, and `transcript-search` to list matches), `ops` for
+anything else, with `status --json` and `schema`. Each command in it names the project with `-p`: without that the
+project changed last would change. The prompt also says that new clips of a long recording
+are made with `edit --kind clips --about`, or an agent puts them one after another in the open project. The prompt asks for a short reply and forbids render
 or opening a video unless requested. A note can include the playhead, selected item IDs and
 a normalized region. If the user includes a check frame, the prompt gives its project-relative
 PNG path, not the image bytes.
@@ -1408,8 +1420,9 @@ runs out, the error is the last started agent's. Fallback is off until `[agent] 
 lists agents; unknown names in it are ignored. `veecut-eval` calls `run`, so an evaluation
 always measures the named agent.
 
-Every agent `run` starts has `VEECUT_AGENT_RUN=1`, and so has the `veecut mcp` that VeeCut registers
-for a run of Claude, Codex or an ACP agent, because some agents pass their MCP servers no environment.
+Every agent `run` starts has `VEECUT_AGENT_RUN` set, to the path of the run's file. The `veecut mcp`
+that VeeCut registers for a run of Claude, Codex or an ACP agent has `1`, because some agents pass
+their MCP servers no environment.
 A `veecut mcp` without it was started by the person's own agent and sets `mcp` for itself, since only
 agents call it. `veecut studio` takes it off: a person sits at the window. With either value:
 
@@ -1635,7 +1648,7 @@ pub struct EditRequest { pub kind: VideoKind, pub sources: Vec<PathBuf>, pub bro
                          pub bed: Option<Bed> /* music VeeCut makes; a vlog or promo without a song gets Bed::suits(kind) */,
                          pub voice: Option<PathBuf>, pub script: Option<speak::Speak> /* explainer, documentary: spoken first */, pub copy: Option<String>, pub canvas: Option<Canvas>, pub name: Option<String>,
                          pub hook: Option<String>, pub language: Option<String>, pub transcribe: Option<TranscribeOptions>,
-                         pub clips: usize, pub render: bool, pub find: bool /* documentary: search footage */,
+                         pub clips: usize, pub about: Option<String> /* clips: words said in them */, pub render: bool, pub find: bool /* documentary: search footage */,
                          pub motion: Option<ExplainerMotion>, pub picture_style: Option<String>,
                          pub skill: Option<String> /* installed look to apply */,
                          pub pace: Option<style::Pace> /* else my-style.toml's */ }
@@ -1656,6 +1669,9 @@ pub fn check_with(path: &Path, loudness: Option<Loudness>) -> Result<QaReport>; 
 pub fn listen(ws: &Workspace, dir: &Path, project: &Project, cancel: &generate::Stop, progress: &mut dyn FnMut(&str)) -> Result<Vec<Transcript>>;
 pub fn heard(dir: &Path, project: &Project) -> Result<Vec<Transcript>>; // the saved words captions come from
 pub fn unheard(dir: &Path, project: &Project) -> Result<bool>; // someone speaks whose words are not saved: listen first
+// A clip of a long recording keeps only the words of its stretch. The rest is in projects/.sources/, which every
+// recording's words go to: `heard` takes them from there once the clip plays another part.
+pub fn whole(dir: &Path, own: &Transcript) -> Option<Transcript>;
 // Music under the whole edit the way recipes lay it: repeated, faded, ducked when someone speaks.
 // It gets 11 dB down, or more when that leaves it less than 14 dB under a quiet voice.
 pub fn music(project: &Project) -> Option<&Asset>;
@@ -3080,15 +3096,16 @@ veecut connect higgsfield             sign in through Higgsfield's own browser c
 veecut sample                         put the sample recording in inbox/ (drawn here; no network, no speech model)
 veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE...] [--music FILE|NAME]
             [--voice FILE] [--copy TEXT|FILE] [--name NAME] [--hook TEXT] [--language CODE]
-            [--clips N] [--no-render] [--find] [--motion hold|push|glide]
+            [--clips N] [--about WORDS] [--no-render] [--find] [--motion hold|push|glide]
             [--generate-pictures [--picture-style TEXT] [--yes]]
                                       run the recipe for kind K on the files, or the newest inbox video;
                                       without K, recipes::choose looks at the files and says what it chose; a
                                       folder stands for the media and text in it; what is missing is named
                                       before any work, with a command that works;
                                       reports projects, matching project_slugs, drafts, summary and review;
-                                      --no-render gives a preview command per timeline instead of a video
-veecut status                         kind, length, tracks, items with id, time, volume and mute, style sources, drafts,
+                                      --no-render gives a preview command per timeline instead of a video;
+                                      --about makes clips only of moments in which one of the words is said
+veecut status [PROJECT]               kind, length, tracks, items with id, time, volume and mute, style sources, drafts,
                                       sections, finals, open notes, missing media, and what waits in inbox/ unused;
                                       without a project: what waits there and the command to start with
                                       are marked MISSING (`missing` ids in --json)
@@ -3104,15 +3121,23 @@ veecut copy [--name NAME] [--for-v3]  copy the project to a new folder (for anot
                                       slug; media stays where it is and undo history is not copied;
                                       --for-v3 (MCP for_v3) omits style part history in the copy and returns
                                       a notice to check caption timing in the receiving editor
-veecut transcript [--srt|--vtt|--raw]   sentence source/timeline ranges to milliseconds; captions as SRT/VTT; raw words
-veecut transcript-search "PHRASE"     exact spoken-word matches with word timings and 1-based occurrences,
-                                      or the nearest words when nobody says exactly that
+veecut transcript [--srt|--vtt|--raw] [--source]
+                                      sentence source/timeline ranges to milliseconds; captions as SRT/VTT; raw words;
+                                      --source reads the whole recording a clip was made from
+veecut transcript-search "PHRASE" [--source]
+                                      exact spoken-word matches with word timings and 1-based occurrences,
+                                      or when the recording says it outside the edit, or the nearest words when nobody
+                                      says exactly that; --source searches the whole recording
 veecut cut-phrase "PHRASE" [--occurrence N]
                                       remove one selected match; refuses ambiguous cuts
 veecut do ["REQUEST"|ACTION] [INPUT=VALUE]... [--at TIME] [--item ID]... [--dry-run] [--download]
                                       simple edits without an agent, one undo step; without a request, the best next
                                       steps for this edit; --list shows every action (see `actions`)
-veecut ops JSON|--file F|-            apply Editor API ops atomically; layout changes also report actual caption bounds
+veecut actions [PROJECT]              the same as do --list; with a project the MCP tool `actions`: what would help
+                                      it most, then every action for this kind of video
+veecut ops JSON|--file F|-            apply Editor API ops atomically; layout changes also report actual caption bounds,
+                                      and a text or picture on a face or a text on another text is named with the op that
+                                      moves it off (covered_faces, covered_texts)
 veecut schema [OP]                    every op with its fields and types, one line each; OP prints that op's JSON
                                       schema; --json without OP is the full JSON schema
 veecut list KIND                      names to use in an edit with a line about each: transitions, effects,
@@ -3253,6 +3278,8 @@ they do not construct paths from caller text or inspect unrelated skill contents
 `only` (one of the CLI section names, declared by the pack), and `dry_run` (defaults to `false`).
 Image slot values can be project asset IDs or paths; new file paths must resolve inside the
 workspace for MCP. Relative paths are from the project folder.
+Messages are written for the command line. `mcp::for_tools` turns a command in them into the call that
+does the same, and leaves what only the person can do in a terminal.
 Dry runs return `triggers` (each with `on`, `template` and `firings` in seconds) and `ops` (count).
 `edit` takes `skill`. `no_render: true` saves projects without exporting files. Use an
 entry from `project_slugs` as the `project` of later calls. `status` separates `drafts`,
@@ -3306,6 +3333,9 @@ cover kind/canvas/source identity, exact style changes, kept source ranges, time
 kind-specific edits and caption/mouth geometry. Cue timestamps alone are not word timing.
 Visual truth is disclosed as a detector-derived proxy; missing evidence fails as `check`.
 Every check variant has passing and failing project tests.
+Beats come from `derive::beats`, the list VeeCut cuts on and shows. A sped-up part is wrong when a word of
+the frozen transcript lies in it, not when it is loud. The clips task starts from clips cut to 12 s, and
+its words are those of the whole recording.
 Unrelated-field comparisons tolerate numeric roundoff up to `1e-6` and ignore derived
 main-track starts. Recipes can save float noise that later ops normalize; this must not
 turn a correct edit into a check failure.

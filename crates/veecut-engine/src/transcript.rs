@@ -426,9 +426,25 @@ impl Transcript {
     }
 
     pub fn speech_index(&self, project: &Project) -> SpeechIndex {
+        self.index(self.raw_placed(project))
+    }
+
+    /// Every word at its own time in the recording, whatever an edit keeps of it.
+    fn recorded(&self) -> SpeechIndex {
+        let words = self.words.iter().enumerate();
+        let words = words.map(|(index, word)| Raw {
+            index,
+            span: 0,
+            t_start: word.start,
+            t_end: word.end,
+            joined: index > 0,
+        });
+        self.index(words.collect())
+    }
+
+    fn index(&self, words: Vec<Raw>) -> SpeechIndex {
         let mut run = 0;
-        let tokens = self
-            .raw_placed(project)
+        let tokens = words
             .into_iter()
             .filter_map(|word| {
                 // A cut through even a punctuation-only token breaks adjacency.
@@ -471,6 +487,50 @@ impl Transcript {
             near.occurrence = place.map_or(1, |m| m.occurrence);
         }
         found
+    }
+
+    /// Every place `phrase` is said in the recording itself, whatever an edit keeps of it. All
+    /// times are those of the recording.
+    pub fn find_in_recording(&self, phrase: &str) -> Result<Vec<PhraseMatch>> {
+        let index = self.recorded();
+        let found = self.describe(index.matching(phrase)?.map(|(_, win)| win));
+        Ok(found.into_iter().map(|m| m.0).collect())
+    }
+
+    /// The words of the recording nearest to `phrase`, as [`Transcript::near_phrase`] has them for
+    /// an edit.
+    pub fn near_in_recording(&self, phrase: &str) -> Vec<PhraseMatch> {
+        let index = self.recorded();
+        let found = self.describe(index.near(phrase).into_iter().map(|(_, win)| win));
+        found.into_iter().map(|m| m.0).collect()
+    }
+
+    /// The moments of the recording at which somebody says what clips should be about: words or
+    /// phrases with commas between them, "navigation, descent". An error when nobody says any of
+    /// them.
+    pub fn about(&self, topic: &str) -> Result<Vec<(f64, f64)>> {
+        let listed = topic.replace([';', '\n', '&'], ",");
+        let listed = listed.replace(" and ", ",").replace(" or ", ",");
+        let phrases = listed.split(',').map(str::trim);
+        let phrases: Vec<&str> = phrases
+            .filter(|phrase| phrase.contains(char::is_alphanumeric))
+            .collect();
+        if phrases.is_empty() {
+            bail!("Say what the clips should be about, for example \"navigation, descent\".");
+        }
+        let mut said = Vec::new();
+        for phrase in phrases {
+            let mut found = self.find_in_recording(phrase)?;
+            if found.is_empty() {
+                found = self.near_in_recording(phrase);
+            }
+            said.extend(found.iter().map(|m| (m.source_start, m.source_end)));
+        }
+        if said.is_empty() {
+            bail!("Nobody says {topic:?} or anything like it in this recording.");
+        }
+        said.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Ok(said)
     }
 
     fn describe<'a>(

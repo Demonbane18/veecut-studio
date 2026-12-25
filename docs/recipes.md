@@ -41,6 +41,8 @@ Without `--kind`, VeeCut looks at the files and says in one line what it chose a
 
 Name several files or a folder and each gets its part: `veecut edit inbox/trip --kind vlog` takes the clips, the song and the text in it. Several recordings follow each other in one edit. When something is missing, `veecut edit` lists all of it before it starts, with a command that works.
 
+Want clips about something? `veecut edit inbox/talk.mp4 --kind clips --about "navigation, descent"` takes only moments in which one of these words is said.
+
 To review before exporting, use `veecut edit --no-render`. It saves the timeline and prints a preview command for each project. For a numbered draft, run `veecut render -p SLUG`. All shapes and section tests share one version sequence. `veecut status -p SLUG` lists drafts, sections and named finals separately.
 
 Use `veecut render -p SLUG --range 2-5` to test three seconds. Add `--final` to check final quality without replacing your delivery. The test gets its own `-section.mp4`. If you use `--out`, choose a new file, not an outbox draft or final name. **For a full video, `--out` and `--final` can still replace an earlier file.**

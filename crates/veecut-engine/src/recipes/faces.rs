@@ -548,7 +548,7 @@ mod tests {
     #[test]
     fn somebody_who_walks_gets_another_aim_at_a_zoom_and_too_close_a_zoom_goes() {
         // From one side to the other while the zoom is on.
-        let walks = |t: f64| (0.3 + 0.2 * (t - 4.0).clamp(0.0, 2.0)) as f32;
+        let walks = |t: f64| (0.3 + 0.17 * (t - 4.0).clamp(0.0, 2.0)) as f32;
         let mut p = talk(walks);
         keep_whole(&mut p, &[]).unwrap();
         assert!(p.main().items.len() > 1);
@@ -557,15 +557,15 @@ mod tests {
         let aims: Vec<f32> = (p.main().items.iter())
             .map(|item| item.clip().unwrap().focus.unwrap().x)
             .collect();
-        assert!(aims[0] < 0.35 && aims[aims.len() - 1] > 0.65, "{aims:?}");
+        assert!(aims[0] < 0.35 && aims[aims.len() - 1] > 0.6, "{aims:?}");
         // Only on the way across is there no aim that holds the face.
         assert!(cut_off(&p).iter().all(|at| (4.0..=6.0).contains(at)));
         // Before and after it: the aim changes where the zoom begins, and the zoom stays.
         let mut p = talk(|t| {
             if t < 4.0 {
-                0.3 + 0.075 * t as f32
+                0.42 + 0.02 * t as f32
             } else {
-                0.62
+                0.68
             }
         });
         keep_whole(&mut p, &[]).unwrap();

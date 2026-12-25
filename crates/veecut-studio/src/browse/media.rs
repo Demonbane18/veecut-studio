@@ -38,15 +38,15 @@ pub(in crate::app) struct Media {
     pub(in crate::app) scrub: Scrub,
 }
 
-/// A video's pictures side by side, ready to draw; none if it could not be read.
-type Sheet = Option<(Strip, egui::TextureHandle)>;
+/// A video's pictures side by side, read or ready to draw; none if it could not be read.
+type Sheet<P> = Option<(Strip, P)>;
 
 /// The pictures of the one video under the pointer, to run through it without opening it.
 #[derive(Default)]
 pub(in crate::app) struct Scrub {
     /// The last video read.
-    shown: Option<(PathBuf, Sheet)>,
-    reading: Option<(PathBuf, mpsc::Receiver<Option<(Strip, egui::ColorImage)>>)>,
+    shown: Option<(PathBuf, Sheet<egui::TextureHandle>)>,
+    reading: Option<(PathBuf, mpsc::Receiver<Sheet<egui::ColorImage>>)>,
 }
 
 impl Scrub {

@@ -65,13 +65,13 @@ pub(super) fn same_change(old: &[Effect], next: &[Effect], theirs: &[Effect]) ->
     let has = |all: &[Effect], fx: Fx| all.iter().any(|effect| effect.fx == fx);
     let gone = |fx: Fx| has(old, fx) && !has(next, fx);
     let stays = theirs.iter().filter(|effect| !gone(effect.fx));
-    let mut theirs: Vec<Effect> = stays.cloned().collect();
+    let mut theirs: Vec<Effect> = stays.copied().collect();
     for (at, now) in next.iter().enumerate() {
         let Some(was) = old.iter().find(|was| was.fx == now.fx) else {
             if !has(&theirs, now.fx) && theirs.len() < MOST {
                 // Smooth skin comes first, everything else last.
                 let at = if at == 0 { 0 } else { theirs.len() };
-                theirs.insert(at, now.clone());
+                theirs.insert(at, *now);
             }
             continue;
         };

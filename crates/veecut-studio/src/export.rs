@@ -170,8 +170,8 @@ struct Shot {
 struct PlaceShots {
     revision: u64,
     stop: Stop,
-    rx: Option<mpsc::Receiver<([u32; 2], Fitted, Option<egui::ColorImage>)>>,
-    places: Vec<([u32; 2], Fitted, Option<egui::TextureHandle>)>,
+    rx: Option<mpsc::Receiver<Placed<egui::ColorImage>>>,
+    places: Vec<Placed<egui::TextureHandle>>,
 }
 
 impl Drop for PlaceShots {
@@ -182,6 +182,9 @@ impl Drop for PlaceShots {
 
 /// The edit in another shape, or why it cannot have that one.
 type Fitted = Result<Arc<Project>, String>;
+
+/// A size, the edit in it, and its picture unless that could not be drawn.
+type Placed<P> = ([u32; 2], Fitted, Option<P>);
 
 /// A copy of `project` of this `size`, changed like asking for that shape changes it: a screen stays
 /// whole, faces and captions keep their place.

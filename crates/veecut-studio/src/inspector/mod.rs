@@ -962,9 +962,9 @@ mod tests {
         let [grain, glow, vhs] = [Fx::Grain, Fx::Glow, Fx::Vhs].map(usual_effect);
         let mut second = desk.item("base").clone();
         (second.id, second.start) = ("second".into(), 6.0);
-        second.effects = vec![glow.clone(), grain.clone()];
+        second.effects = vec![glow, grain];
         desk.project.main_mut().items.push(second);
-        desk.project.item_mut("base").unwrap().effects = vec![grain.clone(), vhs.clone()];
+        desk.project.item_mut("base").unwrap().effects = vec![grain, vhs];
         let on = |desk: &Desk, id: &str| -> Vec<Fx> {
             let effects = &desk.item(id).effects;
             effects.iter().map(|effect| effect.fx).collect()
@@ -972,10 +972,10 @@ mod tests {
         desk.slide("Smooth skin");
         assert_eq!(on(&desk, "base"), [Fx::SmoothSkin, Fx::Grain, Fx::Vhs]);
         assert_eq!(on(&desk, "second"), [Fx::SmoothSkin, Fx::Glow, Fx::Grain]);
-        assert_eq!(desk.item("second").effects[1..], [glow, grain.clone()]);
+        assert_eq!(desk.item("second").effects[1..], [glow, grain]);
 
         // The strength of an effect both have moves in both, and nothing else does.
-        let (old, theirs) = (vec![grain.clone(), vhs.clone()], desk.item("second"));
+        let (old, theirs) = (vec![grain, vhs], desk.item("second"));
         let mut next = old.clone();
         next[0].amount = 0.2;
         let now = effects::same_change(&old, &next, &theirs.effects);

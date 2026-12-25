@@ -66,7 +66,14 @@ fn report(edit: &mut Edit, items: &[Item], title: &str) -> Report {
 pub(super) fn resize(edit: &mut Edit) -> Result<Report> {
     let bigger = edit.values.choice("size") == "bigger";
     let by = if bigger { STEP } else { 1.0 / STEP };
-    let items = chosen(edit, has_size);
+    let items = match edit.values.choice("what") {
+        "selected" => chosen(edit, has_size),
+        what => {
+            let ids = super::added::meant(edit, what)?;
+            let items = ids.iter().filter_map(|id| edit.p.item(id));
+            items.filter(|item| has_size(item)).cloned().collect()
+        }
+    };
     if items.is_empty() {
         bail!("Select a title, a sticker or a picture first.");
     }

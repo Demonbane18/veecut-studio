@@ -45,7 +45,6 @@ tanggalin yung sinabi kong long pauses | cut_phrase phrase=long pauses
 tanggalin mo yung "sample recording" | cut_phrase phrase=sample recording
 cut the first "you say a line" | cut_phrase phrase=you say a line which=first
 remove "sample recording" and the last "you say a line" | cut_phrase phrase=sample recording ; cut_phrase phrase=you say a line which=last
-cut the last sentence | -
 cut the part where I say something about bananas | -
 
 # Make shorter
@@ -165,8 +164,8 @@ lagyan mo ng sticker na puso dito | add_sticker sticker=Red heart
 add a thumbs up emoji | add_sticker sticker=Like
 add a sticker | -
 add a dinosaur sticker | -
-remove the fire sticker | remove what=sticker
-make the fire sticker bigger | -
+remove the fire sticker | remove name=Fire what=sticker
+make the fire sticker bigger | resize name=Fire size=bigger what=sticker
 add a fire sticker on every cut | -
 add a fire sticker and add captions | add_sticker sticker=Fire ; add_captions
 add a title | add_title
@@ -1048,3 +1047,77 @@ show the person who is talking | switch_camera camera=speaker
 switch camera when the other one talks | switch_camera camera=speaker
 ipakita kung sino ang nagsasalita | switch_camera camera=speaker
 buy me another camera | -
+
+# A length, and where it is
+cut 2 seconds at 0:20 | cut_part from=20 to=22
+cut 2 seconds from 0:20 | cut_part from=20 to=22
+cut 2 seconds before 0:20 | cut_part from=18 to=20
+at 0:20 cut 2 seconds | cut_part from=20 to=22
+putulin mo ng 2 seconds sa 0:20 | cut_part from=20 to=22
+cut out 2 seconds starting at 0:20 | cut_part from=20 to=22
+mute 2 seconds at 0:20 | mute from=20 to=22
+slow down 2 seconds at 0:20 | slow_motion from=20 to=22
+speed up 3 seconds at 0:10 | speed_up from=10 to=13
+reverse 2 seconds at 0:20 | reverse from=20 to=22
+freeze 2 seconds at 0:20 | freeze at=20 seconds=2
+zoom in 2 seconds at 0:20 | punch_ins at=20 seconds=2
+glitch 1 second at 0:10 | effect effect=glitch from=10 to=11
+echo for 2 seconds at 0:05 | voice_effect effect=echo from=5 to=7
+blur the top right corner for 3 seconds at 0:05 | hide_this area=top_right from=5 to=8
+between 0:05 and 0:10 mute the video | mute from=5 to=10
+sa pagitan ng 0:05 at 0:10 i-mute mo | mute from=5 to=10
+cut from 5 to 10 and from 0:20 to 0:22 | cut_part from=20 to=22 ; cut_part from=5 to=10
+cut 3 seconds and 0:20 | -
+mute 3 seconds and add music | -
+putulin mo sa 20 seconds | make_shorter length=20
+putulin mo sa 0:20 | -
+
+# A line by its number
+cut the last sentence | cut_part from=25.08 to=27.28
+cut the second sentence | cut_part from=6.96 to=10.28
+tanggalin yung unang pangungusap | cut_part from=0.54 to=3.7
+keep only the first sentence | cut_part from=3.7 to=27.867 ; cut_part from=0 to=0.54
+
+# Titles keep every word that is theirs
+add a title 5 tips in 5 minutes | add_title text=5 tips in 5 minutes
+add a title 2-minute recipe | add_title text=2-minute recipe
+add the title How to save 5 minutes a day at 0:03 | add_title at=3 text=How to save 5 minutes a day
+add a title Hello for the first 5 seconds | add_title at=0 seconds=5 text=Hello
+Add the text For you | add_title text=For you
+add a title that says I Do Not Have an Entry | add_title text=I Do Not Have an Entry
+hook: What happens at the end? | add_hook text=What happens at the end?
+add a big title in the middle: SPACE WEATHER | add_title place=middle text=SPACE WEATHER
+add title veecut.app/start | add_title text=veecut.app/start
+add text veecut.app at the end | add_title at=24.867 text=veecut.app
+add follow for more volcano facts at the end | end_card text=follow for more volcano facts
+put follow me at the end | end_card text=follow me
+follow for more tips sa dulo | end_card text=follow for more tips
+add a subscribe button at the end | add_sticker at=24.867 sticker=Subscribe
+add text like a movie | -
+add text behind me | -
+
+# What is said comes first
+when i say long pauses, zoom in | punch_ins phrase=long pauses
+when she says long pauses zoom in | punch_ins phrase=long pauses
+pag sinabi niyang long pauses, i-zoom mo | punch_ins phrase=long pauses
+when i say purple elephants, zoom in | -
+when do i add music | -
+
+# Music, sound and size
+add gentle music | add_music bed=plucks
+lagyan ng gentle music, mahina lang | add_music bed=plucks ; volume change=quieter of=music
+change the music to something calm | add_music bed=pads
+mas chill na music pls | add_music bed=pads
+add night forest music | add_music bed=forest
+unmute everything | mute of=everything sound=on
+make the words even bigger pls | caption_size size=bigger
+captions wag sa mukha ko | move to=clear what=captions
+less zoom | punch_ins strength=soft
+bilisan mo yung mga cut | cut_faster
+gawing 4:5 para sa feed | change_shape shape=4:5
+make it 20 seconds, keep the main points | make_shorter length=20
+remove my wrinkles | smooth_skin
+smooth my face | smooth_skin
+make the name tag bigger | resize size=bigger what=name_tag
+balik sa dati | -
+undo that | -

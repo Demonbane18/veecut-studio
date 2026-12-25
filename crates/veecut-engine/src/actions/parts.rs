@@ -147,6 +147,15 @@ impl Reader<'_> {
                 let last = p.main().items.len().checked_sub(1)?;
                 clip_at(p, nth.checked_sub(1).unwrap_or(last))
             }
+            Slot::Line(nth) => {
+                let sentences = self.said()?.words.sentences();
+                let last = sentences.len().checked_sub(1)?;
+                let line = sentences.get(nth.checked_sub(1).unwrap_or(last))?;
+                Some((
+                    self.edge(line.start - 0.04, 0.15),
+                    self.edge(line.end + 0.04, 0.15),
+                ))
+            }
             _ => None,
         }
     }
@@ -154,7 +163,25 @@ impl Reader<'_> {
     /// Puts the times of a stretch that is named in `ask` in the place of its name, for `action`.
     /// False when it is named twice or is not there.
     pub(super) fn name_stretch(&self, action: &str, ask: &mut Ask) -> bool {
-        let named = |s: &Slot| matches!(s, Slot::Past(_) | Slot::Until(_) | Slot::Nth(_));
+        // "At 0:20 for 2 seconds", "2 seconds at 0:20". A camera also changes every 2 seconds.
+        let at = |s: &Slot| matches!(s, Slot::At(_) | Slot::Here);
+        let long = |s: &Slot| matches!(s, Slot::For(_) | Slot::Length(_, false));
+        let one = |fits: &dyn Fn(&Slot) -> bool| ask.slots.iter().filter(|s| fits(s)).count() == 1;
+        if action != "switch_camera" && one(&at) && one(&long) {
+            let from = match ask.pull(at) {
+                Some(Slot::At(t)) => t,
+                _ => self.scene.at,
+            };
+            if let Some(Slot::For(d) | Slot::Length(d, _)) = ask.pull(long) {
+                ask.slots.push(Slot::Range(from, from + d));
+            }
+        }
+        let named = |s: &Slot| {
+            matches!(
+                s,
+                Slot::Past(_) | Slot::Until(_) | Slot::Nth(_) | Slot::Line(_)
+            )
+        };
         if let Some(slot) = ask.pull(named) {
             let Some((from, to)) = self.stretch(&slot) else {
                 return false;

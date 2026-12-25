@@ -125,6 +125,9 @@ const WHICH: Input = choice(
     "only",
 );
 
+/// The name of a sticker, or the words a text shows: which of several is meant.
+const NAME: Input = text("name", "Name", false);
+
 /// Which words on screen.
 const WORDS_OF: Input = choice(
     "of",
@@ -468,6 +471,7 @@ pub(super) static ACTIONS: &[Action] = &[
                 ],
                 "text",
             ),
+            NAME,
             WHICH,
             moment("at", "At"),
         ],
@@ -900,6 +904,39 @@ pub(super) static ACTIONS: &[Action] = &[
         ],
     },
     Action {
+        id: "background",
+        name: "Background",
+        about: "Another color behind the words, or one that stands still",
+        icon: "paint-bucket",
+        group: Group::Picture,
+        words: &[
+            "make the background blue",
+            "change the background color to black",
+            "stop the background from moving",
+            "remove the circles in the background",
+            "gawing blue ang background",
+        ],
+        inputs: &[
+            Input {
+                id: "color",
+                label: "Color",
+                kind: InputKind::Color { default: None },
+                required: false,
+            },
+            choice(
+                "circles",
+                "Circles",
+                &[
+                    ("keep", "As they are"),
+                    ("still", "Still"),
+                    ("none", "None"),
+                ],
+                "keep",
+            ),
+        ],
+        kinds: &[Explainer],
+    },
+    Action {
         id: "remove_background",
         name: "Remove background",
         about: "Puts a picture or a color behind you instead",
@@ -1255,6 +1292,7 @@ pub(super) static ACTIONS: &[Action] = &[
             "make this title bigger",
             "make this title smaller",
             "make the sticker bigger",
+            "make the name tag bigger",
             "palakihin itong sticker",
         ],
         inputs: &[
@@ -1264,6 +1302,23 @@ pub(super) static ACTIONS: &[Action] = &[
                 &[("bigger", "Bigger"), ("smaller", "Smaller")],
                 "bigger",
             ),
+            choice(
+                "what",
+                "What",
+                &[
+                    ("selected", "The selected one"),
+                    ("title", "Title"),
+                    ("hook", "Hook"),
+                    ("name_tag", "Name tag"),
+                    ("end_card", "End card"),
+                    ("text", "Text"),
+                    ("sticker", "Sticker"),
+                    ("picture", "Picture"),
+                ],
+                "selected",
+            ),
+            NAME,
+            WHICH,
             moment("at", "At"),
         ],
         kinds: &[],
@@ -1680,6 +1735,7 @@ pub(super) static ACTIONS: &[Action] = &[
                 ],
                 "title",
             ),
+            NAME,
             WHICH,
             moment("at", "At"),
         ],
@@ -1729,6 +1785,7 @@ pub(super) static ACTIONS: &[Action] = &[
                 ],
                 "bottom",
             ),
+            NAME,
             WHICH,
             moment("at", "At"),
         ],

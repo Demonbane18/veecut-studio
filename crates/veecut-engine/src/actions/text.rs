@@ -4,7 +4,7 @@ use anyhow::Result;
 use serde_json::json;
 
 use super::said::Said;
-use super::{Edit, Report, captions, nothing, quote};
+use super::{Edit, Report, Scene, captions, nothing, quote};
 use crate::graphics::{Graphics, safe_area};
 use crate::ops::{self, Op};
 use crate::project::{
@@ -180,13 +180,13 @@ pub(super) fn best_hook(said: &Said) -> Option<String> {
     recipes::hook_from(&said.words).map(|(text, _)| text)
 }
 
-/// What a title says until somebody types over it: the best line that was said, when VeeCut knows
-/// the words already and it is not on screen yet.
-fn own_words(edit: &Edit) -> String {
-    let said = Said::saved(edit.scene.dir(), &edit.p);
+/// What a title says that nobody gave words: the best line that was said, when VeeCut knows the
+/// words already and it is not on screen yet.
+pub fn title_line(scene: &Scene) -> Option<String> {
+    let said = Said::saved(scene.dir(), scene.project);
     let line = said.as_ref().and_then(best_hook);
-    let line = line.filter(|line| written(&edit.p).all(|(_, text)| text.text != *line));
-    line.map_or_else(|| "Your title".into(), |line| line.replace('*', ""))
+    let line = line.filter(|line| written(scene.project).all(|(_, text)| text.text != *line));
+    line.map(|line| line.replace('*', ""))
 }
 
 pub(super) fn hook(edit: &mut Edit) -> Result<Report> {
@@ -224,7 +224,8 @@ pub(super) fn hook(edit: &mut Edit) -> Result<Report> {
 pub(super) fn title(edit: &mut Edit) -> Result<Report> {
     let text = match edit.values.text("text") {
         Some(text) => text,
-        None => own_words(edit),
+        // In the app it is there to be typed over. Elsewhere nobody asks for one without words.
+        None => title_line(edit.scene).unwrap_or_else(|| "Your title".into()),
     };
     let at = edit.values.seconds("at").unwrap_or(edit.scene.at);
     let lasts = edit.values.seconds("seconds").unwrap_or(3.0);

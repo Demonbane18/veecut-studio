@@ -2,12 +2,13 @@
 
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 use super::{Edit, Report, clock, nothing};
 use crate::derive::{Job, Made};
 use crate::matte::{self, Part};
-use crate::project::{AssetKind, AssetRole, Backdrop, Color, Item, Project, TrackKind};
+use crate::project::{AssetKind, AssetRole, Backdrop, Color, Item, Project, SCENERY, TrackKind};
+use crate::recipes;
 
 pub(super) fn blur(edit: &mut Edit) -> Result<Report> {
     let amount = match edit.values.choice("strength") {
@@ -59,6 +60,39 @@ pub(super) fn blurred(p: &Project) -> bool {
         .flat_map(|t| &t.items)
         .filter_map(Item::clip);
     clips.any(|clip| clip.mask.as_ref().is_some_and(|mask| mask.blur > 0.0))
+}
+
+/// The background of a video without pictures: another color, and circles that stand still or are
+/// gone.
+pub(super) fn own(edit: &mut Edit) -> Result<Report> {
+    let color = edit.values.color("color");
+    let circles = edit.values.choice("circles");
+    if edit.p.track(SCENERY).is_none() {
+        bail!("Only a video without pictures and without a camera has a background of its own.");
+    }
+    if color.is_none() && circles == "keep" {
+        bail!("Say a color, for example “make the background blue”.");
+    }
+    let before = edit.p.clone();
+    recipes::change_scenery(&mut edit.p, color, circles)?;
+    if edit.p == before {
+        return nothing("The background is like that already.");
+    }
+    let light = |c: Color| 0.3 * f32::from(c.r) + 0.59 * f32::from(c.g) + 0.11 * f32::from(c.b);
+    if color.is_some_and(|c| light(c) > 150.0) && light(edit.p.captions.color) > 150.0 {
+        let say = "Light words are hard to read on that. Say “make the captions black”.";
+        edit.warnings.push(say.into());
+    }
+    edit.look_at = Some(edit.scene.at);
+    let title = match (color, circles) {
+        (Some(color), _) => format!(
+            "Made the background {}",
+            super::understand::color_name(color)
+        ),
+        (None, "none") => "Took the circles off the background".into(),
+        (None, _) => "The background stands still".into(),
+    };
+    Ok((title, Some(String::new())))
 }
 
 /// Shows the background as it was filmed again, in the whole video.

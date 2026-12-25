@@ -458,6 +458,42 @@ pub fn repeat(item: &Item) -> LoopAnim {
     }
 }
 
+/// The name of the sticker that `item` shows.
+pub fn name(project: &Project, item: &Item) -> Option<&'static str> {
+    if let Some(clip) = item.clip() {
+        let asset = project
+            .asset(&clip.asset)
+            .filter(|asset| is_picture(asset))?;
+        let file = asset.path.file_stem()?.to_str()?;
+        // A second file of that name ends in "-2".
+        let numbered = |rest: &str| rest.is_empty() || rest[1..].parse::<u32>().is_ok();
+        let own = |s: &&Sticker| {
+            let rest = file.strip_prefix(s.name);
+            rest.is_some_and(|rest| numbered(rest) && !rest.starts_with(char::is_alphanumeric))
+        };
+        return all().find(own).map(|sticker| sticker.name);
+    }
+    let turn = |motion: Option<&crate::project::Motion>| {
+        let first = motion.and_then(|motion| motion.keys.first());
+        first.map_or(0.0, |key| key.rotate)
+    };
+    let drawn = |s: &&Sticker| match &s.art {
+        Art::Drawn(draw) => {
+            let (_, body, motion) = draw(&project.canvas);
+            match (&body, &item.body) {
+                (ItemBody::Text(own), ItemBody::Text(there)) => own.text == there.text,
+                (ItemBody::Shape(own), ItemBody::Shape(there)) => {
+                    own.kind == there.kind && turn(motion.as_ref()) == turn(item.motion.as_ref())
+                }
+                _ => false,
+            }
+        }
+        Art::Picture(_) => false,
+    };
+    let found = is_sticker(project, item).then(|| all().find(drawn));
+    found.flatten().map(|sticker| sticker.name)
+}
+
 /// The op that makes a sticker keep doing `repeat`.
 pub fn set_repeat(item: &Item, repeat: LoopAnim) -> Op {
     let patch = match &item.body {

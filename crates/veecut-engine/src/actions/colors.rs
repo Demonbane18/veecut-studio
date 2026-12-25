@@ -268,8 +268,16 @@ pub(super) fn effect(edit: &mut Edit) -> Result<Report> {
         let on = |id: &String| edit.p.main().items.iter().find(|item| item.id == *id);
         edit.scene.selection.iter().find_map(on)
     };
+    // One word is over before anybody has seen what changed.
+    let least = match edit.values.given("phrase") {
+        Some(_) => 1.0,
+        None => 0.5,
+    };
     let (from, to) = match (asked, picked()) {
-        (Some((from, to)), _) => (from, to.max(from + 0.5).min(end)),
+        (Some((from, to)), _) => {
+            let to = to.max(from + least).min(end);
+            (from.min(to - least).max(0.0), to)
+        }
         (None, Some(item)) => (item.start, item.end()),
         (None, None) => (0.0, end),
     };

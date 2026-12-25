@@ -474,7 +474,20 @@ pub(super) fn punch_ins(edit: &mut Edit) -> Result<Report> {
         1 => "your own zoom stays".into(),
         _ => "your own zooms stay".into(),
     };
-    Ok((format!("Added {}", count(n, "zoom")), Some(detail)))
+    let before = edit
+        .scene
+        .project
+        .main()
+        .items
+        .iter()
+        .filter_map(Item::clip);
+    let before: usize = before.map(|clip| clip.zooms.len()).sum();
+    // "Less zoom"
+    let title = match stronger < 1.0 && before > kept {
+        true => "Made the zooms softer".into(),
+        false => format!("Added {}", count(n, "zoom")),
+    };
+    Ok((title, Some(detail)))
 }
 
 /// One zoom at one moment, toward whoever is there. Another one in its place makes room for it.
@@ -485,6 +498,8 @@ fn zoom_in(edit: &mut Edit, stronger: f32) -> Result<Report> {
     let Some(item) = shown.filter(|item| item.clip().is_some()) else {
         bail!("Nothing is on screen at {}.", super::clock(from));
     };
+    // A cut right behind it would make a jump of it, so it begins a little earlier then.
+    let from = from.min(item.end() - 1.0).max(item.start);
     let mut zoom = Zoom {
         at: from - item.start,
         duration: to.min(item.end()) - from,

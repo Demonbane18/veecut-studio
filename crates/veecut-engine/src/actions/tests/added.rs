@@ -358,7 +358,7 @@ fn words_it_does_not_know_get_the_closest_that_works() {
     for (text, say) in [
         ("cut the middle", "cut 0:09 to 0:19"),
         ("trim from 5 to 10", "cut from 5 to 10"),
-        ("putulin mo sa 20 seconds", "keep only 0:00 to 0:20"),
+        ("putulin mo sa 0:20", "keep only 0:00 to 0:20"),
         ("cut until 0:20", "keep only 0:00 to 0:20"),
         ("stop the video at 0:20", "keep only 0:00 to 0:20"),
         ("add a filter", "add a vintage filter"),
@@ -390,4 +390,247 @@ fn words_it_does_not_know_get_the_closest_that_works() {
     }
     // Why it does not is worth more than a guess.
     assert!(closest("translate the captions", &scene, 3).why.is_some());
+}
+
+/// Runs what `text` is read as and keeps the result.
+fn say(desk: &mut Desk, text: &str) -> Done {
+    let done = {
+        let scene = desk.scene(0.0, &[]);
+        let steps = understand(text, &scene);
+        assert!(!steps.is_empty(), "{text}");
+        run_all(&steps, &scene, &mut |_| {}, &Stop::default())
+    };
+    let done = done.unwrap_or_else(|error| panic!("{text}: {error:#}"));
+    done.project.validate().unwrap();
+    desk.p = done.project.clone();
+    done
+}
+
+#[test]
+fn a_name_says_which_of_several_things_is_meant() {
+    let mut desk = desk();
+    // Both come on at once, so no time tells them apart.
+    desk.keep("add_sticker sticker=fire at=5");
+    desk.keep("add_sticker sticker=rocket at=5");
+    desk.keep("add_title text=Day 1 at=12");
+    desk.keep("add_title text=Day 2 at=18");
+    let called = |p: &Project, name: &str| -> Option<Item> {
+        let mut all = p.tracks.iter().flat_map(|track| &track.items);
+        let is = |item: &&Item| crate::actions::added::is_called(p, item, name);
+        all.find(is).cloned()
+    };
+    let wide = |p: &Project, name: &str| {
+        let item = called(p, name).unwrap();
+        item.clip().unwrap().frame.unwrap().w
+    };
+    let before = desk.p.clone();
+    say(&mut desk, "make the rocket bigger");
+    assert!(wide(&desk.p, "Rocket") > wide(&before, "Rocket") * 1.1);
+    assert_eq!(called(&desk.p, "Fire"), called(&before, "Fire"));
+    say(&mut desk, "move the title Day 2 lower");
+    assert_ne!(called(&desk.p, "Day 2"), called(&before, "Day 2"));
+    assert_eq!(called(&desk.p, "Day 1"), called(&before, "Day 1"));
+    say(&mut desk, "remove the fire sticker");
+    assert!(called(&desk.p, "Fire").is_none() && called(&desk.p, "Rocket").is_some());
+    let error = desk.refuses("remove what=sticker name=Heart");
+    assert!(error.contains("“Rocket” at 0:05"), "{error}");
+}
+
+#[test]
+fn the_sound_somebody_turned_off_comes_back_and_no_other() {
+    let mut desk = desk();
+    desk.keep("add_music file=asset-4");
+    let before = desk.p.clone();
+    for (off, on) in [
+        ("mute everything", "unmute everything"),
+        ("mute everything", "turn the sound back on"),
+        ("mute the music", "unmute"),
+        ("mute the video", "unmute the video"),
+    ] {
+        say(&mut desk, off);
+        assert_ne!(desk.p, before, "{off}");
+        say(&mut desk, on);
+        assert_eq!(desk.p, before, "{off}, then {on}");
+    }
+    // The voice plays from a track of its own, so the picture under it stays silent.
+    desk.keep("clip_sound");
+    let apart = desk.p.clone();
+    say(&mut desk, "mute everything");
+    say(&mut desk, "unmute everything");
+    assert_eq!(desk.p, apart);
+}
+
+#[test]
+fn the_background_of_a_video_without_pictures_gets_a_color_and_stands_still() {
+    let mut desk = super::script();
+    crate::recipes::lay_scenery(&mut desk.p, &["money"], &[0.0], 28.0).unwrap();
+    let discs = |p: &Project| p.track(crate::project::SCENERY).unwrap().clone();
+    say(&mut desk, "make the background blue");
+    let background = desk.p.canvas.background;
+    assert!(background.b > background.r && background.b > background.g);
+    for item in &discs(&desk.p).items {
+        let ItemBody::Shape(shape) = &item.body else {
+            panic!("a disc");
+        };
+        let Some(crate::project::Fill::Gradient { from, .. }) = shape.fill else {
+            panic!("two colors");
+        };
+        // Lighter than what is behind it, and of the same color.
+        assert!(from.b >= from.r && from.r > background.r, "{from:?}");
+    }
+    say(&mut desk, "stop the background from moving");
+    let still = |item: &Item| item.motion.as_ref().is_none_or(|m| m.keys.len() == 1);
+    assert!(discs(&desk.p).items.iter().all(still));
+    say(&mut desk, "remove the circles in the background");
+    assert!(discs(&desk.p).hidden);
+    // Its words are the picture, so no look makes them small.
+    let small = captions::look("karaoke").size;
+    desk.p.captions.size = 0.11;
+    desk.keep("caption_style style=karaoke");
+    let size = desk.p.captions.size;
+    assert!(size > small * 1.3, "{size} and {small}");
+    // On camera there is somebody in front of it.
+    let error = super::desk().refuses("background color=#0000FF");
+    assert!(error.contains("without pictures"), "{error}");
+}
+
+#[test]
+fn a_title_gets_other_words_whatever_signs_it_has() {
+    let mut desk = desk();
+    desk.keep("add_title text=Next stop: the Moon. at=5");
+    desk.keep("add_title text=What's next? at=12");
+    say(
+        &mut desk,
+        "change \"Next stop: the Moon.\" to \"Next stop: Mars.\"",
+    );
+    say(&mut desk, "change the title What's next to Up next");
+    let words = |p: &Project| -> Vec<String> {
+        let titles = texts(p, TextPreset::Title).into_iter();
+        titles.map(|item| words_of(item).to_string()).collect()
+    };
+    let mut titles = words(&desk.p);
+    titles.sort();
+    assert_eq!(titles, ["Next stop: Mars.", "Up next"]);
+    // Both begin alike, so the answer shows where they differ.
+    desk.keep("add_title text=Seven things I learned about the Moon today at=20");
+    let done = desk.keep("change_text at=20 text=Seven things I learned about Mars yesterday");
+    assert!(
+        done.title.contains("Moon") && done.title.contains("Mars"),
+        "{}",
+        done.title
+    );
+}
+
+#[test]
+fn a_zoom_on_the_last_word_before_a_cut_can_be_seen() {
+    let mut desk = desk();
+    apply(&mut desk.p, json!({ "op": "split", "at": 3.6 }));
+    say(&mut desk, "zoom in when I say Studio");
+    let zooms = &desk.p.main().items[0].clip().unwrap().zooms;
+    assert!(zooms.len() == 1 && zooms[0].duration > 0.99, "{zooms:?}");
+    let mut desk = super::desk();
+    desk.keep("punch_ins");
+    assert_eq!(say(&mut desk, "less zoom").title, "Made the zooms softer");
+}
+
+#[test]
+fn what_is_wrong_with_a_request_is_said() {
+    let desk = desk();
+    let scene = desk.scene(4.0, &[]);
+    for (text, why, say) in [
+        (
+            "cut from 0:20 to 0:05",
+            "0:20 comes after 0:05",
+            Some("cut from 0:05 to 0:20"),
+        ),
+        ("speed up clip 40", "There is no clip 40", None),
+        ("tanggalin mo yung video sa 1:30", "only 0:28 long", None),
+        (
+            "put eart.jpg on the left",
+            "There is no eart.jpg here",
+            Some("put earth.jpg on the left"),
+        ),
+        (
+            "lagyan ng kanta.mp3",
+            "There is only sunday-drive.mp3",
+            None,
+        ),
+        (
+            "zoom in when I say purple elephants",
+            "Nobody says “purple elephants”",
+            None,
+        ),
+        ("slow down the best moment", "Say which words", None),
+        (
+            "remove my eyebags",
+            "Smoothing the skin",
+            Some("smooth my skin"),
+        ),
+    ] {
+        assert!(understand(text, &scene).is_empty(), "{text}");
+        let near = closest(text, &scene, 3);
+        assert!(
+            near.why.as_deref().is_some_and(|w| w.contains(why)),
+            "{text}: {near:?}"
+        );
+        assert_eq!(
+            near.say.first().map(String::as_str),
+            say,
+            "{text}: {near:?}"
+        );
+    }
+    // Where the app has it, and what does it elsewhere.
+    for (text, open) in [
+        ("add a sticker", Open::Stickers),
+        ("add a filter", Open::Filters),
+        ("add a progress bar", Open::Meter),
+        ("change the font", Open::Font),
+        ("fade out at the end", Open::Fade),
+        ("rotate the video", Open::Rotate),
+    ] {
+        assert_eq!(closest(text, &scene, 3).open, Some(open), "{text}");
+    }
+    assert_eq!(closest("undo", &scene, 3).command, Some(("undo", "undo")));
+    assert_eq!(closest("redo", &scene, 3).command, Some(("redo", "redo")));
+    // No guess takes something out.
+    for text in [
+        "tanggalin yung black sa simula",
+        "filter out the dark shots",
+        "remove the clip with the eclipse",
+        "cut the part where he is half out of the picture",
+    ] {
+        let near = closest(text, &scene, 3);
+        assert!(near.say.is_empty(), "{text}: {near:?}");
+    }
+}
+
+#[test]
+fn words_said_twice_are_offered_at_each_place() {
+    let mut desk = desk();
+    let steps = understand("zoom in when I say a line twice", &desk.scene(4.0, &[]));
+    let found = places(&steps, &desk.scene(4.0, &[]));
+    let times: Vec<u32> = found.iter().map(|(at, _)| *at as u32).collect();
+    assert_eq!(times, [16, 12]);
+    for (at, steps) in &found {
+        let begins: f64 = steps[0].inputs["at"].parse().unwrap();
+        assert!((begins - at).abs() < 0.2 && !steps[0].inputs.contains_key("phrase"));
+    }
+    // On one of them that one is meant, and once is no question.
+    assert!(places(&steps, &desk.scene(12.8, &[])).is_empty());
+    let once = understand("zoom in when I say long pauses", &desk.scene(4.0, &[]));
+    assert!(places(&once, &desk.scene(4.0, &[])).is_empty());
+    // Both, one after the other, are both of them.
+    let cut = understand(
+        "cut the part where I say a line twice",
+        &desk.scene(4.0, &[]),
+    );
+    let both: Vec<Match> = places(&cut, &desk.scene(4.0, &[]))
+        .into_iter()
+        .flat_map(|(_, steps)| steps)
+        .collect();
+    let scene = desk.scene(4.0, &[]);
+    let done = run_all(&both, &scene, &mut |_| {}, &Stop::default()).unwrap();
+    desk.p = done.project;
+    let error = desk.refuses("cut_phrase phrase=a line twice");
+    assert!(error.contains("Nobody says"), "{error}");
 }

@@ -471,7 +471,15 @@ pub(crate) fn aimed_by_hand(project: &Project) -> Vec<String> {
         let walked = || {
             let middle =
                 |face: &FaceSample| Point::new(face.x + face.w / 2.0, face.y + face.h / 2.0);
-            turns.is_empty() && faces.iter().filter(near).any(|face| there(middle(face)))
+            // Of several people the faces are the speaker's, where it is clear who speaks.
+            let sure = |face: &&FaceSample| {
+                let mut turns = turns.iter();
+                from <= face.t
+                    && face.t <= to
+                    && turns.any(|t| t.face.is_some() && t.from <= face.t && face.t < t.to)
+            };
+            let near = |face: &&FaceSample| near(face) && (turns.is_empty() || sure(face));
+            faces.iter().filter(near).any(|face| there(middle(face)))
         };
         !known.any(there) && !walked()
     };

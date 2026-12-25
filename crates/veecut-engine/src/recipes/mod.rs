@@ -34,6 +34,7 @@ pub(crate) use scenery::lay as lay_scenery;
 pub(crate) use speaker::{SOFT, aimed_by_hand, follow, note_people, punched, unsure_note};
 pub(crate) use speech::{Camera, below_pictures, line_up, punch_between, speed_label, speed_place};
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -706,6 +707,7 @@ impl Job<'_> {
     ) -> Result<()> {
         self.gate()?;
         aim_clips_at_faces(project);
+        faces::keep_whole(project, &[])?;
         if let Some(name) = self.req.skill.clone() {
             let skill_dir = skill_look_dir(self.ws, &name)?;
             let n = crate::look::apply(
@@ -753,6 +755,7 @@ impl Job<'_> {
             other.canvas.width = flip.width;
             other.canvas.height = flip.height;
             follow(&mut other, &[])?;
+            faces::keep_whole(&mut other, &[])?;
             let stem = out
                 .file_stem()
                 .unwrap_or_default()
@@ -895,19 +898,11 @@ pub(crate) fn aim_clips_at_faces(project: &mut Project) {
         let Some(clip) = item.clip_mut() else {
             continue;
         };
-        let (Some(track), Some(_)) = (faces.get(&clip.asset), clip.focus) else {
+        let track = clip.focus.and(faces_of(&faces, &cameras, clip, len));
+        let Some(track) = track else {
             continue;
         };
         let (src_in, speed) = (clip.src_in, clip.speed);
-        let camera = cameras.get(&clip.asset);
-        let turn = camera.and_then(|camera| camera.turn(src_in + len * speed / 2.0));
-        let track = match turn {
-            Some(turn) => {
-                let from = track.partition_point(|face| face.t < turn.from);
-                &track[from..track.partition_point(|face| face.t < turn.to).max(from)]
-            }
-            None => track,
-        };
         if let Some(f) = face_between(track, src_in, src_in + len * speed) {
             clip.focus = Some(f);
         }
@@ -918,6 +913,25 @@ pub(crate) fn aim_clips_at_faces(project: &mut Project) {
             }
         }
     }
+}
+
+/// The faces that count for a clip `len` seconds long: those of whoever speaks in it.
+fn faces_of<'f>(
+    faces: &'f BTreeMap<String, Vec<FaceSample>>,
+    cameras: &BTreeMap<String, crate::project::Camera>,
+    clip: &crate::project::Clip,
+    len: f64,
+) -> Option<&'f [FaceSample]> {
+    let track = faces.get(&clip.asset)?;
+    let camera = cameras.get(&clip.asset);
+    let turn = camera.and_then(|camera| camera.turn(clip.src_in + len * clip.speed / 2.0));
+    Some(match turn {
+        Some(turn) => {
+            let from = track.partition_point(|face| face.t < turn.from);
+            &track[from..track.partition_point(|face| face.t < turn.to).max(from)]
+        }
+        None => track,
+    })
 }
 
 /// Face samples farther than this from a stretch (seconds) no longer say where the face is.
@@ -1443,6 +1457,7 @@ pub(crate) fn hook(
         .unwrap_or(0.52);
     // Frame the shot first: the text has to clear the face where people see it.
     aim_clips_at_faces(project);
+    faces::keep_whole(project, &[])?;
     let duration = until.clamp(1.5, 3.0);
     let mut text = Text {
         text: text.into(),

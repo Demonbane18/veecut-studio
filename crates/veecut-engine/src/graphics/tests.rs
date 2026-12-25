@@ -932,6 +932,38 @@ fn a_face_filling_both_slots_is_reported_instead_of_covering_the_face() {
 }
 
 #[test]
+fn captions_have_one_height_although_some_shots_are_zoomed_in() {
+    // Hair to chin in the wide shots, and the chin at 0.70 of the height from second 6 on.
+    let mut p = face_project((0.38, 0.12, 0.24, 0.5), 6.0);
+    p.captions.position = 0.25;
+    for (i, start) in [0.5, 2.0, 3.5, 6.5, 8.0].into_iter().enumerate() {
+        p.tracks[3].items.push(page(&format!("cap-{i}"), start));
+    }
+    let mut g = Graphics::new();
+    let pages = g.caption_placements(&p);
+    let alike = |pages: &[CaptionPlacement]| {
+        let same = pages.iter().all(|page| page.size == pages[0].size);
+        placement::in_one_place(pages) && same && pages[0].slot == Slot::Lower
+    };
+    assert!(alike(&pages), "{pages:#?}");
+    assert!(g.caption_reframes(&p, true).is_empty());
+
+    // So close that the chin is where the captions are: the camera gives way, not the captions.
+    let zoom = |p: &mut Project, to: Option<f32>| {
+        let zoom = &mut p.main_mut().items[0].clip_mut().unwrap().zooms[0];
+        zoom.scale = to.unwrap_or(zoom.scale);
+        zoom.scale
+    };
+    zoom(&mut p, Some(1.7));
+    assert!(!alike(&g.caption_placements(&p)));
+    let ops = g.caption_reframes(&p, true);
+    crate::ops::apply_all(&mut p, &ops).unwrap();
+    let pages = g.caption_placements(&p);
+    assert!(alike(&pages), "{pages:#?}");
+    assert!(zoom(&mut p, None) < 1.7);
+}
+
+#[test]
 fn captions_put_somewhere_by_hand_stay_there_and_are_drawn() {
     // Between the eyes and the chin, where VeeCut would never leave them.
     let mut project = face_project((0.25, 0.0, 0.50, 0.94), 9.0);
@@ -1655,19 +1687,24 @@ fn caption_slot_is_stable_and_clears_the_entire_face_track() {
         .iter_mut()
         .filter(|s| s.t >= 6.0)
     {
-        (s.y, s.h) = (0.39, 0.35);
+        (s.y, s.h) = (0.39, 0.42);
     }
     p.tracks[3].items.push(page("fallback", 7.0));
     let mut g = Graphics::new();
     let after = g.caption_placements(&p);
-    assert_eq!(&after[..2], placed.as_slice());
+    let seen = |page: &CaptionPlacement| {
+        let middle = page.bounds.y + page.bounds.h / 2.0;
+        ((middle * 1920.0).round(), page.size, page.slot)
+    };
+    let before: Vec<_> = placed.iter().map(seen).collect();
+    assert_eq!(after[..2].iter().map(seen).collect::<Vec<_>>(), before);
     assert_eq!(
         (after[2].face, after[2].slot),
         (FaceFit::Moved, Slot::Upper)
     );
     assert_eq!(after[2].size, p.captions.size);
     assert!(after[2].bounds.y + after[2].bounds.h + 0.006 <= 0.39);
-    assert!(g.caption_reframes(&p).is_empty());
+    assert!(g.caption_reframes(&p, false).is_empty());
 }
 
 #[test]
@@ -1907,7 +1944,7 @@ fn making_room_for_captions_never_pushes_the_face_off_the_picture() {
     let mut g = Graphics::new();
     let face = |p: &Project| faces_between(p, 1.0, 2.0)[0];
     let was = face(&p);
-    let ops = g.caption_reframes(&p);
+    let ops = g.caption_reframes(&p, false);
     crate::ops::apply_all(&mut p, &ops).unwrap();
     let is = face(&p);
     assert!(is.y > 0.0 && is.y + is.h < 1.0, "{was:?} -> {is:?}");

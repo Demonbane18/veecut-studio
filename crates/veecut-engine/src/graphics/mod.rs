@@ -60,7 +60,7 @@ use crate::render::layer::affine;
 use crate::render::math::{Pose, pose_at};
 pub use clear::{CoveredFace, clear_frame, clear_text, covered_faces, text_frame};
 pub(crate) use clear::{
-    Covers, Taken, below_forehead, clear_of, faces, one_size, pieces, place_picture,
+    Covers, Taken, below_forehead, clear_of, eyes_to_mouth, faces, one_size, pieces, place_picture,
     placed_captions,
 };
 use contrast::Dress;
@@ -68,7 +68,7 @@ pub(crate) use contrast::shade_behind;
 pub use over::{CoveredText, covered_texts};
 use placement::CaptionPlan;
 pub use placement::{CaptionPlacement, CaptionReport, FaceFit, Slot, caption_news, caption_report};
-pub(crate) use placement::{asked_size, faces_between};
+pub(crate) use placement::{asked_size, faces_between, in_one_place};
 use raster::{ACCENT, CLEAR_OUTLINE, DARK, Geometry, Layer, OUTLINE, Span, Spec};
 use timing::{Motion, accents, active_caption, active_word, motion, repeat, spoken_word};
 

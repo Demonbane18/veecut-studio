@@ -165,6 +165,9 @@ impl Inputs {
 
 pub(super) struct PlannedPage {
     pub(super) anchor: f32,
+    /// Its letters at the height and in the size of the other pages, where a face keeps it from
+    /// there.
+    kept_off: Option<Rect>,
     pub(super) placement: CaptionPlacement,
     pub(super) units: Vec<CaptionUnit>,
 }
@@ -419,20 +422,23 @@ fn sample_clip_faces(
     }
 }
 
-/// Keep the existing camera move if a vertical pan is enough. Next try gentler punch-ins;
-/// the final option is a steady crop with the lowest scale that makes room. The face stays as far
-/// inside the picture as it was: a caption without a place is better than a mouth off the screen.
-fn reframe(
-    project: &Project,
-    item: &Item,
-    clip: &Clip,
-    pages: &[&CaptionPlacement],
-) -> Option<Clip> {
+/// The time of a caption page, where its letters are to be, and whether it has no place at all.
+struct Wanted {
+    time: (f64, f64),
+    bounds: Rect,
+    hidden: bool,
+}
+
+/// Keep the existing camera move if a vertical pan is enough. Next try gentler punch-ins where the
+/// captions meet the face; for a caption without any place the final option is a steady crop with
+/// the lowest scale that makes room. The face stays as far inside the picture as it was: a caption
+/// without a place is better than a mouth off the screen.
+fn reframe(project: &Project, item: &Item, clip: &Clip, pages: &[&Wanted]) -> Option<Clip> {
     let mut zone = Zone::default();
-    let mut blocked = |candidate: &Clip, page: &CaptionPlacement| {
+    let mut blocked = |candidate: &Clip, page: &Wanted| {
         zone.faces.clear();
         zone.lost = 0.0;
-        sample_clip_faces(project, item, candidate, (page.start, page.end), &mut zone);
+        sample_clip_faces(project, item, candidate, page.time, &mut zone);
         (
             zone.faces.iter().any(|&face| touches(page.bounds, face)),
             zone.lost,
@@ -443,13 +449,25 @@ fn reframe(
     if best_count == 0 {
         return None;
     }
+    let meets: Vec<bool> = (clip.zooms.iter())
+        .map(|zoom| {
+            let (from, to) = (item.start + zoom.at, item.start + zoom.at + zoom.duration);
+            let during = |page: &Wanted| page.time.0 < to && page.time.1 > from;
+            (pages.iter().zip(&original)).any(|(page, (collides, _))| *collides && during(page))
+        })
+        .collect();
     let toward_lower_slot = pages[0].bounds.y + pages[0].bounds.h / 2.0 >= 0.5;
     let direction = if toward_lower_slot { 1.0 } else { -1.0 };
     let mut best = None;
     let mut trial = clip.clone();
-    // ponytail: bounded pan/scale grid for recipe shots, not a subject-tracking optimizer.
     // Up to a scale of 1.3; closer, nobody would frame a speaker.
-    'moves: for variant in 0..=9 {
+    let variants = if pages.iter().any(|page| page.hidden) {
+        10
+    } else {
+        4
+    };
+    // ponytail: bounded pan/scale grid for recipe shots, not a subject-tracking optimizer.
+    'moves: for variant in 0..variants {
         for step in 0..=40 {
             if variant == 0 && step == 0 {
                 continue;
@@ -470,9 +488,11 @@ fn reframe(
             trial.focus = Some(moved(clip.focus.unwrap_or(Point::CENTER), dy));
             if variant < 4 {
                 let punch = [1.0, 0.5, 0.25, 0.0][variant];
-                for zoom in &mut trial.zooms {
+                for (zoom, &meets) in trial.zooms.iter_mut().zip(&meets) {
                     zoom.focus = zoom.focus.map(|p| moved(p, dy));
-                    zoom.scale = 1.0 + (zoom.scale - 1.0) * punch;
+                    if meets {
+                        zoom.scale = 1.0 + (zoom.scale - 1.0) * punch;
+                    }
                 }
                 if let Some(kb) = &mut trial.ken_burns {
                     kb.from_focus = kb.from_focus.map(|p| moved(p, dy));
@@ -597,6 +617,11 @@ impl DraftPage<'_> {
     }
 
     fn clear_anchor(&self, frame: Frame, anchor: f32) -> Option<f32> {
+        self.clear_where(frame, anchor, |_| true)
+    }
+
+    /// The nearest clear height to `anchor` of those that `good` allows.
+    fn clear_where(&self, frame: Frame, anchor: f32, good: impl Fn(f32) -> bool) -> Option<f32> {
         let safe = safe_area(frame.canvas);
         let bounds = self.bounds(frame, anchor);
         if !self.blocked(bounds) && self.covers(bounds) == 0.0 {
@@ -621,7 +646,7 @@ impl DraftPage<'_> {
                     .flat_map(|r| [r.y - gap - below, r.y + r.h + gap + above]),
             )
             .map(|y| y.clamp(upper, lower))
-            .filter(|&y| !self.blocked(self.bounds(frame, y)))
+            .filter(|&y| good(y) && !self.blocked(self.bounds(frame, y)))
             .min_by(|&a, &b| {
                 let bad = |y: f32| self.covers(self.bounds(frame, y)) * 100.0 + (y - anchor).abs();
                 bad(a).total_cmp(&bad(b))
@@ -982,6 +1007,14 @@ impl Graphics {
                     .count()
             })
             .unwrap();
+        let blocked = |page: &DraftPage| page.blocked(page.bounds(frame, anchor));
+        let (slot, anchor) = match !style.fixed && drafts.iter().any(blocked) {
+            true => match self.one_height(&mut drafts, frame, anchor) {
+                y if (y - home).abs() < 0.002 => (Slot::Requested, y),
+                y => (side(y), y),
+            },
+            false => (slot, anchor),
+        };
 
         let shared = match style.fixed {
             true => HashMap::new(),
@@ -1007,30 +1040,50 @@ impl Graphics {
                     page.pictures.clear();
                 }
                 let mut bounds = page.bounds(frame, anchor);
+                let mut kept_off = None;
                 if page.blocked(bounds) && !style.fixed {
-                    page.apart = TEXT_GAP;
-                    let mut fit = page.clear_anchor(frame, anchor);
-                    page.apart = 0.0;
-                    fit = fit.or_else(|| page.clear_anchor(frame, anchor));
                     let own = page.size;
-                    let near = |y: &f32| (y - anchor).abs() < 0.05;
-                    if shared.contains_key(&i) && fit.as_ref().is_none_or(|y| !near(y)) {
+                    let by_text = page.texts().any(|text| touches(bounds, text));
+                    let (with_title, usual) = (shared.contains_key(&i), anchor);
+                    // Beside a title it is as near to the others as this, and else on their side.
+                    let near = |y: f32| match with_title {
+                        true => (y - usual).abs() < 0.05,
+                        false => side(y) == side(usual),
+                    };
+                    page.apart = TEXT_GAP;
+                    let mut fit = page.clear_where(frame, anchor, near);
+                    page.apart = 0.0;
+                    fit = fit.or_else(|| page.clear_where(frame, anchor, near));
+                    if fit.is_none() && page.lasting.len() < page.obstacles.len() {
+                        // Rather under a title that is just coming or going than somewhere else.
+                        let all = std::mem::replace(&mut page.obstacles, page.lasting.clone());
+                        fit = page.clear_where(frame, anchor, near);
+                        if fit.is_none() {
+                            page.obstacles = all;
+                        }
+                    }
+                    if fit.is_none() {
                         // With the others, on fewer lines, rather than alone at the other side.
-                        let mut found = None;
                         for part in [1.0, 0.88, 0.77] {
                             self.resize(&mut page, own * part, style, &project.canvas);
-                            found = page.clear_anchor(frame, anchor).filter(near);
-                            if found.is_some() {
+                            fit = page.clear_where(frame, anchor, near);
+                            if fit.is_some() {
                                 break;
                             }
                         }
-                        if found.is_some() {
-                            fit = found;
-                        } else {
-                            let usual = (own / h as f32, false);
-                            (page.size, page.units) =
-                                self.set_page(page.words, style, &project.canvas, usual);
+                        if fit.is_none() || page.size < 0.99 * own {
+                            kept_off = Some(bounds).filter(|_| !by_text);
                         }
+                    }
+                    if fit.is_none() {
+                        let usual = (own / h as f32, false);
+                        (page.size, page.units) =
+                            self.set_page(page.words, style, &project.canvas, usual);
+                        page.trim = (0.0, 0.0);
+                        page.apart = TEXT_GAP;
+                        fit = page.clear_anchor(frame, anchor);
+                        page.apart = 0.0;
+                        fit = fit.or_else(|| page.clear_anchor(frame, anchor));
                     }
                     if fit.is_none() {
                         // The room for the shadow may lie on a chin, the letters may not.
@@ -1126,6 +1179,7 @@ impl Graphics {
                     page.id.to_owned(),
                     PlannedPage {
                         anchor,
+                        kept_off,
                         placement,
                         units: page.units,
                     },
@@ -1168,6 +1222,49 @@ impl Graphics {
             }
             size = fitted;
         }
+    }
+
+    /// The one height at which the letters of the most pages are clear: near to `usual`, or as far as
+    /// it goes on the other side, where that is clearly better. Captions that jump over a face with
+    /// every zoom disturb more than captions that are a little lower all the time.
+    fn one_height(&mut self, drafts: &mut [DraftPage], frame: Frame, usual: f32) -> f32 {
+        const STEP: f32 = 0.005;
+        // The room for the shadow may lie on a chin, the letters may not.
+        for page in drafts.iter_mut() {
+            page.trim = self.trim(page);
+        }
+        let safe = safe_area(frame.canvas);
+        let letters: Vec<Rect> = (drafts.iter())
+            .map(|page| page.bounds(frame, usual))
+            .collect();
+        let least = |room: fn(&Rect, Rect) -> f32| {
+            let rooms = letters.iter().map(|r| room(r, safe));
+            rooms.fold(1.0, f32::min).max(0.0)
+        };
+        let top = usual - least(|r, safe| r.y - safe.y);
+        let bottom = usual + least(|r, safe| safe.y + safe.h - r.y - r.h);
+        let hardly = drafts.len() as f32 * 0.05;
+        let cost = |y: f32| {
+            let on = |(page, r): (&DraftPage, &Rect)| {
+                page.blocked(Rect {
+                    y: r.y + y - usual,
+                    ..*r
+                })
+            };
+            let blocked = drafts.iter().zip(&letters).filter(|&p| on(p)).count() as f32;
+            match (side(y) == side(usual), side(y)) {
+                (true, _) => blocked + (y - usual).abs(),
+                (false, Slot::Upper) => blocked + hardly + (y - top).abs(),
+                (false, _) => blocked + hardly + (y - bottom).abs(),
+            }
+        };
+        let steps = ((bottom - top) / STEP) as usize;
+        (0..=steps)
+            .map(|i| top + i as f32 * STEP)
+            .chain([usual, bottom])
+            .map(|y| (cost(y), y))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map_or(usual, |(_, y)| y)
     }
 
     /// Sets a page anew in letters of `size` canvas pixels, on as few lines as it can.
@@ -1223,24 +1320,46 @@ impl Graphics {
             .map(|p| &p.placement)
     }
 
-    /// Recipe-only edits to the speaker's crop. No change to the caption position or timings.
-    pub(crate) fn caption_reframes(&mut self, project: &Project) -> Vec<Op> {
-        if project.faces.is_empty() || project.main().hidden {
+    /// Edits to the speaker's crop for captions without a place, and when they are to be `steady`,
+    /// for those that a zoom keeps from the height of the others. No change to the caption position
+    /// or timings.
+    pub(crate) fn caption_reframes(&mut self, project: &Project, steady: bool) -> Vec<Op> {
+        if project.faces.is_empty()
+            || project.main().hidden
+            || project.captions.mode == CaptionMode::Off
+        {
             return Vec::new();
         }
-        let pages = self.caption_placements(project);
-        if !pages.iter().any(|p| p.face == FaceFit::Hidden) {
+        self.ensure_caption_plan(project);
+        let crowded = |page: &PlannedPage| {
+            page.placement.face == FaceFit::Hidden || steady && page.kept_off.is_some()
+        };
+        let planned = self.caption_plan.pages.values();
+        let mut pages: Vec<(Wanted, bool)> = planned
+            .map(|page| {
+                let placed = &page.placement;
+                let wanted = Wanted {
+                    time: (placed.start, placed.end),
+                    bounds: page.kept_off.filter(|_| steady).unwrap_or(placed.bounds),
+                    hidden: placed.face == FaceFit::Hidden,
+                };
+                (wanted, crowded(page))
+            })
+            .collect();
+        if !pages.iter().any(|(_, crowded)| *crowded) {
             return Vec::new();
         }
+        pages.sort_by(|a, b| a.0.time.0.total_cmp(&b.0.time.0));
         project.main().items.iter().filter_map(|item| {
             let clip = item.clip()?;
             if !project.faces.contains_key(&clip.asset) {
                 return None;
             }
-            let during: Vec<_> = pages.iter().filter(|p| p.start < item.end() && item.start < p.end).collect();
-            if !during.iter().any(|p| p.face == FaceFit::Hidden) {
+            let during = pages.iter().filter(|(p, _)| p.time.0 < item.end() && item.start < p.time.1);
+            if !during.clone().any(|(_, crowded)| *crowded) {
                 return None;
             }
+            let during: Vec<&Wanted> = during.map(|(page, _)| page).collect();
             let candidate = reframe(project, item, clip, &during)?;
             Some(Op::Patch {
                 item: item.id.clone(),
@@ -1273,6 +1392,17 @@ impl Graphics {
         }
         None
     }
+}
+
+/// Whether nobody sees `pages` jump: all that are drawn have one height, and only a page with a
+/// title makes room for it.
+pub(crate) fn in_one_place(pages: &[CaptionPlacement]) -> bool {
+    let middles = || {
+        let drawn = pages.iter().filter(|page| page.face != FaceFit::Hidden);
+        drawn.map(|page| page.bounds.y + page.bounds.h / 2.0)
+    };
+    let (top, bottom) = (middles().fold(1.0, f32::min), middles().fold(0.0, f32::max));
+    bottom - top < 0.05
 }
 
 /// The size captions are set in when their words fit, as a fraction of the canvas height.

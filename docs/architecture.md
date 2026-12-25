@@ -611,9 +611,14 @@ pub fn clear_frame(project: &Project, item: &Item, frame: Rect) -> Rect;
 Captions prefer one slot across the edit, clear of detected face boxes and on-screen text.
 With `captions.fixed`, which Studio sets when somebody picks a place or drags them, every page stays at
 `position` whatever is under it (`FaceFit::Kept`).
-An obstructed page tries the nearest free vertical band at its size, first with the room for its
-shadow and then without, then the largest size that fits, on fewer lines where that helps, within one
-canvas pixel. Face/text fitting stops at 0.025 of the canvas height
+Where no slot is clear for all pages, `one_height` looks for the height at which the letters of the most
+pages are clear, zoomed shots included, without the room for their shadow. The other side of the face has
+to be better for more than one page in twenty. A page that is still obstructed moves on its own side
+first, then takes fewer lines, then gets down to 0.77 of its size, and only then goes to the other side,
+at the largest size that fits, within one canvas pixel. `caption_reframes` with `steady` takes the zooms
+back that keep a page from the height of the others: a recipe does that when it finishes, and the actions
+for the size, the look and the shape do (`actions::captions::in_one_place`), which say so. A zoom somebody
+asks for is not taken back. Face/text fitting stops at 0.025 of the canvas height
 (or the existing fitted size if smaller). Already-clear pages keep their layout. If no band
 fits, the page stays hidden; recipe finalization then tries reframing, with the face as far inside the
 picture as it was and at most 1.3 times as large, and saves a Needs review
@@ -635,7 +640,9 @@ clear of the faces seen in that time, of the captions as they are drawn then, an
 stickers and pictures over the video. So captions stay where they are when something is added;
 they move aside only for a text that somebody put on them, or when no place is left. A text whose
 size nobody chose gets up to 40 % smaller to find room, but a title, a hook and an end card stay at least
-1.15 times as large as the captions, and 0.03 of the height away from them where they can. A shape
+1.15 times as large as the captions, and 0.03 of the height away from them where they can. Where a title
+or an end card would lie on a face, it also tries Anton in capitals (`NARROW`), which needs fewer lines
+and may be 0.82 of that size, since its capitals are taller. A shape
 without a fill takes only the room of its lines, so the bars of a cinema screen are no place. The
 forehead is a worse place than the hair and a better one than the eyes, the mouth or the captions.
 `clear_of` keeps a text off writing in the picture too, and near its old place when only its words changed.

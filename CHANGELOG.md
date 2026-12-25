@@ -210,6 +210,8 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Lyrics keep their lines when you change their size, their look or the shape of the video. Without a lyrics file each caption is a sung line, and no word shows seconds before it is sung.
 - "Move the captions to the bottom" goes under the chin of a close face, not on the mouth.
 - "Never cover my mouth" works in an edit whose faces VeeCut had not looked for yet.
+- Captions of somebody who talks no longer jump between the hair and the chest when the camera moves closer. They have one height for the whole video, also after bigger captions, another look or another shape, and the camera moves less where they would not fit.
+- A title or an end card on a close face goes on the chest in one or two lines, not over the eyes.
 - Captions stay at one height while a title is there, with a clear gap to it, and a name tag on a close face no longer hides one.
 - A title is always larger than the captions. With other words it stays where it is.
 - An end card has letters of its own and never stands on a caption. When a face leaves no room for both, the captions pause while it shows. With black bars it stands in the picture.

@@ -605,7 +605,7 @@ fn beside_faces(edit: &mut Edit, item: &Item, from: f64, to: f64) -> Result<Opti
 
 /// Nudges shots whose new framing left no place for a caption, the way a recipe finishes.
 pub(super) fn reframe(edit: &mut Edit, moments: Within) -> Result<()> {
-    let mut ops = edit.graphics().caption_reframes(&edit.p);
+    let mut ops = edit.graphics().caption_reframes(&edit.p, false);
     ops.retain(|op| match op {
         Op::Patch { item, .. } => (edit.p.item(item)).is_some_and(|item| is_within(item, moments)),
         _ => true,
@@ -910,6 +910,7 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
     captions_beside(edit, &old)?;
     keep_clear(edit, WHOLE)?;
     reframe(edit, WHOLE)?;
+    super::captions::in_one_place(&mut edit.p)?;
     let ops = crate::matte::realign(&edit.p);
     ops::apply_all(&mut edit.p, &ops)?;
     room_behind(edit)?;

@@ -595,7 +595,7 @@ impl Studio {
 
     fn look_at_footage(&mut self, ctx: &egui::Context, view: Option<SourceView>) -> bool {
         let Some(view) = view else { return false };
-        self.apply(inspector::take_draft(ctx));
+        self.finish_typing();
         if self.playback.playing {
             self.toggle_play(ctx);
         }

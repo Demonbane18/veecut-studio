@@ -208,6 +208,7 @@ impl super::Edit<'_> {
                 .with_context(|| {
                     format!("{name} was not found. Add it to your media, or give its full path.")
                 })?;
+                self.scene.ws.check_agent_file(&path)?;
                 let dir = self.scene.dir();
                 let real = std::fs::canonicalize(&path).ok();
                 let known = self.p.assets.iter().find(|asset| {
@@ -216,7 +217,17 @@ impl super::Edit<'_> {
                 });
                 match known {
                     Some(asset) => asset.id.clone(),
-                    None => self.scene.ws.add_asset(&mut self.p, dir, &path, role)?,
+                    None => {
+                        let id = self.scene.ws.add_asset(&mut self.p, dir, &path, role)?;
+                        // Asked for a picture, people also give a video.
+                        let new = self.p.assets.iter_mut().find(|asset| asset.id == id);
+                        if let Some(new) = new.filter(|new| new.kind == AssetKind::Video)
+                            && role == AssetRole::Image
+                        {
+                            new.role = AssetRole::Broll;
+                        }
+                        id
+                    }
                 }
             }
         };

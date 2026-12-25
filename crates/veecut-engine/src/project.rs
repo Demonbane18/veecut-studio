@@ -2442,6 +2442,20 @@ pub struct Marker {
     /// Targets at capture time. IDs may no longer resolve after subsequent edits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<String>,
+    /// The words a note of the first cut is about. VeeCut keeps the times in the note right while
+    /// the edit changes, and takes the note away when none of them plays any more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<HeardWord>,
+}
+
+/// A word, or a few that belong together, at their time in a recording.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HeardWord {
+    /// Asset id of the recording.
+    pub asset: String,
+    /// Seconds into it.
+    pub at: f64,
+    pub text: String,
 }
 
 /// The largest face found in a source picture at one moment, as a box in fractions of the picture.
@@ -2786,6 +2800,7 @@ impl Project {
             || !self.cameras.is_empty()
             || self.captions.fixed
             || self.assets.iter().any(|a| a.kind == AssetKind::Lut)
+            || self.markers.iter().any(|note| !note.words.is_empty())
             || self.tracks.iter().any(|track| {
                 track.locked || track.items.iter().any(|item| item.needs_v5(track.kind))
             })
@@ -3166,6 +3181,9 @@ impl Project {
                 .any(|id| id.trim().is_empty() || !unique.insert(id))
             {
                 bail!("at {at}/items: marker target ids must be nonempty and unique");
+            }
+            if marker.words.iter().any(|word| !word.at.is_finite()) {
+                bail!("at {at}/words: a word needs a finite time");
             }
         }
         Ok(())
@@ -3968,6 +3986,7 @@ mod tests {
                 done: false,
                 region: None,
                 items: Vec::new(),
+                words: Vec::new(),
             });
         }
         project.save(&path).unwrap();

@@ -344,7 +344,7 @@ impl Studio {
             self.start_crop(ctx);
             return;
         }
-        self.apply(inspector::take_draft(ctx));
+        self.finish_typing();
         let Some(doc) = &self.document else { return };
         let (project, selection) = (&doc.project, &self.selection);
         match command {
@@ -487,10 +487,8 @@ impl Studio {
             }
             On::Locked(index) => {
                 if kit::menu_row(ui, Icon::LOCK_SIMPLE_OPEN, "Unlock", "").clicked() {
-                    self.apply(vec![Op::Set {
-                        path: format!("/tracks/{index}/locked"),
-                        value: json!(false),
-                    }]);
+                    let track = project.tracks[index].id.clone();
+                    self.unlock(&track);
                 }
             }
             On::Ruler(at) => {
@@ -521,6 +519,16 @@ impl Studio {
         }
     }
 
+    pub(super) fn unlock(&mut self, track: &str) {
+        let doc = self.document.as_ref();
+        if let Some(index) = doc.and_then(|doc| doc.project.track_index(track)) {
+            self.apply(vec![Op::Set {
+                path: format!("/tracks/{index}/locked"),
+                value: json!(false),
+            }]);
+        }
+    }
+
     /// What the last frame of the timeline asks of the rest of the editor.
     pub(super) fn after_timeline(&mut self, before: &HashSet<String>, ctx: &egui::Context) {
         if std::mem::take(&mut self.timeline.added)
@@ -539,8 +547,9 @@ impl Studio {
         if let Some(index) = self.timeline.refused
             && let Some(doc) = &self.document
         {
-            let name = doc.project.tracks[index].name.clone();
-            self.post_status(StatusKind::Warning, format!("{name} is locked."));
+            let track = &doc.project.tracks[index];
+            let (name, id) = (track.name.clone(), track.id.clone());
+            self.post_locked(&name, id);
         }
         if let Some(words) = self.timeline.trouble.take() {
             self.post_status(StatusKind::Warning, words);

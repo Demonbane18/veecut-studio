@@ -5,11 +5,12 @@ use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
-use crate::agent::in_agent_run;
+use crate::agent::{in_agent_run, run_project};
 use crate::fsutil;
 use crate::media;
 use crate::ops::{self, Op};
@@ -25,6 +26,8 @@ pub mod relink;
 const MARKER: &str = ".veecut/workspace.toml";
 /// Undo snapshots kept per project.
 const HISTORY_KEEP: usize = 50;
+/// In the folder of an edit that is not saved yet. The program that makes it holds its lock.
+const BEGUN: &str = ".begun";
 /// Sidecar file in each project folder whose lock lets one writer at a time touch the project.
 const PROJECT_LOCK: &str = ".project.lock";
 
@@ -195,7 +198,7 @@ impl Workspace {
                 root: root.to_path_buf(),
             }),
             None => bail!(
-                "{} is not inside a VeeCut workspace. Run `veecut init` in your videos folder first.",
+                "{} is not inside a VeeCut workspace. Go to the folder of your videos, or name it with --workspace. `veecut init` makes a new workspace.",
                 start.display()
             ),
         }
@@ -325,8 +328,19 @@ impl Workspace {
     /// agent reads and at the company whose voice says them. [`read_words`] has the rules for
     /// everybody; an agent's file also has to be in this workspace.
     pub fn check_words(&self, path: &Path) -> Result<()> {
-        let real = words_file(path)?;
-        if in_agent_run() && !real.starts_with(self.root.canonicalize()?) {
+        words_file(path)?;
+        self.check_agent_file(path)
+    }
+
+    /// Refuses a file outside this workspace, links followed, that an agent wants to use. A
+    /// person may use any.
+    pub(crate) fn check_agent_file(&self, path: &Path) -> Result<()> {
+        if in_agent_run()
+            && !path
+                .canonicalize()
+                .with_context(|| format!("reading {}", path.display()))?
+                .starts_with(self.root.canonicalize()?)
+        {
             bail!(
                 "{} is outside this workspace; agents can only use files inside it",
                 path.display()
@@ -343,14 +357,54 @@ impl Workspace {
         kind: VideoKind,
         canvas: Canvas,
     ) -> Result<(PathBuf, Project)> {
-        let name = match name.trim() {
-            "" => "Untitled",
-            n => n,
-        };
-        let dir = self.new_project_dir(name)?;
-        let project = Project::new(name, kind, canvas);
+        let project = Project::new(or_untitled(name), kind, canvas);
+        let dir = self.new_project_dir(&project.name)?;
         self.save_project(&dir, &project)?;
         Ok((dir, project))
+    }
+
+    /// [`Workspace::create_project`] for work that takes a while. The folder is no project until
+    /// somebody saves one in it, and [`Workspace::take_back`] removes it when the program that
+    /// makes it is ended before.
+    pub fn begin_project(
+        &self,
+        name: &str,
+        kind: VideoKind,
+        canvas: Canvas,
+    ) -> Result<(Begun, Project)> {
+        self.take_back();
+        let project = Project::new(or_untitled(name), kind, canvas);
+        loop {
+            let dir = self.new_project_dir(&project.name)?;
+            let file = dir.join(BEGUN);
+            let lock = fsutil::lock(&file)?;
+            // Another program can take the folder for a left one before it is locked.
+            if file.exists() {
+                let lock = lock.map(Arc::new);
+                return Ok((Begun { lock, dir }, project));
+            }
+        }
+    }
+
+    /// Removes the folders of edits whose program was ended in the middle. True while somebody
+    /// still makes one.
+    pub fn take_back(&self) -> bool {
+        let mut busy = false;
+        for entry in read_dir_or_empty(&self.projects()).into_iter().flatten() {
+            let dir = entry.path();
+            let begun = fs::OpenOptions::new().write(true).open(dir.join(BEGUN));
+            let Ok(lock) = begun.map(|file| file.try_lock()) else {
+                continue;
+            };
+            match lock {
+                Ok(()) if !dir.join(PROJECT_FILE).exists() => {
+                    let _ = fs::remove_dir_all(dir);
+                }
+                Err(fs::TryLockError::WouldBlock) => busy = true,
+                _ => {}
+            }
+        }
+        busy
     }
 
     /// A new empty folder in `projects/` named for `name` and today's date, with `-2`, `-3`...
@@ -652,6 +706,17 @@ impl Workspace {
         step(project_dir, &history, &history.join("redo"), "undo")
     }
 
+    /// How many undos bring back `before`, the bytes of the `project.json` at an earlier time. None
+    /// when that version is no longer among the undo steps.
+    pub fn undos_to(&self, project_dir: &Path, before: &[u8]) -> Result<Option<usize>> {
+        if fs::read(project_dir.join(PROJECT_FILE))? == before {
+            return Ok(Some(0));
+        }
+        let steps = self.snapshots(project_dir)?.into_iter().rev();
+        let mut steps = steps.map(|step| fs::read(step).is_ok_and(|bytes| bytes == before));
+        Ok(steps.position(|same| same).map(|at| at + 1))
+    }
+
     /// Brings back the version the last undo replaced.
     pub fn redo(&self, project_dir: &Path) -> Result<Project> {
         let _lock = lock_project(project_dir)?;
@@ -677,10 +742,60 @@ impl Workspace {
             .collect())
     }
 
+    /// The projects a sentence or an answer names, most recently saved first, and how many more
+    /// there are.
+    pub fn named_projects(&self) -> Result<(Vec<Called>, usize)> {
+        const NAMED: usize = 10;
+        let all = self.list_projects()?;
+        let more = all.len().saturating_sub(NAMED);
+        let named = all.into_iter().take(NAMED).map(Called::read);
+        Ok((named.collect(), more))
+    }
+
+    /// The projects that fit `said`: every word of it is in the slug or in the name, best one after
+    /// another, so "clip 1" fits `talk-clip-1-2026-12-25` and nothing else.
+    fn fitting(&self, said: &str) -> Result<Vec<Called>> {
+        let words = |name: &str| -> Vec<String> {
+            let words = name.split(|c: char| !c.is_alphanumeric());
+            let words = words.filter(|word| !word.is_empty());
+            words.map(str::to_lowercase).collect()
+        };
+        let said = words(undated(said));
+        if said.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (mut in_a_row, mut somewhere) = (Vec::new(), Vec::new());
+        for project in self.list_projects()? {
+            let called = Called::read(project);
+            let names = [words(undated(&called.project)), words(&called.name)];
+            if names
+                .iter()
+                .any(|name| name.windows(said.len()).any(|part| part == said))
+            {
+                in_a_row.push(called);
+            } else if names
+                .iter()
+                .any(|name| said.iter().all(|word| name.contains(word)))
+            {
+                somewhere.push(called);
+            }
+        }
+        Ok(match in_a_row.is_empty() {
+            true => somewhere,
+            false => in_a_row,
+        })
+    }
+
     /// Resolves a slug, project folder or `project.json` path. Relative paths may start at the
-    /// current folder or workspace root. Without a selector, uses the most recently saved project.
+    /// current folder or workspace root. Without a selector, uses the project of the agent run this
+    /// program belongs to, else the most recently saved one.
     pub fn resolve_project(&self, selector: Option<&str>) -> Result<PathBuf> {
         let Some(selector) = selector else {
+            if let Some(dir) = run_project()
+                && let Ok(dir) = self.checked_project_dir(dir)
+            {
+                return Ok(dir);
+            }
             return self
                 .list_projects()?
                 .into_iter()
@@ -714,46 +829,58 @@ impl Workspace {
         let named: Vec<_> = self
             .list_projects()?
             .into_iter()
-            .filter(|(slug, _)| {
-                slug.strip_prefix(selector)
-                    .and_then(|rest| rest.strip_prefix('-'))
-                    .is_some_and(|date| {
-                        date.len() >= 10
-                            && date[..10].bytes().all(|b| b.is_ascii_digit() || b == b'-')
-                    })
-            })
+            .filter(|(slug, _)| undated(slug) == selector)
             .collect();
-        match named.as_slice() {
-            [(_, dir)] => return self.checked_project_dir(dir.clone()),
-            [] => {}
+        if let [(_, dir)] = named.as_slice() {
+            return self.checked_project_dir(dir.clone());
+        }
+        let fitting = self.fitting(selector)?;
+        match fitting.as_slice() {
+            [] => bail!(
+                "there is no project {selector:?}. {}",
+                self.projects_here()?
+            ),
+            [one] => bail!("there is no project {selector:?}. Did you mean {one}?"),
             several => bail!(
-                "more than one project is called {selector:?}: {}; pass the full slug with -p",
-                several
-                    .iter()
-                    .map(|(slug, _)| slug.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                "several projects fit {selector:?}: {}. Say which one.",
+                listed(several, several.len().saturating_sub(10))
             ),
         }
-        bail!(
-            "no project {selector:?}; use a slug, project folder or project.json path, for example `veecut status -p my-edit`, `veecut status -p projects/my-edit` or `veecut status -p projects/my-edit/project.json`. Available projects are in {}",
-            self.projects().display()
-        )
+    }
+
+    /// Which projects there are, as a sentence.
+    fn projects_here(&self) -> Result<String> {
+        let (named, more) = self.named_projects()?;
+        Ok(match named.is_empty() {
+            true => "There are none yet; `veecut edit` makes the first one.".into(),
+            false => format!("There are: {}.", listed(&named, more)),
+        })
     }
 
     fn checked_project_dir(&self, dir: PathBuf) -> Result<PathBuf> {
         let dir = dir
             .canonicalize()
             .with_context(|| format!("resolving project {}", dir.display()))?;
-        let owner = Workspace::open(&dir)?;
-        if owner.root.canonicalize()? != self.root.canonicalize()? {
-            bail!(
+        let owner = Workspace::open(&dir).ok();
+        match owner {
+            Some(owner) if owner.root.canonicalize()? == self.root.canonicalize()? => Ok(dir),
+            // It works in one workspace, and a second one is nothing for it to make.
+            _ if in_agent_run() => bail!(
+                "{} is outside this workspace. {}",
+                dir.display(),
+                self.projects_here()?
+            ),
+            Some(owner) => bail!(
                 "project {} belongs to another workspace ({}); select that workspace with --workspace, or omit --workspace and pass its project.json path with -p",
                 dir.display(),
                 owner.root.display()
-            );
+            ),
+            None => bail!(
+                "{} is in no VeeCut workspace. A project belongs in projects/ of one, for example {}",
+                dir.display(),
+                self.projects().display()
+            ),
         }
-        Ok(dir)
     }
 
     /// The most recently modified video file directly in `inbox/`.
@@ -1280,6 +1407,89 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The folder of an edit that is being made.
+#[derive(Clone, Debug)]
+pub struct Begun {
+    lock: Option<Arc<fs::File>>,
+    pub dir: PathBuf,
+}
+
+impl Begun {
+    /// The project is saved, so the folder stays.
+    pub fn done(self) {
+        drop(self.lock);
+        let _ = fs::remove_file(self.dir.join(BEGUN));
+    }
+}
+
+fn or_untitled(name: &str) -> &str {
+    match name.trim() {
+        "" => "Untitled",
+        name => name,
+    }
+}
+
+/// A project by its folder in `projects/`, which every command takes, and by the name a person gave
+/// it. That one can change while the folder keeps its own.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Called {
+    pub project: String,
+    pub name: String,
+}
+
+impl Called {
+    fn read((slug, dir): (String, PathBuf)) -> Self {
+        #[derive(serde::Deserialize)]
+        struct Named {
+            name: String,
+        }
+        // One that does not open still has its folder.
+        let text = fs::read(dir.join(PROJECT_FILE)).ok();
+        let named = text.and_then(|text| serde_json::from_slice::<Named>(&text).ok());
+        let name = named.map_or_else(|| slug.clone(), |named| named.name);
+        Self {
+            project: slug,
+            name,
+        }
+    }
+}
+
+/// The folder, and the name when that says something else.
+impl fmt::Display for Called {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.project)?;
+        match self.project.starts_with(&slugify(&self.name)) {
+            true => Ok(()),
+            false => write!(f, " ({:?})", self.name),
+        }
+    }
+}
+
+/// "a, b and 14 more", where `more` of them are not in the list or at its end.
+fn listed(projects: &[Called], more: usize) -> String {
+    let shown: Vec<String> = projects.iter().take(10).map(Called::to_string).collect();
+    match more {
+        0 => shown.join(", "),
+        more => format!("{} and {more} more", shown.join(", ")),
+    }
+}
+
+/// A slug without the day it ends with, `talk` of `talk-2026-12-25` and of `talk-2026-12-25-2`.
+fn undated(slug: &str) -> &str {
+    let is_day = |at: &usize| {
+        let day = slug[*at..].as_bytes();
+        let digits = |part: &[u8]| part.iter().all(u8::is_ascii_digit);
+        day.len() >= 11
+            && day[5] == b'-'
+            && day[8] == b'-'
+            && digits(&day[1..5])
+            && digits(&day[6..8])
+            && digits(&day[9..11])
+    };
+    let mut dashes = slug.match_indices('-').map(|(at, _)| at);
+    dashes.find(is_day).map_or(slug, |at| &slug[..at])
+}
+
 /// Lowercase ASCII words joined by dashes, at most 40 characters; `video` when nothing is left.
 pub fn slugify(name: &str) -> String {
     let mut slug = String::new();
@@ -1384,11 +1594,48 @@ mod tests {
         fs::write(dir.join("other.json"), "{}").unwrap();
         for selector in ["", "missing", "projects/my-edit/other.json"] {
             let error = ws.resolve_project(Some(selector)).unwrap_err().to_string();
-            assert!(
-                error.contains("veecut status -p projects/my-edit/project.json"),
-                "{error}"
-            );
+            assert!(error.contains("There are: my-edit."), "{error}");
         }
+    }
+
+    #[test]
+    fn a_project_that_is_not_found_is_answered_with_those_that_fit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let refused = |said: &str| ws.resolve_project(Some(said)).unwrap_err().to_string();
+        assert!(refused("talk").contains("none yet"), "{}", refused("talk"));
+        let save = |slug: &str, name: &str| {
+            Project::new(name, VideoKind::default(), Canvas::new(1080, 1920))
+                .save(&ws.projects().join(slug).join(PROJECT_FILE))
+                .unwrap();
+        };
+        for n in 1..=3 {
+            let name = format!("talk clip {n}");
+            save(&format!("talk-clip-{n}-2026-12-25"), &name);
+        }
+        save("img-0130-2026-12-25", "Our Trip");
+        for (said, one) in [
+            ("clip 1", "talk-clip-1-2026-12-25"),
+            ("Talk Clip 3", "talk-clip-3-2026-12-25"),
+            ("talk-clip-2-2026-12-24", "talk-clip-2-2026-12-25"),
+            ("clip 2 talk", "talk-clip-2-2026-12-25"),
+            ("our trip", "img-0130-2026-12-25 (\"Our Trip\")"),
+        ] {
+            let error = refused(said);
+            assert!(error.contains(&format!("Did you mean {one}?")), "{error}");
+        }
+        // Three fit, and a day is no clip number.
+        let error = refused("talk");
+        assert!(
+            error.starts_with("several") && error.contains("clip-3"),
+            "{error}"
+        );
+        for n in 4..=20 {
+            save(&format!("other-{n}-2026-12-25"), &format!("Other {n}"));
+        }
+        let error = refused("clip 25");
+        assert!(error.ends_with(" and 11 more."), "{error}");
+        assert_eq!(error.matches("2026-12-25").count(), 10, "{error}");
     }
 
     #[test]
@@ -1760,6 +2007,7 @@ mod tests {
                 h: 0.4,
             }),
             items: vec![],
+            words: Vec::new(),
         });
         project.style_parts.insert(
             "captions".into(),
@@ -2310,6 +2558,7 @@ mod tests {
             done: false,
             region: None,
             items: Vec::new(),
+            words: Vec::new(),
         });
         let good = project.to_json().unwrap();
         let file = Path::new("project.json");

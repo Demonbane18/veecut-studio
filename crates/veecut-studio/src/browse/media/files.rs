@@ -427,10 +427,6 @@ impl Studio {
                 let Some(index) = self.asset_index(&id) else {
                     return;
                 };
-                // Read its sound and pictures again.
-                self.wave_pending.remove(&id);
-                self.waveforms.remove(&id);
-                self.strips.forget(self.epoch, &id);
                 self.missing = None;
                 let path = format!("/assets/{index}");
                 if self.apply(vec![Op::Set { path, value }]) {

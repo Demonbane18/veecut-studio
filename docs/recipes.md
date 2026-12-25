@@ -11,17 +11,17 @@ Start with the first three. They are the dependable ones. The other seven are ex
 | `talking-head-short` | Reels, TikTok, Shorts | 9:16, cuts pauses and retakes, face crop, 1.15x zooms so no shot runs past 2.8 s, hook text, captions off the face, B-roll from `--broll`, music and sound effects from your style |
 | `talking-head-long` | YouTube, Facebook feed | Natural cuts, 1.10x zooms about every 7 s, captions off the face, B-roll from `--broll` |
 | `tutorial` | Screen recordings | Natural cuts, word-free silent stretches of 2 s or more played 2 to 8 times faster with a speed label (narration always at normal speed), subtitles low in the frame |
-| `podcast` (experimental) | Podcasts, interviews | One camera: gentle zooms. Two to four cameras: synced by sound, cuts to whoever speaks, by the microphones or, when they share one, by their mouths |
+| `podcast` (experimental) | Podcasts, interviews | One camera: gentle zooms. Two to four cameras: synced by sound, cuts to whoever speaks, by the microphones or, when they share one, by their mouths. A camera that began later or stopped early shows only while it was recording. The sound is that of the first file |
 | `clips` (experimental) | Long video to shorts | Finds the strongest 20 to 60 s moments that make sense by themselves, a question together with its answer, and makes one vertical draft per moment. When there are fewer than you asked for, it makes fewer. With two people in the picture the crop shows the one who speaks. Optional `--broll` cutaways follow each clip's own sentences. |
-| `vlog` (experimental) | Trips, days, events | Footage cut to the music's beat, each shot used once, photos panned and zoomed. Without a song VeeCut makes the music |
+| `vlog` (experimental) | Trips, days, events | Footage cut to the music's beat, each second of it used once and the liveliest moments first, photos panned and zoomed. Without a song VeeCut makes the music |
 | `explainer` (experimental) | Faceless narration | Ordered images/video per sentence, hold/push/glide motion, heading cards, ducked music; without visuals big captions on a moving background whose colors suit the subject |
 | `promo` (experimental) | Launches, ads | Lines of copy slammed on the beat over footage, ending on a call to action. Without a song VeeCut makes the music |
 | `music-video` (experimental) | Songs, lyric videos | Footage cut on the beat, lyrics from LRC or transcribed from the song |
-| `documentary` (experimental) | A talking head as a fast documentary | Found pictures on most lines, re-coloured, with your face between runs, cut effects, word-by-word captions, a click on every change and a music bed cut under the punchline |
+| `documentary` (experimental) | A talking head as a fast documentary | Pictures on the lines that name something to show, re-coloured, with your face on the others, cut effects, word-by-word captions, a click on every change and a music bed cut under the punchline |
 
 Shorts and clips are 9:16, and an explainer follows `format` in your style. Everything else keeps the shape most of your footage was filmed in. `--aspect 9:16`, `16:9`, `1:1` or `4:5` chooses another one. Then each shot is aimed at the person or the action in it, and VeeCut says when a lot is cut off.
 
-A video is named after your file or folder. A name that a camera made up, such as `IMG_0130`, becomes the kind and the day: "Short video, Dec 25". `--name` gives it another.
+A video is named after your file or folder. A name that a camera made up, such as `IMG_0130`, becomes the kind and the day: "Short video, Dec 25". So does a video made of several files, unless it has lines of its own: then the first one is its name. `--name` gives it another.
 
 Most rules come from Herk Edit Kit's editing playbook. The documentary edit follows NextPhase Editor V1's published measurements. [CREDITS.md](../CREDITS.md) says what came from whom.
 
@@ -67,9 +67,9 @@ veecut voices
 veecut edit --script inbox/script.txt --voice Ximena --broll inbox/chart.png inbox/demo.mp4
 ```
 
-The script is a text file or the words themselves. A voice needs one download, and VeeCut names the size first; add `--download` to agree. Numbers, dates and pesos are read out, and the captions show exactly what you wrote. The same `--script` makes a documentary with `--kind documentary`. To add a voice-over to an edit you already have, use `veecut say "…" --captions`.
+The script is a text file or the words themselves. A voice needs one download, and VeeCut names the size first; add `--download` to agree. Numbers, dates and pesos are read out, and the captions show exactly what you wrote. The same `--script` makes a documentary with `--kind documentary`. To add a voice-over to an edit you already have, use `veecut say "…" --captions`. Voices, songs and sounds for credits come from [Higgsfield](generate.md), such as `--voice higgsfield:Bella`, with the price first.
 
-Without pictures the words stand large on a background that moves gently for the whole length, in colors that suit what you talk about: green for money, blue for phones and computers, and so on. Add `--find`, or say `veecut do "find pictures"` later (`"hanapan ng pictures"` works too), and VeeCut looks for free pictures of the things you name, in English or Taglish. Each one shows only while its thing is talked about, and the words carry the rest. Searching sends those words to the picture sites, so VeeCut only does it when you ask.
+Without pictures the words stand large on a background that moves gently for the whole length, in colors that suit what you talk about: green for money, blue for phones and computers, and so on. `veecut do "make the background blue"` gives it another color, and "stop the background from moving" or "remove the circles in the background" makes it calmer. Add `--find`, or say `veecut do "find pictures"` later (`"hanapan ng pictures"` works too), and VeeCut looks for free pictures of the things you name, in English or Taglish. Each one shows only while its thing is talked about, and the words carry the rest. Searching sends those words to the picture sites, so VeeCut only does it when you ask.
 
 Afterwards you can still change what was read. `veecut do "voice over: follow me for more"` adds a sentence at the end, and the video gets longer. `veecut do change_voice voice=man` has the same script read by somebody else, `veecut do say_instead wrong="40 minutes" right="45 minutes"` changes what the voice says, and captions and pictures stay on their words.
 
@@ -85,8 +85,8 @@ This workflow uses VeeCut's shared Rust preview and export compositor; it instal
 
 `veecut edit --kind documentary` turns a talk to camera into a fast documentary in the style of NextPhase Editor V1.
 
-- Found pictures cover most lines, each re-coloured (teal, mono, warm, cold or natural) and slowly pushed in, while your own camera stays as it is.
-- Your face comes back between runs of pictures, about 30 percent of the time.
+- Pictures cover the lines that name something to show, each re-coloured (teal, mono, warm, cold or natural) and slowly pushed in, while your own camera stays as it is. A photo of the night is made brighter instead.
+- Your face stays on the other lines. With enough pictures that is about 30 percent of the time. With only what `--find` finds it can be most of the video, so add your own pictures and clips with `--broll`.
 - Between pictures sit cut effects: a one-frame white box, a negative, a datamosh, a 3x3 tile reveal, a rack focus or a whip.
 - Small captions appear word by word; stressed words, numbers and words like "nothing" get display words.
 - Every picture change gets a click, and the music bed runs under your voice and cuts out under the punchline.
@@ -104,7 +104,7 @@ VeeCut first works out what the whole video is about: a volcano, a dish, a playe
 
 ## Found footage and rights
 
-`veecut find "IDEA"` searches the NASA Image and Video Library, Wikimedia Commons, the Internet Archive and Openverse, plus Pexels when you have connected it or `PEXELS_API_KEY` is set. It numbers the results and saves a contact sheet to `.veecut/find/last.png`. Studio has the same search in **Media > Find footage**.
+`veecut find "IDEA"` searches the NASA Image and Video Library, Wikimedia Commons, the Internet Archive and Openverse, plus Pexels when you have connected it or `PEXELS_API_KEY` is set. It numbers the results and saves a contact sheet to `.veecut/find/last.png`. Studio has the same search in **Media > Stock**.
 
 `veecut find "calm piano" --music` and `veecut find "door slam" --sounds` search Openverse and Wikimedia Commons for songs and sound effects. They list only what a published video may use, with the page where you can listen. Share-alike music is left out: a video that plays it would have to go out under the same licence.
 
@@ -123,9 +123,9 @@ Each file keeps its own licence, recorded in the project. `veecut sources` shows
 | Fair use, non-free, unknown or missing | Flagged: a person must decide |
 | NASA files whose credit names someone else or that mention copyright | Flagged: only NASA's own media is public domain |
 
-A final render refuses flagged files you have not approved; drafts still render. Check the file's page and licence, then press **Approve rights** in Studio's **Media > Rights**, or run `veecut sources --approve ASSET` yourself in a terminal. Approval is yours alone: `--approve` needs an interactive terminal, agent `ops` cannot approve or unflag a source, and the MCP `sources` tool has no approve option.
+A final render refuses flagged files you have not approved; drafts still render. Check the file's page and licence, then press **Approve** in Studio's **Media > Credits**, or run `veecut sources --approve ASSET` yourself in a terminal. Approval is yours alone: `--approve` needs an interactive terminal, agent `ops` cannot approve or unflag a source, and the MCP `sources` tool has no approve option.
 
-To make missing pictures instead of finding them, see [Pictures and video with Higgsfield](generate.md).
+To make missing pictures instead of finding them, see [Higgsfield](generate.md).
 
 ## Clip tools
 

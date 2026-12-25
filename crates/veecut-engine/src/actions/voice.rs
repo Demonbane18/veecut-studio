@@ -6,7 +6,10 @@ use serde_json::json;
 
 use super::{Edit, Report, Scene, clock, list, nothing, quote, sound};
 use crate::ops::{self, Op};
-use crate::project::{Asset, AssetRole, CaptionMode, Clip, Item, Project, TrackKind, VoiceFx};
+use crate::project::{
+    Asset, AssetRole, CaptionMode, Clip, Item, Project, TrackKind, VideoKind, VoiceFx,
+};
+use crate::recipes;
 use crate::render;
 use crate::speak::{self, Speak, Spoken};
 
@@ -351,20 +354,63 @@ pub(super) fn volume(edit: &mut Edit) -> Result<Report> {
     Ok((format!("Made the {what} {verb}"), Some(String::new())))
 }
 
+/// The clips to turn on again when nobody says which: the silent ones on the sound tracks, and the
+/// silent pictures unless something else is there to be heard instead: a song, or a voice on its
+/// own track.
+fn silenced(p: &Project) -> Vec<String> {
+    let clips = || {
+        let all = p.tracks.iter().flat_map(|track| {
+            let clips = track
+                .items
+                .iter()
+                .filter_map(|item| Some((item, item.clip()?)));
+            clips.map(|(item, clip)| (track.kind, item, clip))
+        });
+        all.filter(|(kind, _, clip)| plays(*kind, clip))
+            .filter(|(.., clip)| asset(p, clip).is_some_and(|asset| asset.has_audio))
+    };
+    let kind = matches!(
+        p.kind,
+        VideoKind::Vlog | VideoKind::Promo | VideoKind::MusicVideo
+    );
+    let song = kind && recipes::music(p).is_some();
+    let instead = |item: &Item| {
+        clips().any(|(kind, other, clip)| {
+            let voice = asset(p, clip).is_some_and(|asset| voice(kind, clip, asset));
+            let meets = other.start < item.end() - 0.05 && other.end() > item.start + 0.05;
+            kind == TrackKind::Audio && voice && meets
+        })
+    };
+    let silent = clips().filter(|(.., clip)| clip.muted || clip.volume <= 0.0);
+    let back =
+        silent.filter(|(kind, item, _)| *kind == TrackKind::Audio || !song && !instead(item));
+    back.map(|(_, item, _)| item.id.clone()).collect()
+}
+
 pub(super) fn mute(edit: &mut Edit) -> Result<Report> {
     let on = edit.values.choice("sound") == "on";
     let of = edit.values.choice("of");
     let part = edit.asked(false)?;
-    let ids = heard(edit, part, |kind, clip, asset| {
-        asset.has_audio
-            && match of {
-                "music" => asset.role == AssetRole::Music,
-                "sounds" => asset.role == AssetRole::Sfx,
-                "voice" => voice(kind, clip, asset),
-                "everything" => true,
-                _ => kind != TrackKind::Audio,
-            }
-    })?;
+    let any = part.is_none() && matches!(edit.values.given("of"), None | Some("everything"));
+    let back = match on && any {
+        true => silenced(&edit.p),
+        false => Vec::new(),
+    };
+    // Nobody who turns the sound on wants to look for the track that is off.
+    let of = if back.is_empty() { of } else { "everything" };
+    let ids = match back.is_empty() {
+        false => back,
+        true => heard(edit, part, |kind, clip, asset| {
+            asset.has_audio
+                && match of {
+                    "music" => asset.role == AssetRole::Music,
+                    "sounds" => asset.role == AssetRole::Sfx,
+                    "voice" => voice(kind, clip, asset),
+                    "everything" => true,
+                    _ => kind != TrackKind::Audio,
+                }
+        })?,
+    };
     if ids.is_empty() {
         return nothing(match of {
             "music" => "There is no music there.",

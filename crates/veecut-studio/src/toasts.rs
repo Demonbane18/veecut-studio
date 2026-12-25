@@ -19,12 +19,20 @@ pub(super) enum StatusKind {
     Warning,
 }
 
+/// The button beside a status.
+#[derive(Clone, PartialEq)]
+enum Offer {
+    /// Opens Export on the finished file again.
+    Show,
+    /// Unlocks this track.
+    Unlock(String),
+}
+
 struct Status {
     message: String,
     kind: StatusKind,
     at: Instant,
-    /// "Video exported." offers Show, which opens Export on the finished file again.
-    exported: bool,
+    offers: Option<Offer>,
 }
 
 impl Status {
@@ -145,6 +153,7 @@ impl Notices {
 
 enum Act {
     ShowExport,
+    Unlock(String),
     LookIn,
     Choose(String),
     BringBack,
@@ -176,15 +185,28 @@ impl Studio {
             message: plain(&message.into()),
             kind,
             at: Instant::now(),
-            exported: false,
+            offers: None,
         });
+    }
+
+    /// Takes back what was said last: it stands where somebody looks already.
+    pub(super) fn hush(&mut self) {
+        self.notices.status = None;
+    }
+
+    /// Says that the track `id` is locked, with the way to unlock it.
+    pub(super) fn post_locked(&mut self, name: &str, id: String) {
+        self.post_status(StatusKind::Warning, format!("{name} is locked."));
+        if let Some(status) = &mut self.notices.status {
+            status.offers = Some(Offer::Unlock(id));
+        }
     }
 
     /// Show opens the receipt again, including the range of a section test.
     pub(super) fn post_exported(&mut self) {
         self.post_status(StatusKind::Success, self.export.said());
         if let Some(status) = &mut self.notices.status {
-            status.exported = true;
+            status.offers = Some(Offer::Show);
         }
     }
 
@@ -193,7 +215,7 @@ impl Studio {
         let window = ctx.content_rect();
         // Under a window the tools are out of reach.
         let covered =
-            self.in_dialog() || self.comparison.is_some() || self.caption_review.is_some();
+            self.in_dialog(ctx) || self.comparison.is_some() || self.caption_review.is_some();
         let gap = self.notices.gap.take();
         let gap = gap.filter(|_| !covered && self.document.is_some());
         let (pivot, place, width) = match gap {
@@ -233,7 +255,7 @@ impl Studio {
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 // What waits to be dealt with waits for the window over the editor too.
-                if !self.in_dialog() && shows(Line::Waiting) {
+                if !self.in_dialog(ctx) && shows(Line::Waiting) {
                     act = self.edit_toast(ui, room - 70.0);
                     if act.is_none() && (line.is_none() || self.unsaved.is_none()) {
                         act = self.missing_toast(ui, width - 340.0);
@@ -255,11 +277,21 @@ impl Studio {
                         StatusKind::Success => Tone::Good,
                         StatusKind::Warning => Tone::Warn,
                     };
-                    let show = status.exported && self.document.is_some();
-                    let close = kit::toast(ui, tone, &status.message, room, |ui| {
-                        if show && ui.add(kit::quiet((Icon::EYE, "Show"))).clicked() {
-                            act = Some(Act::ShowExport);
+                    let offer = status.offers.as_ref();
+                    let offer = offer.filter(|_| self.document.is_some());
+                    let close = kit::toast(ui, tone, &status.message, room, |ui| match offer {
+                        Some(Offer::Show) => {
+                            if ui.add(kit::quiet((Icon::EYE, "Show"))).clicked() {
+                                act = Some(Act::ShowExport);
+                            }
                         }
+                        Some(Offer::Unlock(id)) => {
+                            let icon = Icon::LOCK_SIMPLE_OPEN;
+                            if ui.add(kit::quiet((icon, "Unlock"))).clicked() {
+                                act = Some(Act::Unlock(id.clone()));
+                            }
+                        }
+                        None => {}
                     });
                     if !close {
                         self.notices.status = Some(status);
@@ -280,6 +312,10 @@ impl Studio {
         }
         match act {
             Some(Act::ShowExport) => self.show_exported(),
+            Some(Act::Unlock(id)) => {
+                self.notices.status = None;
+                self.unlock(&id);
+            }
             Some(Act::LookIn) => {
                 if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                     self.relink_from(folder);
@@ -400,9 +436,6 @@ impl Studio {
         match self.workspace.relink_op(&doc.project, doc.dir(), id, file) {
             Ok(op) => {
                 self.apply(vec![op]);
-                self.wave_pending.remove(id);
-                self.waveforms.remove(id);
-                self.queue_waveforms();
                 self.post_status(StatusKind::Success, "Found the file. Undo takes it back.");
             }
             Err(error) => self.notice(format!("{error:#}")),
@@ -422,7 +455,6 @@ impl Studio {
             .find_missing(&doc.project, doc.dir(), &[folder]);
         let mut ops = Vec::new();
         let mut problems = Vec::new();
-        let mut ids = Vec::new();
         for entry in found {
             match entry.found {
                 Some(file) => {
@@ -430,10 +462,7 @@ impl Studio {
                         .workspace
                         .relink_op(&doc.project, doc.dir(), &entry.id, &file)
                     {
-                        Ok(op) => {
-                            ops.push(op);
-                            ids.push(entry.id);
-                        }
+                        Ok(op) => ops.push(op),
                         Err(error) => problems.push(format!("{error:#}")),
                     }
                 }
@@ -443,12 +472,6 @@ impl Studio {
         let relinked = ops.len();
         if relinked > 0 {
             self.apply(ops);
-            // Their waveforms failed while the files were missing; read them again.
-            for id in &ids {
-                self.wave_pending.remove(id);
-                self.waveforms.remove(id);
-            }
-            self.queue_waveforms();
             let noun = if relinked == 1 { "file" } else { "files" };
             self.post_status(
                 StatusKind::Success,
@@ -528,7 +551,7 @@ mod tests {
                 message: "Saved".into(),
                 kind: StatusKind::Success,
                 at: now,
-                exported: false,
+                offers: None,
             }),
             ..Default::default()
         };

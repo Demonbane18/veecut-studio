@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use super::text::{self, Line, Word};
 use super::times::{self, Span};
 use super::voices::{self, Chosen, Engine};
-use super::{Sound, cloud, phonon, write_wav, zonos};
+use super::{Sound, Speak, cloud, higgsfield, phonon, write_wav, zonos};
 use crate::analyze;
 use crate::config;
 use crate::fix::{Fix, Stuck};
@@ -39,6 +39,10 @@ pub(super) type Answer = (Sound, Option<Vec<TranscriptWord>>);
 pub(super) trait Booth {
     /// Another `seed` makes another reading.
     fn say(&mut self, line: &Line, seed: u32) -> Result<Answer>;
+    /// The most readings of one line.
+    fn readings(&self) -> u32 {
+        READINGS
+    }
     /// The words in a sound, or `None` when nobody can listen.
     fn hear(
         &mut self,
@@ -64,7 +68,7 @@ pub(super) fn record(
         let mut fresh = Vec::new();
         for (i, line) in lines.iter().enumerate() {
             let good = |take: &Take| !(strict && take.is_wrong());
-            if best[i].as_ref().is_some_and(good) || readings[i] == READINGS {
+            if best[i].as_ref().is_some_and(good) || readings[i] == booth.readings() {
                 continue;
             }
             progress(&format!("Speaking {} of {}", i + 1, lines.len()));
@@ -105,7 +109,7 @@ fn read(
     readings: &mut u32,
     spare: &mut Option<Take>,
 ) -> Result<Option<Answer>> {
-    while *readings < READINGS {
+    while *readings < booth.readings() {
         let (sound, words) = booth.say(line, *readings)?;
         *readings += 1;
         let (sound, cut) = tidy(sound);
@@ -316,12 +320,15 @@ enum Mouth {
     Zonos(zonos::Zonos, zonos::Speaker),
     /// The person's key for a service.
     Cloud(String),
+    Higgsfield(higgsfield::Reader),
 }
 
 impl<'a> Studio<'a> {
     pub(super) fn open(
         chosen: &'a Chosen,
         language: &'static str,
+        lines: &[&Line],
+        request: &Speak,
         cancel: &'a Stop,
         progress: &mut dyn FnMut(&str),
     ) -> Result<Self> {
@@ -347,6 +354,9 @@ impl<'a> Studio<'a> {
                     )
                 })?)
             }
+            Engine::Higgsfield => {
+                Mouth::Higgsfield(higgsfield::Reader::open(chosen, lines, request)?)
+            }
         };
         Ok(Studio {
             chosen,
@@ -371,6 +381,7 @@ impl Booth for Studio<'_> {
             Mouth::Cloud(key) if self.chosen.voice.engine == Engine::Gemini => {
                 (cloud::gemini(&line.typed(), voice, key, self.cancel)?, None)
             }
+            Mouth::Higgsfield(reader) => (reader.say(self.chosen, line, self.cancel)?, None),
             Mouth::Cloud(key) => {
                 let text = line.typed();
                 let (sound, words) =
@@ -378,6 +389,14 @@ impl Booth for Studio<'_> {
                 (sound, Some(words))
             }
         })
+    }
+
+    fn readings(&self) -> u32 {
+        match self.mouth {
+            // Somebody agreed to the price of one.
+            Mouth::Higgsfield(_) => 1,
+            _ => READINGS,
+        }
     }
 
     fn hear(

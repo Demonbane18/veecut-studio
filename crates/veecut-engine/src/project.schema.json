@@ -1482,6 +1482,29 @@
         }
       ]
     },
+    "HeardWord": {
+      "description": "A word, or a few that belong together, at their time in a recording.",
+      "type": "object",
+      "properties": {
+        "asset": {
+          "description": "Asset id of the recording.",
+          "type": "string"
+        },
+        "at": {
+          "description": "Seconds into it.",
+          "type": "number",
+          "format": "double"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "asset",
+        "at",
+        "text"
+      ]
+    },
     "Item": {
       "description": "Anything placed on a track.",
       "type": "object",
@@ -1848,6 +1871,13 @@
               "type": "null"
             }
           ]
+        },
+        "words": {
+          "description": "The words a note of the first cut is about. VeeCut keeps the times in the note right while\nthe edit changes, and takes the note away when none of them plays any more.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HeardWord"
+          }
         }
       },
       "required": [

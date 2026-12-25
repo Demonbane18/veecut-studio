@@ -7,11 +7,11 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 
 use super::text::LANGUAGES;
-use super::{my_voice, zonos};
+use super::{higgsfield, my_voice, zonos};
 use crate::config;
 use crate::download::{Pinned, ensure_file};
 use crate::fix::{Fix, Stuck};
-use crate::generate::Stop;
+use crate::generate::{Stop, TheirVoice};
 
 /// What makes the sound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -25,6 +25,8 @@ pub enum Engine {
     Gemini,
     /// ElevenLabs, with the person's own key. It gets the script.
     ElevenLabs,
+    /// Higgsfield, for credits of the person's account. It gets the script.
+    Higgsfield,
 }
 
 impl Engine {
@@ -35,13 +37,19 @@ impl Engine {
             Engine::Zonos => "zonos",
             Engine::Gemini => "gemini",
             Engine::ElevenLabs => "elevenlabs",
+            Engine::Higgsfield => "higgsfield",
         }
     }
 
-    /// The setting that holds the person's key, for a voice that is not on this computer.
+    /// It runs on this computer. Any other one gets the script and may cost something.
+    pub fn is_free(self) -> bool {
+        self.company().is_none()
+    }
+
+    /// The setting that holds the person's key, for a voice that needs one.
     pub fn key(self) -> Option<&'static str> {
         match self {
-            Engine::Phonon | Engine::Zonos => None,
+            Engine::Phonon | Engine::Zonos | Engine::Higgsfield => None,
             Engine::Gemini => Some("GEMINI_VOICE_KEY"),
             Engine::ElevenLabs => Some("ELEVENLABS_API_KEY"),
         }
@@ -53,6 +61,7 @@ impl Engine {
             Engine::Phonon | Engine::Zonos => None,
             Engine::Gemini => Some("Google"),
             Engine::ElevenLabs => Some("ElevenLabs"),
+            Engine::Higgsfield => Some("Higgsfield"),
         }
     }
 
@@ -94,7 +103,7 @@ pub enum State {
 pub struct Voice {
     /// Stays the same between versions: "zonos/ximena".
     pub id: String,
-    /// "Ximena"; no two voices share one.
+    /// "Ximena"; a voice of Higgsfield can have the name of one that VeeCut has.
     pub name: String,
     /// How it sounds, in a few words.
     pub about: &'static str,
@@ -116,7 +125,7 @@ pub enum Sample {
 }
 
 impl Voice {
-    /// How it sounds. A voice that needs a key has none.
+    /// How it sounds. One of a company has none: hearing it would cost something.
     pub fn sample(&self) -> Option<Sample> {
         if self.name == MY_VOICE {
             return my_voice().map(Sample::File);
@@ -236,12 +245,20 @@ pub(super) struct Chosen {
     pub inner: &'static str,
     /// The recording it is made from.
     pub sample: Option<PathBuf>,
+    /// What Higgsfield knows it by.
+    pub theirs: Option<TheirVoice>,
 }
 
 /// Every voice this computer can use, the best for each engine first. The person's own voice is
 /// among them once they saved it.
 pub fn voices() -> Vec<Voice> {
     all().into_iter().map(|chosen| chosen.voice).collect()
+}
+
+pub(super) fn named(name: &str) -> Option<Voice> {
+    let mut all = all();
+    let at = find(&all, name).ok()?;
+    Some(all.swap_remove(at).voice)
 }
 
 fn all() -> Vec<Chosen> {
@@ -258,6 +275,7 @@ fn all() -> Vec<Chosen> {
         Engine::Zonos,
         Engine::Gemini,
         Engine::ElevenLabs,
+        Engine::Higgsfield,
     ]
     .map(|engine| (engine, state(engine)));
     let voice = |engine: Engine, name: &str, about| Voice {
@@ -283,6 +301,7 @@ fn all() -> Vec<Chosen> {
             voice: voice(entry.engine, entry.name, entry.about),
             inner: entry.inner,
             sample: (entry.name == TALA).then(|| zonos_dir().join(SAMPLE.file)),
+            theirs: None,
         })
         .collect();
     if let Some(recording) = my_voice() {
@@ -290,8 +309,27 @@ fn all() -> Vec<Chosen> {
             voice: voice(Engine::Zonos, MY_VOICE, "Your own voice"),
             inner: "",
             sample: Some(recording),
+            theirs: None,
         });
     }
+    // Last, so that a name both have means the free one.
+    out.extend(higgsfield::known().into_iter().map(|theirs| {
+        let copied = theirs.voice_type != "preset";
+        Chosen {
+            voice: voice(
+                Engine::Higgsfield,
+                &theirs.name,
+                if copied {
+                    "A voice you copied there"
+                } else {
+                    ""
+                },
+            ),
+            inner: "",
+            sample: None,
+            theirs: Some(theirs),
+        }
+    }));
     if program().is_none() {
         out.retain(|chosen| chosen.voice.engine != Engine::Zonos);
     }
@@ -343,7 +381,7 @@ fn best(all: &[Chosen], language: &str) -> Result<usize> {
 /// Stops an agent before a voice of a service gets the script and charges the person for it.
 /// Nothing shows that the person chose the voice an agent names.
 pub(super) fn refuse_paid(voice: &Voice, language: &str) -> Result<()> {
-    if voice.engine.key().is_none() {
+    if voice.engine.is_free() {
         return Ok(());
     }
     let all = all();
@@ -351,17 +389,23 @@ pub(super) fn refuse_paid(voice: &Voice, language: &str) -> Result<()> {
         Ok(at) => format!("Use {}, which is free.", all[at].voice.name),
         Err(_) => "No free voice on this computer speaks this language.".into(),
     };
+    let (name, file) = (&voice.name, config::Config::path());
+    if voice.engine == Engine::Higgsfield {
+        bail!(
+            "{name} costs Higgsfield credits, which agents may not spend, so nothing was made. {free} Only the person can allow it, with agents_may_spend = true under [higgsfield] in {}, or have it read in Studio's Audio > AI voice.",
+            file.display()
+        );
+    }
     bail!(
-        "{} is a voice of {:?}. It gets the script and may charge the person, so agents may not use it, and nothing was sent. {free} Only the person can allow it, with agents_may_pay = true under [voices] in {}.",
-        voice.name,
+        "{name} is a voice of {:?}. It gets the script and may charge the person, so agents may not use it, and nothing was sent. {free} Only the person can allow it, with agents_may_pay = true under [voices] in {}.",
         voice.engine,
-        config::Config::path().display()
+        file.display()
     )
 }
 
 fn find(all: &[Chosen], name: &str) -> Result<usize> {
     let wanted = name.trim().to_lowercase();
-    let slug = wanted.replace(' ', "-");
+    let slug = wanted.replace(' ', "-").replacen(':', "/", 1);
     let found = all.iter().position(|Chosen { voice, .. }| {
         voice.name.to_lowercase() == wanted
             || voice.id == slug
@@ -373,6 +417,9 @@ fn find(all: &[Chosen], name: &str) -> Result<usize> {
             "There is no recording of your voice yet.",
             Fix::RecordMyVoice
         )),
+        None if higgsfield::is_meant(name) && !higgsfield::connected() => bail!(
+            "Higgsfield is not connected. Connect it in Studio's Connections, or with `veecut connect higgsfield`."
+        ),
         None => bail!(Stuck::new(
             format!("There is no voice named \"{name}\"."),
             Fix::PickVoice
@@ -605,7 +652,7 @@ fn needs(engine: Engine) -> Vec<Need> {
                 pin: SAMPLE,
             },
         ],
-        Engine::Gemini | Engine::ElevenLabs => Vec::new(),
+        Engine::Gemini | Engine::ElevenLabs | Engine::Higgsfield => Vec::new(),
     }
 }
 
@@ -735,6 +782,7 @@ pub(super) fn version(chosen: &Chosen) -> Result<String> {
         Engine::Zonos => ZONOS_MODEL.sha256,
         Engine::Gemini => "gemini-3.8-flash-tts",
         Engine::ElevenLabs => "eleven_v4",
+        Engine::Higgsfield => return Ok(higgsfield::version(chosen.theirs.as_ref())),
     };
     Ok(format!("{model} {sample}"))
 }

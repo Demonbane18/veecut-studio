@@ -9,8 +9,8 @@ use crate::captions;
 use crate::graphics::{self, FaceFit, Graphics};
 use crate::ops::{self, Op};
 use crate::project::{
-    Canvas, Caption, CaptionMode, CaptionStyle, Clip, Color, Item, ItemBody, Project, Rect, Track,
-    TrackKind, VideoKind, Word,
+    Canvas, Caption, CaptionMode, CaptionStyle, Clip, Color, Item, ItemBody, Project, Rect,
+    SCENERY, Track, TrackKind, VideoKind, Word,
 };
 use crate::recipes::{self, count};
 use crate::render;
@@ -312,7 +312,7 @@ fn need_captions(edit: &mut Edit) -> Result<()> {
 
 /// Changes the captions to `look`, at the place where they are. Only subtitles belong at the
 /// bottom, so going to them and back moves the captions.
-fn in_place(now: &CaptionStyle, look: &CaptionStyle) -> CaptionStyle {
+fn in_place(p: &Project, now: &CaptionStyle, look: &CaptionStyle) -> CaptionStyle {
     let position = if look.mode == CaptionMode::Subtitle {
         look.position
     } else if now.mode == CaptionMode::Subtitle {
@@ -320,8 +320,16 @@ fn in_place(now: &CaptionStyle, look: &CaptionStyle) -> CaptionStyle {
     } else {
         now.position
     };
+    // Where the words are the whole picture, a look does not make them small.
+    let alone = p.track(SCENERY).is_some() && look.mode != CaptionMode::Subtitle;
+    let (size, max_words) = match alone {
+        true => (look.size.max(now.size), look.max_words.min(now.max_words)),
+        false => (look.size, look.max_words),
+    };
     CaptionStyle {
         position,
+        size,
+        max_words,
         fixed: now.fixed && position == now.position,
         ..look.clone()
     }
@@ -331,7 +339,7 @@ fn in_place(now: &CaptionStyle, look: &CaptionStyle) -> CaptionStyle {
 /// that would lie on a head there go to where they do not.
 pub(super) fn wear(p: &mut Project, look: &CaptionStyle) -> Result<()> {
     let before = p.captions.clone();
-    let next = in_place(&before, look);
+    let next = in_place(p, &before, look);
     let lines = |s: &CaptionStyle| {
         let font = (s.font.clone(), s.uppercase, s.size.to_bits());
         (s.mode, s.max_words, s.max_chars, font)
@@ -574,7 +582,7 @@ pub(super) fn style(edit: &mut Edit) -> Result<Report> {
     let mut next = before.clone();
     // A colour on its own keeps the look; anything else picks one.
     if named.is_some() || color.is_none() && highlight.is_none() {
-        next = in_place(&before, &look(edit.values.choice("style")));
+        next = in_place(&edit.p, &before, &look(edit.values.choice("style")));
     }
     if let Some(color) = color {
         next.color = color;
@@ -874,7 +882,7 @@ pub(super) fn fix_word(edit: &mut Edit) -> Result<Report> {
                 .map(|w| (page, moved_by(w, item.start))),
         );
     }
-    let touched = swap(&mut words, &wrong, &right);
+    let touched = respell_all(&mut words, &wanted, &right);
     let mut fixed = touched.len();
     let mut ops = Vec::new();
     if let Some(track) = track.filter(|_| fixed > 0) {
@@ -899,13 +907,24 @@ pub(super) fn fix_word(edit: &mut Edit) -> Result<Report> {
             value: json!(items),
         });
     }
-    let whole = regex::RegexBuilder::new(&format!(r"\b{}\b", regex::escape(&wrong)))
+    // A word ends where its letters do. "Next stop: the Moon." ends with a full stop by itself.
+    let edge = |letter: Option<char>| match letter.is_some_and(char::is_alphanumeric) {
+        true => r"\b",
+        false => "",
+    };
+    let (first, last) = (wrong.chars().next(), wrong.chars().last());
+    let pattern = format!("{}{}{}", edge(first), regex::escape(&wrong), edge(last));
+    let part = regex::RegexBuilder::new(&pattern)
         .case_insensitive(true)
         .build()?;
+    // All that a title says, whatever sign it ends with: "What's next?" for "What's next".
+    let all = regex::Regex::new(r"(?s)^.*$")?;
     for item in edit.p.tracks.iter().flat_map(|track| &track.items) {
         if let ItemBody::Text(text) = &item.body
-            && whole.is_match(&text.text)
+            && let is_all = letters(&text.text) == wanted
+            && (is_all || part.is_match(&text.text))
         {
+            let whole = if is_all { &all } else { &part };
             let new = whole.replace_all(&text.text, regex::NoExpand(&right));
             if new != text.text {
                 fixed += whole.find_iter(&text.text).count();
@@ -935,9 +954,10 @@ pub(super) fn fix_word(edit: &mut Edit) -> Result<Report> {
     if super::reading::still_says(edit, &wrong) {
         edit.warnings.push(format!(
             "The voice still says {}. “Say it differently” has it read again.",
-            quote(&wrong, 30)
+            quote(&wrong, 40)
         ));
     }
+    keep_right(edit, &wanted, &right);
     Ok((
         format!("Changed {} to {}", quote(&wrong, 30), quote(&right, 30)),
         Some(count(fixed, "place")),
@@ -948,32 +968,6 @@ pub(super) fn fix_word(edit: &mut Edit) -> Result<Report> {
 pub(super) fn says(words: &[(usize, Word)], text: &str) -> bool {
     let wanted = letters(text);
     !wanted.is_empty() && (0..words.len()).any(|i| said_at(&words[i..], &wanted).is_some())
-}
-
-/// Puts `right` in place of `wrong` wherever the `words` say it. What stands beside each word stays
-/// with it; that of every place where something changed comes back.
-pub(super) fn swap(words: &mut Vec<(usize, Word)>, wrong: &str, right: &str) -> Vec<usize> {
-    let wanted = letters(wrong);
-    let mut touched = Vec::new();
-    let mut i = 0;
-    while i < words.len() {
-        let Some(n) = said_at(&words[i..], &wanted) else {
-            // "Littra" in "Taurus-Littra"
-            if let Some(text) = respell_part(&words[i].1.text, &wanted, right) {
-                touched.push(words[i].0);
-                words[i].1.text = text;
-            }
-            i += 1;
-            continue;
-        };
-        let opens = i == 0 || words[i - 1].1.text.ends_with(['.', '?', '!']);
-        let new = respell(&words[i..i + n], right, opens);
-        touched.push(words[i].0);
-        let added = new.len();
-        words.splice(i..i + n, new);
-        i += added;
-    }
-    touched
 }
 
 /// How many words from the first on spell `wanted`, ignoring case, punctuation, spaces and an
@@ -995,6 +989,83 @@ fn said_at(words: &[(usize, Word)], wanted: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// Puts `right` in place of `wrong` wherever the `words` say it. What stands beside each word stays
+/// with it; that of every place where something changed comes back.
+pub(super) fn swap(words: &mut Vec<(usize, Word)>, wrong: &str, right: &str) -> Vec<usize> {
+    respell_all(words, &letters(wrong), right)
+}
+
+/// Writes `right` wherever `words` say `wanted`. Returns the page of each place.
+fn respell_all(words: &mut Vec<(usize, Word)>, wanted: &str, right: &str) -> Vec<usize> {
+    let mut touched = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let Some(n) = said_at(&words[i..], wanted) else {
+            // "Littra" in "Taurus-Littra"
+            if let Some(text) = respell_part(&words[i].1.text, wanted, right) {
+                touched.push(words[i].0);
+                words[i].1.text = text;
+            }
+            i += 1;
+            continue;
+        };
+        let opens = i == 0 || words[i - 1].1.text.ends_with(['.', '?', '!']);
+        let new = respell(&words[i..i + n], right, opens);
+        touched.push(words[i].0);
+        let added = new.len();
+        words.splice(i..i + n, new);
+        i += added;
+    }
+    touched
+}
+
+/// Corrects the word in what VeeCut heard too, or captions that are made again would bring the
+/// wrong one back.
+fn keep_right(edit: &mut Edit, wanted: &str, right: &str) {
+    let dir = edit.scene.dir();
+    for heard in recipes::heard(dir, &edit.p).unwrap_or_default() {
+        if !edit
+            .transcripts
+            .iter()
+            .any(|(_, known)| known.asset == heard.asset)
+        {
+            let file = recipes::transcript_path(dir, &heard.asset);
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            edit.transcripts.push((name.into_owned(), heard));
+        }
+    }
+    edit.transcripts.retain_mut(|(_, heard)| {
+        let mut words: Vec<(usize, Word)> = (heard.words.iter())
+            .map(|word| {
+                let (text, start, end) = (word.text.clone(), word.start, word.end);
+                let emphasis = false;
+                (
+                    0,
+                    Word {
+                        text,
+                        start,
+                        end,
+                        emphasis,
+                    },
+                )
+            })
+            .collect();
+        let touched = respell_all(&mut words, wanted, right);
+        let new = words.into_iter().map(|(_, word)| {
+            let at = heard.words.partition_point(|old| old.start < word.start);
+            let same = heard.words.get(at).filter(|old| old.text == word.text);
+            TranscriptWord {
+                confidence: same.and_then(|old| old.confidence),
+                text: word.text,
+                start: word.start,
+                end: word.end,
+            }
+        });
+        heard.words = new.collect();
+        !touched.is_empty()
+    });
 }
 
 /// `text` with `right` for the part of it between hyphens that spells `wanted`. None when it has no

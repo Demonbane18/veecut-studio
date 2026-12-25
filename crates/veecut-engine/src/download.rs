@@ -20,8 +20,10 @@ pub(crate) struct Pinned {
     pub sha256: &'static str,
 }
 
-/// How long a server may say nothing before a download counts as broken off.
+/// How long a server may say nothing before a connection counts as broken off.
 const SILENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
+/// How often in a row a connection may bring nothing before the download gives up.
+const TRIES: u32 = 8;
 /// How often something that waits looks at Cancel.
 const MOMENT: Duration = Duration::from_millis(100);
 
@@ -202,9 +204,9 @@ fn download(
     let (send, chunks) = sync_channel(16);
     if done < pin.bytes {
         // Reads block, so they have a thread of their own: Cancel does not wait for them.
-        let (url, from) = (url.to_string(), done);
+        let (url, bytes, from) = (url.to_string(), pin.bytes, done);
         std::thread::spawn(move || {
-            let sent = fetch(&url, from, &mut |chunk| send.send(Ok(chunk)).is_ok());
+            let sent = fetch(&url, from, bytes, &mut |chunk| send.send(Ok(chunk)).is_ok());
             if let Err(e) = sent {
                 let _ = send.send(Err(e));
             }
@@ -215,7 +217,7 @@ fn download(
         let percent = done * 100 / pin.bytes;
         let stopped = || {
             format!(
-                "the {} download stopped at {percent}%; check your internet connection and run again to go on from there",
+                "the {} download stopped at {percent}%; check your internet connection and try again, it goes on from there",
                 pin.label
             )
         };
@@ -245,32 +247,79 @@ fn download(
     std::fs::rename(&part, path).with_context(|| format!("saving {}", path.display()))
 }
 
-/// Reads `url` from byte `from` on and hands over each chunk with its place in the file, until
-/// `take` returns false. A server that cannot start there sends the file from its beginning.
-fn fetch(url: &str, from: u64, take: &mut dyn FnMut((u64, Vec<u8>)) -> bool) -> Result<()> {
+/// Reads `url` from byte `from` to `end` and hands over each chunk with its place in the file,
+/// until `take` returns false. Some networks lose every other connection, so a broken one is
+/// followed by the next, which goes on from there.
+fn fetch(
+    url: &str,
+    from: u64,
+    end: u64,
+    take: &mut dyn FnMut((u64, Vec<u8>)) -> bool,
+) -> Result<()> {
+    use ureq::config::IpFamily;
+
+    let (mut at, mut furthest, mut failed) = (from, from, 0);
+    let mut heard = std::time::Instant::now();
+    loop {
+        // The addresses of a server share the time to connect, and those of IPv6 come first. Where
+        // they lead nowhere, nothing would be left for the others.
+        let family = [IpFamily::Ipv4Only, IpFamily::Any][failed as usize % 2];
+        let agent = ureq::Agent::config_builder()
+            .ip_family(family)
+            .timeout_resolve(Some(SILENCE))
+            .timeout_connect(Some(SILENCE / 6))
+            .timeout_per_read(Some(SILENCE))
+            .build()
+            .into();
+        let broken = match read_on(&agent, url, &mut at, take) {
+            Ok(true) => return Ok(()),
+            Ok(false) if at >= end => return Ok(()),
+            Ok(false) => anyhow::anyhow!("the server closed the connection"),
+            // It answered, and will answer the same again.
+            Err(error @ ureq::Error::StatusCode(_)) => return Err(error.into()),
+            Err(error) => error.into(),
+        };
+        if at > furthest {
+            (furthest, failed, heard) = (at, 0, std::time::Instant::now());
+        }
+        failed += 1;
+        if failed == TRIES || heard.elapsed() > SILENCE * 3 / 2 {
+            return Err(broken);
+        }
+        std::thread::sleep(SILENCE / 30);
+    }
+}
+
+/// One connection of [`fetch`], which moves `at` along. Returns whether `take` had enough. A
+/// server that cannot start in the middle sends the file from its beginning.
+fn read_on(
+    agent: &ureq::Agent,
+    url: &str,
+    at: &mut u64,
+    take: &mut dyn FnMut((u64, Vec<u8>)) -> bool,
+) -> Result<bool, ureq::Error> {
     use std::io::Read;
 
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_resolve(Some(SILENCE))
-        .timeout_connect(Some(SILENCE))
-        .timeout_per_read(Some(SILENCE))
-        .build()
-        .into();
     let mut request = agent.get(url);
-    if from > 0 {
-        request = request.header("Range", format!("bytes={from}-"));
+    if *at > 0 {
+        request = request.header("Range", format!("bytes={at}-"));
     }
     let reply = request.call()?;
-    let mut at = if reply.status() == 206 { from } else { 0 };
+    if reply.status() != 206 {
+        *at = 0;
+    }
     let mut body = reply.into_body().into_reader();
     loop {
         let mut bytes = vec![0; 1 << 16];
         let n = body.read(&mut bytes)?;
-        bytes.truncate(n);
-        if n == 0 || !take((at, bytes)) {
-            return Ok(());
+        if n == 0 {
+            return Ok(false);
         }
-        at += n as u64;
+        bytes.truncate(n);
+        if !take((*at, bytes)) {
+            return Ok(true);
+        }
+        *at += n as u64;
     }
 }
 
@@ -338,7 +387,7 @@ mod tests {
     }
 
     #[test]
-    fn an_interrupted_model_download_goes_on_where_it_stopped() {
+    fn an_interrupted_model_download_goes_on_where_it_stopped_by_itself() {
         const CUT_OFF: &str = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhe";
         const REST: &str = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-4/5\r\nContent-Length: 3\r\n\r\nllo";
         const WHOLE: &str = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
@@ -350,20 +399,20 @@ mod tests {
             let path = dir.path().join(HELLO.file);
             let (url, requests) = server(vec![CUT_OFF, rest]);
             let mut lines = Vec::new();
-            let mut get =
-                || ensure_file(&HELLO, &url, &path, &mut |l| lines.push(l.to_string()), &go);
-            let error = get().unwrap_err().to_string();
-            assert!(
-                error.contains("stopped at 40%") && !path.exists(),
-                "{error}"
-            );
-            get().unwrap();
+            ensure_file(&HELLO, &url, &path, &mut |l| lines.push(l.to_string()), &go).unwrap();
             assert_eq!(std::fs::read(&path).unwrap(), b"hello");
             assert!(!requests.recv().unwrap().contains("range:"));
             assert!(requests.recv().unwrap().contains("range: bytes=2-"));
             assert!(!part_path(&HELLO, &path).exists());
             assert_eq!(lines.last().unwrap(), "Model download 100%");
         }
+        // So does one that VeeCut was closed in the middle of.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(HELLO.file);
+        std::fs::write(part_path(&HELLO, &path), "he").unwrap();
+        let (url, requests) = server(vec![REST]);
+        ensure_file(&HELLO, &url, &path, &mut |_| {}, &go).unwrap();
+        assert!(requests.recv().unwrap().contains("range: bytes=2-"));
         // A file that is not the pinned one is thrown away, so the next try starts over.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(HELLO.file);
@@ -377,14 +426,16 @@ mod tests {
     fn a_silent_server_fails_the_model_download_and_cancel_does_not_wait_for_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(HELLO.file);
-        let (url, requests) = server(vec!["", ""]);
+        let (url, requests) = server(vec!["", "", ""]);
         let get = |cancel: &Stop| download(&HELLO, &url, &path, &mut |_| {}, cancel);
         let error = format!("{:#}", get(&Stop::default()).unwrap_err());
         assert!(
             error.contains("stopped at 0%") && error.contains("timeout"),
             "{error}"
         );
-        requests.recv().unwrap();
+        for _ in 0..2 {
+            requests.recv().unwrap();
+        }
         let cancel = Stop::default();
         let button = cancel.clone();
         let click = std::thread::spawn(move || {

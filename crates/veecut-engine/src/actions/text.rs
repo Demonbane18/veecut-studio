@@ -4,7 +4,7 @@ use anyhow::Result;
 use serde_json::json;
 
 use super::said::Said;
-use super::{Edit, Report, captions, nothing, quote};
+use super::{Edit, Report, Scene, cameras, captions, nothing, quote};
 use crate::graphics::{Graphics, safe_area};
 use crate::ops::{self, Op};
 use crate::project::{
@@ -180,13 +180,13 @@ pub(super) fn best_hook(said: &Said) -> Option<String> {
     recipes::hook_from(&said.words).map(|(text, _)| text)
 }
 
-/// What a title says until somebody types over it: the best line that was said, when VeeCut knows
-/// the words already and it is not on screen yet.
-fn own_words(edit: &Edit) -> String {
-    let said = Said::saved(edit.scene.dir(), &edit.p);
+/// What a title says that nobody gave words: the best line that was said, when VeeCut knows the
+/// words already and it is not on screen yet.
+pub fn title_line(scene: &Scene) -> Option<String> {
+    let said = Said::saved(scene.dir(), scene.project);
     let line = said.as_ref().and_then(best_hook);
-    let line = line.filter(|line| written(&edit.p).all(|(_, text)| text.text != *line));
-    line.map_or_else(|| "Your title".into(), |line| line.replace('*', ""))
+    let line = line.filter(|line| written(scene.project).all(|(_, text)| text.text != *line));
+    line.map(|line| line.replace('*', ""))
 }
 
 pub(super) fn hook(edit: &mut Edit) -> Result<Report> {
@@ -224,7 +224,8 @@ pub(super) fn hook(edit: &mut Edit) -> Result<Report> {
 pub(super) fn title(edit: &mut Edit) -> Result<Report> {
     let text = match edit.values.text("text") {
         Some(text) => text,
-        None => own_words(edit),
+        // In the app it is there to be typed over. Elsewhere nobody asks for one without words.
+        None => title_line(edit.scene).unwrap_or_else(|| "Your title".into()),
     };
     let at = edit.values.seconds("at").unwrap_or(edit.scene.at);
     let lasts = edit.values.seconds("seconds").unwrap_or(3.0);
@@ -257,7 +258,7 @@ pub(super) fn title(edit: &mut Edit) -> Result<Report> {
 
 /// When the person on the main track is seen from `from` on: the first moment without another
 /// picture over all of it, and for how many of `lasts` seconds. `from` when there is none.
-fn seen(p: &Project, from: f64, lasts: f64) -> (f64, f64) {
+pub(super) fn seen(p: &Project, from: f64, lasts: f64) -> (f64, f64) {
     /// Long enough to read a name.
     const READ: f64 = 1.5;
     let mut over: Vec<(f64, f64)> = (p.tracks.iter())
@@ -299,21 +300,57 @@ pub(super) fn name_tag(edit: &mut Edit) -> Result<Report> {
         .filter(|item| item.start < 1.0)
         .map(Item::end)
         .fold(0.5, f64::max);
-    let (at, lasts) = match edit.values.seconds("at") {
-        Some(at) => (at, 4.0),
-        None => {
+    let same = |item: &&Item| {
+        let ItemBody::Text(text) = &item.body else {
+            return false;
+        };
+        let line = text.text.lines().next().unwrap_or_default();
+        line.trim().eq_ignore_ascii_case(name.trim())
+    };
+    let own = texts(edit, TextPreset::LowerThird).find(same).cloned();
+    let safe = safe_area(&edit.p.canvas);
+    let mut side = 0.35;
+    let (at, lasts) = match (edit.values.seconds("at"), own) {
+        (Some(at), _) => (at, 4.0),
+        // Asked again, with a role perhaps: it stays when it was.
+        (None, Some(own)) => {
+            if matches!(&own.body, ItemBody::Text(now) if now.text == text) {
+                return nothing("That name tag is there already.");
+            }
+            let when = (own.start, own.duration);
+            replace(edit, vec![own.id])?;
+            when
+        }
+        (None, None) => {
+            edit.find_faces()?;
             let from = after_hook.min((edit.length() - 4.0).max(0.0));
-            seen(&edit.p, from, 4.0)
+            let tags: Vec<f64> = texts(edit, TextPreset::LowerThird)
+                .map(|item| item.start + item.duration / 2.0)
+                .collect();
+            match cameras::introduce(edit, &name, from, &tags)? {
+                Some(found) => {
+                    if found.x.is_some_and(|x| x > 0.55) {
+                        side = 0.65;
+                    }
+                    if found.unsure {
+                        edit.warnings.push(format!(
+                            "VeeCut does not know faces. Check that it is {name} at {}.",
+                            super::clock(found.at)
+                        ));
+                    }
+                    (found.at, found.lasts)
+                }
+                None => seen(&edit.p, from, 4.0),
+            }
         }
     };
-    let safe = safe_area(&edit.p.canvas);
     put(
         edit,
         &text,
         TextPreset::LowerThird,
         (at, lasts),
         (Anim::SlideRight, Anim::Fade),
-        Point::new(safe.x + safe.w * 0.35, safe.y + safe.h * 0.83),
+        Point::new(safe.x + safe.w * side, safe.y + safe.h * 0.83),
     )?;
     Ok((
         format!("Added a name tag for {name}"),

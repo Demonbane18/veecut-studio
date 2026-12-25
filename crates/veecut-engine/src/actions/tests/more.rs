@@ -436,6 +436,93 @@ fn side_by_side_gives_each_a_half_with_the_face_in_its_own() {
     }
 }
 
+#[test]
+fn footage_begins_where_there_is_something_to_see() {
+    let desk = desk();
+    // Two seconds of black, and then the picture.
+    let film = "color=black:s=320x180:r=30:d=2[a];testsrc2=s=320x180:r=30:d=6[b];[a][b]concat";
+    media::run(
+        Command::new(media::ffmpeg().unwrap())
+            .args(["-v", "error", "-filter_complex", film])
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(desk.ws.inbox().join("late.mp4")),
+    )
+    .unwrap();
+    for ask in [
+        "picture_here file=late.mp4 side=full at=4",
+        "picture_here file=late.mp4 at=4",
+        "corner_picture file=late.mp4 at=4",
+        "side_by_side file=late.mp4 at=4",
+    ] {
+        let done = desk.run(ask);
+        let clips = done.project.tracks.iter().skip(1).flat_map(|t| &t.items);
+        let mut clips = clips.filter_map(|item| Some((item, item.clip()?)));
+        let (item, clip) = clips.next().unwrap();
+        assert!((2.0..2.3).contains(&clip.src_in), "{ask}: {}", clip.src_in);
+        assert!(clip.src_out(item.duration) <= 8.05, "{ask}");
+        let file = done.project.asset(&clip.asset).unwrap();
+        assert_eq!(file.role, AssetRole::Broll, "{ask}");
+    }
+}
+
+#[test]
+fn a_split_screen_ends_with_the_whole_picture_again() {
+    let mut desk = desk();
+    desk.p.canvas = Canvas::landscape();
+    let whole = |p: &Project| {
+        let main = p.main().items.iter();
+        main.flat_map(|item| &item.motion)
+            .flat_map(|motion| &motion.keys)
+            .all(|key| (key.x, key.y) == (0.0, 0.0))
+    };
+    desk.keep("side_by_side file=drone.mp4 at=2");
+    assert!(!whole(&desk.p));
+    assert!(whole(&desk.run("remove what=picture").project));
+    // A shorter one in its place leaves nothing of the longer one.
+    desk.keep("side_by_side file=earth.jpg at=4 seconds=2 side=left");
+    for at in [3.0, 5.0, 8.0] {
+        let (_, item) = desk.p.main_at(at).unwrap();
+        let moved = item.motion.iter().flat_map(|m| &m.keys).any(|k| k.x != 0.0);
+        assert_eq!(moved, at == 5.0, "{at}");
+    }
+}
+
+#[test]
+fn a_split_screen_stays_one_in_another_shape() {
+    let mut desk = desk();
+    desk.keep("side_by_side file=drone.mp4 at=2");
+    for (shape, x, y) in [("16:9", 0.25, 0.5), ("1:1", 0.25, 0.5), ("9:16", 0.5, 0.75)] {
+        desk.keep(&format!("change_shape shape={shape}"));
+        let over = desk.p.tracks.iter().skip(1).flat_map(|track| &track.items);
+        let half = over.filter_map(Item::clip).find_map(|clip| clip.frame);
+        let half = half.unwrap();
+        assert!((half.w * half.h - 0.5).abs() < 0.001, "{shape}: {half:?}");
+        for face in graphics::faces_between(&desk.p, 3.0, 9.0) {
+            assert!(!hits(half, face), "{shape}: {half:?} on {face:?}");
+            let (at_x, at_y) = (face.x + face.w / 2.0, face.y + face.h / 2.0);
+            let off = if x < 0.5 { at_x - x } else { at_y - y };
+            assert!(off.abs() < 0.08, "{shape}: {face:?}");
+        }
+    }
+}
+
+#[test]
+fn a_split_screen_leaves_a_picture_at_another_moment_alone() {
+    let mut desk = desk();
+    // On the face, where somebody wants it.
+    let own = json!({ "op": "add_clip", "asset": "asset-2", "track": "broll", "start": 8.0,
+        "duration": 2.0, "frame": { "x": 0.3, "y": 0.3, "w": 0.4, "h": 0.3 } });
+    apply(&mut desk.p, own);
+    let own = desk.p.track("broll").unwrap().items[0].clone();
+    for ask in [
+        "side_by_side file=drone.mp4 at=11 seconds=2",
+        "punch_ins at=12",
+    ] {
+        desk.keep(ask);
+        assert_eq!(desk.p.item(&own.id), Some(&own), "{ask}");
+    }
+}
+
 /// A finished voice-over in place of a voice model.
 fn say(desk: &Desk, at: f64, inputs: &str, text: &str) -> Result<Done> {
     let spoken = crate::speak::tests::spoken(desk.file.parent().unwrap(), text);
@@ -920,6 +1007,106 @@ fn montage(kind: VideoKind) -> Desk {
     desk
 }
 
+#[test]
+fn a_crossfade_on_the_beat_and_a_split_screen_stay_where_they_are() {
+    let mut desk = montage(VideoKind::Vlog);
+    desk.keep("cut_to_beat");
+    desk.keep("transition kind=crossfade");
+    nothing(&desk, "cut_to_beat");
+    // One cut a little before its beat, alone and with a picture that comes with it.
+    let mut desk = montage(VideoKind::Vlog);
+    desk.keep("cut_to_beat");
+    let cut = |p: &Project| p.main().items[3].start;
+    let on_beat = cut(&desk.p);
+    for (at, by) in [(2, -0.2), (3, 0.2)] {
+        let item = desk.p.main().items[at].clone();
+        let patch = json!({ "duration": item.duration + by });
+        apply(
+            &mut desk.p,
+            json!({ "op": "patch", "item": item.id, "patch": patch }),
+        );
+    }
+    let off = cut(&desk.p);
+    assert!((on_beat - off - 0.2).abs() < 1e-6);
+    let mut tied = desk.p.clone();
+    apply(
+        &mut tied,
+        json!({ "op": "add_clip", "asset": "asset-2", "track": "broll", "start": off,
+            "duration": 2.0 }),
+    );
+    desk.keep("cut_to_beat");
+    assert!((cut(&desk.p) - on_beat).abs() < 1e-6, "{}", cut(&desk.p));
+    desk.p = tied;
+    let done = desk.try_at(0.0, "cut_to_beat");
+    assert_eq!(done.map_or(off, |done| cut(&done.project)), off);
+}
+
+#[test]
+fn a_faster_clip_moves_and_fades_faster() {
+    let mut desk = desk();
+    let clip = desk.p.main().items[0].id.clone();
+    apply(
+        &mut desk.p,
+        json!({ "op": "patch", "item": clip, "patch": {
+            "fade_out": 2.0, "motion": { "keys": [{ "t": 0.0 }, { "t": 20.0, "x": 0.2 }] } } }),
+    );
+    let length = length(&desk.p);
+    desk.keep(&format!("speed_up from=0 to={length} speed=2"));
+    let items = &desk.p.main().items;
+    assert_eq!(items.len(), 1);
+    let motion = items[0].motion.as_ref().unwrap();
+    assert!((motion.keys[1].t - 10.0).abs() < 1e-6, "{motion:?}");
+    assert!((items[0].clip().unwrap().fade_out - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_corrected_word_comes_back_right() {
+    let mut desk = desk();
+    let done = desk.keep("fix_word wrong=sample right=example");
+    done.keep_words(desk.file.parent().unwrap()).unwrap();
+    let says = |desk: &Desk, word: &str| {
+        let words = crate::actions::timemap::caption_words(&desk.p);
+        words.iter().any(|w| w.text.to_lowercase().contains(word))
+    };
+    assert!(says(&desk, "example") && !says(&desk, "sample"));
+    desk.keep("remove_captions");
+    desk.keep("add_captions");
+    assert!(says(&desk, "example") && !says(&desk, " sample"));
+}
+
+#[test]
+fn warm_stays_warm_in_a_cinematic_look() {
+    use crate::project::LookPreset;
+    for asks in [
+        ["colors change=warmer", "cinematic"],
+        ["cinematic", "colors change=warmer"],
+    ] {
+        let mut desk = desk();
+        for ask in asks {
+            desk.keep(ask);
+        }
+        assert_eq!(desk.p.look.preset, LookPreset::Warm, "{asks:?}");
+    }
+    assert_eq!(
+        desk().keep("cinematic").project.look.preset,
+        LookPreset::TealOrange
+    );
+}
+
+#[test]
+fn an_edit_without_a_main_clip_gets_shorter() {
+    let mut desk = script();
+    for track in &mut desk.p.tracks {
+        track.items.clear();
+    }
+    apply(
+        &mut desk.p,
+        json!({ "op": "add_text", "text": "Hello", "start": 0.0, "duration": 9.0 }),
+    );
+    desk.keep("make_shorter length=5");
+    assert!(length(&desk.p) <= 5.0);
+}
+
 fn texts(p: &Project) -> Vec<(String, f64, f64)> {
     let items = p.tracks.iter().flat_map(|track| &track.items);
     let mut texts: Vec<_> = items
@@ -1179,9 +1366,11 @@ fn everything_the_prompt_box_offers_is_understood() {
             if action.inputs.iter().any(|input| input.required) {
                 continue;
             }
-            // These need a clip to be chosen, and that one a place in the picture.
+            // These need a clip to be chosen, that one a place in the picture, and the last a video
+            // without pictures.
             let slower = ["slow_motion", "speed_up"].contains(&action.id);
-            if (slower && selection.is_empty()) || action.id == "hide_this" {
+            if (slower && selection.is_empty()) || ["hide_this", "background"].contains(&action.id)
+            {
                 continue;
             }
             for way in action.words {

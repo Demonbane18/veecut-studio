@@ -4,6 +4,8 @@ Two things are separate. **Connecting** an agent lets Studio and `veecut agent` 
 
 `veecut init` installs workspace instructions, the built-in skills and the MCP configuration listed below. Run it again after upgrading VeeCut. `veecut connect` reports agent readiness and the state of these files; `--json` includes the same file checks under `wiring`. Outside a workspace, `connect` still reports agents and sets `wiring` to `null`.
 
+Whatever the harness allows by itself, VeeCut's MCP tools use only files inside the workspace, links included. Media, subtitles and texts from elsewhere are refused, and the person puts them in `inbox/`. [What an agent may do](agents.md#what-an-agent-gets-and-may-do) has the whole list.
+
 A current file means its VeeCut entry matches this build. It does not mean the harness has approved the server, trusted the folder or signed in. These checks read files; they do not start agents or approve anything.
 
 ## Harness matrix
@@ -53,7 +55,7 @@ Built-in skills are different: the embedded `veecut`, `veecut-arcade`, `veecut-e
 
 Every harness connected to `veecut mcp` receives these tools through `tools/list`; no extra
 server or token is needed. The user installs the official Higgsfield CLI and connects through
-Studio's Generate tab or `veecut connect higgsfield`. VeeCut never reads the CLI's credentials.
+Studio's Media > Generate or `veecut connect higgsfield`. VeeCut never reads the CLI's credentials.
 The built-in `reference/higgsfield.md` is embedded in both workspace skill copies by `veecut init`.
 
 | Tool | Inputs and result |

@@ -5,6 +5,7 @@ use std::{collections::VecDeque, fs::OpenOptions, io::Write, sync::Arc};
 
 use anyhow::{bail, ensure};
 use egui::{Role, accesskit};
+use veecut_engine::generate::Media;
 
 use super::{drops::Zone, *};
 
@@ -603,6 +604,15 @@ impl Studio {
             "music" | "sounds" | "voice" | "record" => {
                 self.browse.tab = Tab::Audio;
                 self.browse.audio.go_to(place, words);
+            }
+            "song" | "sound" => {
+                self.browse.tab = Tab::Audio;
+                let (part, media) = match place {
+                    "song" => ("music", Media::Song),
+                    _ => ("sounds", Media::Sound),
+                };
+                self.browse.audio.go_to(part, String::new());
+                self.open_maker(media, &words);
             }
             "words" | "lines" => {
                 self.browse.tab = Tab::Captions;

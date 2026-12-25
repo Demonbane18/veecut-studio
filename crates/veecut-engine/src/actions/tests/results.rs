@@ -832,6 +832,37 @@ fn punch_ins_leave_zooms_made_by_hand_alone() {
 }
 
 #[test]
+fn punch_ins_know_their_own_where_no_face_was_found() {
+    let mut desk = desk();
+    // VeeCut looked and saw nobody.
+    desk.p.faces.insert("asset-1".into(), Vec::new());
+    let mut scales = Vec::new();
+    for ask in ["punch_ins strength=strong", "punch_ins"] {
+        desk.keep(ask);
+        let zooms = &desk.p.main().items[0].clip().unwrap().zooms;
+        assert!(zooms.len() > 1, "{ask}");
+        assert!(zooms.iter().all(|z| z.scale == zooms[0].scale), "{zooms:?}");
+        scales.push(zooms[0].scale);
+    }
+    assert!(scales[1] < scales[0], "{scales:?}");
+}
+
+#[test]
+fn a_picture_wider_than_the_video_goes_into_any_shape() {
+    let mut desk = desk();
+    desk.p.canvas = Canvas::landscape();
+    let banner = json!({ "op": "add_clip", "asset": "asset-2", "track": "broll", "start": 1.0,
+        "duration": 3.0, "frame": { "x": -0.1, "y": 0.4, "w": 1.2, "h": 0.1 } });
+    apply(&mut desk.p, banner);
+    let over = desk.p.track("broll").unwrap().items[0].id.clone();
+    for shape in ["9:16", "1:1", "16:9"] {
+        desk.keep(&format!("change_shape shape={shape}"));
+        let frame = desk.p.item(&over).unwrap().clip().unwrap().frame.unwrap();
+        assert!(frame.x <= 0.0 && frame.x + frame.w >= 1.0, "{frame:?}");
+    }
+}
+
+#[test]
 fn styles_apply_by_their_short_name() {
     let desk = desk();
     let done = desk.run("apply_style style=arcade");

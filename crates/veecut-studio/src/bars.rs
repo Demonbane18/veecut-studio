@@ -74,7 +74,7 @@ impl Studio {
             .add_enabled(!self.services.agent_busy, home)
             .on_disabled_hover_text("Stop the agent first.");
         if home.clicked() {
-            self.close_project(ui.ctx());
+            self.close_project();
             return;
         }
         let Some(doc) = &self.document else { return };
@@ -85,13 +85,7 @@ impl Studio {
             let field = egui::TextEdit::singleline(name).desired_width(room.min(260.0));
             let field = ui.add(field).accessible_name("Project name");
             if field.lost_focus() {
-                let name = self.menus.rename.take().unwrap_or_default();
-                if !name.trim().is_empty() && name.trim() != doc.project.name {
-                    self.apply(vec![Op::Set {
-                        path: "/name".into(),
-                        value: json!(name.trim()),
-                    }]);
-                }
+                self.finish_rename();
             } else {
                 field.request_focus();
             }
@@ -108,6 +102,20 @@ impl Studio {
         self.saved_sign(ui);
     }
 
+    /// Gives the project the name that was typed.
+    pub(super) fn finish_rename(&mut self) {
+        let (Some(name), Some(doc)) = (self.menus.rename.take(), &self.document) else {
+            return;
+        };
+        let name = name.trim();
+        if !name.is_empty() && name != doc.project.name {
+            self.apply(vec![Op::Set {
+                path: "/name".into(),
+                value: json!(name),
+            }]);
+        }
+    }
+
     fn project_menu(&mut self, ui: &mut egui::Ui) {
         let Some(doc) = &self.document else { return };
         if kit::menu_row(ui, Icon::PENCIL_SIMPLE, "Rename", "").clicked() {
@@ -115,7 +123,7 @@ impl Studio {
         }
         let versions = Icon::CLOCK_COUNTER_CLOCKWISE;
         if kit::menu_row(ui, versions, "Earlier versions", "").clicked() {
-            self.apply(inspector::take_draft(ui.ctx()));
+            self.finish_typing();
             self.open_versions();
         }
         let folder = doc_dir(&self.document);
@@ -149,10 +157,12 @@ impl Studio {
     }
 
     /// Back to the start screen, once the edit is saved.
-    fn close_project(&mut self, ctx: &egui::Context) {
-        self.apply(inspector::take_draft(ctx));
-        match self.save() {
+    fn close_project(&mut self) {
+        self.finish_typing();
+        match self.save_to_leave() {
             Ok(()) => {
+                // What still runs for the project belongs to nobody now.
+                self.epoch += 1;
                 self.playback.stop();
                 self.browse.audio.reopen();
                 self.document = None;
@@ -380,6 +390,8 @@ mod tests {
         assert_eq!(steps(&rig), 1);
         rig.key(egui::Key::Escape);
         assert!(!rig.studio.services.window_open());
+        // A frame without the dialog.
+        rig.frame(vec![]);
         rig.frame(vec![undo]);
         assert_eq!(steps(&rig), 0);
     }

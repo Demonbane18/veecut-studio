@@ -38,7 +38,7 @@ pub const DEFAULT_VOICE_LUFS: f32 = -20.0;
 /// Fade on each side of a bed move, in seconds.
 const BED_FADE: f64 = 0.02;
 /// The audio track sound effects go on.
-const TRACK: &str = "sfx";
+pub const TRACK: &str = "sfx";
 const EPS: f64 = 1e-6;
 
 /// One kind of sound in the kit.
@@ -742,8 +742,13 @@ mod tests {
             cue(6.0 + frame, Sound::PaneClick), // exactly a frame later: kept
             cue(1.0, Sound::Riser),
         ];
+        let mut other = p.clone();
         let placed = place(&ws, &mut p, &dir, &cues, Some(-18.0)).unwrap();
         assert_eq!(placed, 8);
+        // As changes to the same edit they find the track they made.
+        let changes = ops::added(&other, &p);
+        ops::apply_all(&mut other, &changes).unwrap();
+        assert_eq!((&other.tracks, &other.assets), (&p.tracks, &p.assets));
         let kit = kit(&ws).unwrap();
         let by_asset = |c: &Clip| {
             let path = p.asset_path(&dir, p.asset(&c.asset).unwrap());

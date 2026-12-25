@@ -249,7 +249,14 @@ impl Studio {
             ui.ctx().request_repaint_after(Duration::from_millis(40));
         }
         if let Some(index) = chosen {
-            let next = actions::restyle_captions(&doc.project, &looks[index].1);
+            self.wear_look(&looks[index].1);
+        }
+    }
+
+    /// Gives the captions a look, in pages of as many words as it shows at once.
+    pub(in crate::app) fn wear_look(&mut self, look: &CaptionStyle) {
+        if let Some(doc) = &self.document {
+            let next = actions::restyle_captions(&doc.project, look);
             self.replace_edit(next);
         }
     }

@@ -13,6 +13,8 @@ mod motion;
 mod notes;
 mod playback;
 mod previews;
+#[cfg(target_os = "macos")]
+mod quit;
 mod services;
 mod shapes;
 mod sheet;
@@ -83,6 +85,8 @@ fn show(app: impl eframe::App + 'static) -> anyhow::Result<()> {
         Box::new(move |cc| {
             theme::apply(&cc.egui_ctx);
             let _ = WINDOW.set(cc.egui_ctx.clone());
+            #[cfg(target_os = "macos")]
+            quit::like_closing();
             // Screenshots show where things end up, whatever this computer prefers.
             if automated {
                 theme::set_motion(&cc.egui_ctx, true);

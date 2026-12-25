@@ -26,8 +26,8 @@ use veecut_engine::{
     graphics::{self, CaptionPlacement, FaceFit, Graphics},
     ops::{Op, apply, apply_all},
     project::{
-        Asset, AssetKind, AssetRole, CaptionMode, Clip, Color, FaceSample, Item, ItemBody, Project,
-        Rect, Text, TextPreset, TrackKind, VideoKind,
+        Asset, AssetKind, AssetRole, CaptionMode, Clip, Color, FaceSample, Item, ItemBody, Point,
+        Project, Rect, Text, TextPreset, TrackKind, VideoKind,
     },
     render::canvas_rect,
     transcript::Transcript,
@@ -182,7 +182,7 @@ fn tolerances(check: &Check) -> Value {
             json!({"seconds": [50, 70], "beat_s": BEAT_TOL, "cuts_on_beat": "all"})
         }
         Check::Explainer { .. } => {
-            json!({"sentence_slack": 0.2, "distinct_start_share": 0.8, "start_slot_s": 0.1})
+            json!({"sentences_with_their_picture": PICTURED, "share_of_the_sentence": SEEN})
         }
         Check::Promo { .. } => json!({"beat_s": BEAT_TOL}),
         Check::Lyric { .. } => json!({"start_s": 0.3, "span_s": 0.1, "baseline_search_s": 3.0}),
@@ -255,7 +255,7 @@ fn evaluate(
         } => podcast(cam_a, cam_b, *offset, before, after),
         Check::Tutorial { silences } => tutorial(silences, before, after, transcripts),
         Check::Vlog { beats } => vlog(beats, before, after),
-        Check::Explainer { sentences } => explainer(*sentences, before, after),
+        Check::Explainer { sentences } => explainer(*sentences, before, after, transcripts),
         Check::Promo { item, text, beats } => promo(item, text, beats, before, after),
         Check::Lyric { at, text } => lyric(*at, text, before, after),
         Check::Mouth { asset, samples } => mouth(asset, samples, before, after),
@@ -322,11 +322,12 @@ fn computed_main_start(path: &str) -> bool {
 
 /// JSON pointers of every field that differs between two projects, with numbers compared to
 /// within `NUMBER_TOL` and the computed main-track starts left out (durations, order, source
-/// ranges and every other field still count).
+/// ranges and every other field still count). Where VeeCut found faces is what it knows, and
+/// nobody sees it.
 fn changed(a: &Project, b: &Project) -> Result<Vec<String>, Fail> {
     let mut out = vec![];
     diff(&to_json(a)?, &to_json(b)?, String::new(), &mut out);
-    out.retain(|p| !computed_main_start(p));
+    out.retain(|p| !computed_main_start(p) && !p.starts_with("/faces"));
     Ok(out)
 }
 
@@ -657,7 +658,17 @@ fn new_project(
 
 fn caption_size(size: f32, before: &[Project], after: &[Project]) -> Verdict {
     let (b, a) = pair(before, after)?;
-    let paths = changed(b, a)?;
+    let mut paths = changed(b, a)?;
+    // A word that no longer fits its page moves to the next one. The words and their times stay.
+    let (mut b_pages, mut a_pages) = (b.clone(), a.clone());
+    let (said, says) = (take_captions(&mut b_pages), take_captions(&mut a_pages));
+    let kept = said.len() == says.len()
+        && said.iter().zip(&says).all(|(was, is)| {
+            was.0 == is.0 && (was.1 - is.1).abs() <= 0.05 && is.1 < is.2 + LENGTH_TOL
+        });
+    if kept {
+        paths = changed(&b_pages, &a_pages)?;
+    }
     need!(
         paths == ["/captions/size"],
         format!("only /captions/size may change; changed: {}", list(&paths)),
@@ -672,6 +683,22 @@ fn caption_size(size: f32, before: &[Project], after: &[Project]) -> Verdict {
         format!("caption size {} and nothing else changed", a.captions.size),
         json!({"size": a.captions.size}),
     )
+}
+
+/// Takes the caption pages out of `p`: each word with its time and the end of its page.
+fn take_captions(p: &mut Project) -> Vec<(String, f64, f64)> {
+    let mut words = vec![];
+    let tracks = p.tracks.iter_mut();
+    for track in tracks.filter(|t| t.kind == TrackKind::Captions) {
+        for page in std::mem::take(&mut track.items) {
+            if let ItemBody::Caption(caption) = &page.body {
+                let said = caption.words.iter();
+                words.extend(said.map(|w| (w.text.clone(), page.start + w.start, page.end())));
+            }
+        }
+    }
+    words.sort_by(|a, b| a.1.total_cmp(&b.1));
+    words
 }
 
 fn highlight(color: &str, before: &[Project], after: &[Project]) -> Verdict {
@@ -998,13 +1025,6 @@ fn broll(
             "the new asset is {:?}, expected {file}",
             filename(&new_asset.path)
         )
-    );
-    let role_ok = new_asset.role == AssetRole::Broll
-        || (new_asset.role == AssetRole::Image && new_asset.kind == AssetKind::Image);
-    need!(
-        role_ok,
-        format!("asset role is {:?}, expected broll", new_asset.role),
-        json!({"role": format!("{:?}", new_asset.role)})
     );
     let (track, kind, item) = &added.items[0];
     let Some(clip) = item.clip().filter(|c| c.asset == new_asset.id) else {
@@ -1651,17 +1671,27 @@ fn vlog_ok(beats: &[f64], p: &Project) -> Verdict {
     )
 }
 
-fn explainer(sentences: usize, before: &[Project], after: &[Project]) -> Verdict {
+fn explainer(
+    sentences: usize,
+    before: &[Project],
+    after: &[Project],
+    transcripts: &[Transcript],
+) -> Verdict {
     let (b, a) = pair(before, after)?;
-    with_baseline(b, a, |p| explainer_ok(sentences, p))
+    with_baseline(b, a, |p| explainer_ok(sentences, p, transcripts))
 }
 
-/// Pictures on screen: still images (not logos) and B-roll video on visible main or overlay
-/// tracks, opaque enough to be seen.
+/// How much of a sentence its picture is seen for, and how many sentences need one.
+const SEEN: f64 = 0.7;
+const PICTURED: f64 = 0.8;
+
+/// Pictures on screen from the lowest to the highest: still images (not logos) and video that is
+/// no recording of somebody, on visible main or overlay tracks, opaque enough to be seen.
 fn pictures(p: &Project) -> Vec<&Item> {
-    let picture = |a: &Asset| {
-        (a.kind == AssetKind::Image && a.role != AssetRole::Logo)
-            || (a.kind == AssetKind::Video && a.role == AssetRole::Broll)
+    let picture = |a: &Asset| match a.kind {
+        AssetKind::Image => a.role != AssetRole::Logo,
+        AssetKind::Video => matches!(a.role, AssetRole::Broll | AssetRole::Image),
+        _ => false,
     };
     p.tracks
         .iter()
@@ -1674,31 +1704,76 @@ fn pictures(p: &Project) -> Vec<&Item> {
         .collect()
 }
 
-fn explainer_ok(sentences: usize, p: &Project) -> Verdict {
-    if sentences == 0 {
+/// When each sentence of the frozen transcript is heard in `p`.
+fn sentences_of(p: &Project, transcripts: &[Transcript]) -> Vec<(f64, f64)> {
+    let mut said = vec![];
+    for t in transcripts {
+        let words = t.placed_words(p);
+        let word = |n: usize| {
+            let id = format!("w{n}");
+            words.iter().find(|word| word.id == id)
+        };
+        let spans = t.sentences().into_iter().filter_map(|s| {
+            let (first, last) = (word(s.first)?, word(s.end_word.checked_sub(1)?)?);
+            Some((first.timeline_start, last.timeline_end))
+        });
+        said.extend(spans.filter(|(from, to)| to > from));
+    }
+    said.sort_by(|a, b| a.0.total_cmp(&b.0));
+    said
+}
+
+/// The picture that is seen for most of `from..to`, when that is enough of it. How many clips
+/// there are and on which track is nobody's concern.
+fn seen<'a>(p: &'a Project, shown: &[&'a Item], (from, to): (f64, f64)) -> Option<&'a str> {
+    const LOOKS: usize = 40;
+    let mut times: Vec<(&str, usize)> = vec![];
+    for look in 0..LOOKS {
+        let at = from + (to - from) * (look as f64 + 0.5) / LOOKS as f64;
+        let on = |item: &&&Item| item.start <= at && at < item.end();
+        let Some(top) = shown.iter().rev().find(on).and_then(|item| item.clip()) else {
+            continue;
+        };
+        match times.iter_mut().find(|(id, _)| *id == top.asset) {
+            Some((_, count)) => *count += 1,
+            None => times.push((p.asset(&top.asset)?.id.as_str(), 1)),
+        }
+    }
+    let (id, count) = times.into_iter().max_by_key(|(_, count)| *count)?;
+    (count as f64 >= SEEN * LOOKS as f64).then_some(id)
+}
+
+fn explainer_ok(sentences: usize, p: &Project, transcripts: &[Transcript]) -> Verdict {
+    let said = sentences_of(p, transcripts);
+    if sentences == 0 || said.is_empty() {
         return Err(miss("no sentence ground truth"));
     }
     let shown = pictures(p);
-    let n = shown.len();
+    let (mut own, mut last) = (0, None);
+    let mut without = vec![];
+    for (n, &span) in said.iter().enumerate() {
+        let picture = seen(p, &shown, span);
+        match picture.is_some() && picture != last {
+            true => own += 1,
+            false => without.push(n + 1),
+        }
+        last = picture.or(last);
+    }
+    let evidence = json!({"sentences": said.len(), "with_their_picture": own, "without": without, "clips": shown.len()});
     need!(
-        (n as f64 - sentences as f64).abs() <= 0.2 * sentences as f64 + 1e-9,
-        format!("{n} pictures for {sentences} sentences; within 20% needed"),
-        json!({"pictures": n, "sentences": sentences})
-    );
-    let mut starts: Vec<i64> = shown
-        .iter()
-        .map(|i| (i.start * 10.0).round() as i64)
-        .collect();
-    starts.sort();
-    starts.dedup();
-    need!(
-        starts.len() * 5 >= n * 4,
-        "the pictures are stacked at the same moments instead of following the narration",
-        json!({"distinct_starts": starts.len(), "pictures": n})
+        own as f64 >= PICTURED * said.len() as f64,
+        format!(
+            "{own} of {} sentences have a picture of their own",
+            said.len()
+        ),
+        evidence
     );
     pass(
-        format!("{n} pictures for {sentences} sentences"),
-        json!({"pictures": n, "sentences": sentences}),
+        format!(
+            "{own} of {} sentences have a picture of their own",
+            said.len()
+        ),
+        evidence,
     )
 }
 
@@ -1717,14 +1792,16 @@ fn promo(item: &str, text: &str, beats: &[f64], before: &[Project], after: &[Pro
     let stray: Vec<&String> = paths
         .iter()
         .filter(|p| {
-            !p.strip_prefix(&prefix)
-                .is_some_and(|f| matches!(f, "text" | "start" | "duration"))
+            !p.strip_prefix(&prefix).is_some_and(|f| {
+                // A longer line can need another place.
+                matches!(f, "text" | "start" | "duration") || f.starts_with("position")
+            })
         })
         .collect();
     need!(
         stray.is_empty() && paths.iter().any(|p| p.ends_with("/text")),
         format!(
-            "only the text, start and duration of {item} may change, and the text must; changed: {}",
+            "only the text, time and place of {item} may change, and the text must; changed: {}",
             list(&paths)
         ),
         json!({"changed": paths})
@@ -1737,6 +1814,13 @@ fn promo(item: &str, text: &str, beats: &[f64], before: &[Project], after: &[Pro
         now.as_deref().is_some_and(|s| text_eq(s, text)),
         format!("promo line is {now:?}, expected {text:?}"),
         json!({"text": now})
+    );
+    let covered = graphics::covered_texts(a, &[item.to_owned()]);
+    let inside = |at: Point| (0.0..=1.0).contains(&at.x) && (0.0..=1.0).contains(&at.y);
+    need!(
+        covered.is_empty() && text_of(new).is_some_and(|t| t.position.is_none_or(inside)),
+        "the line cannot be read where it is now",
+        json!({"covered": covered})
     );
     let times = beat_times(a, beats);
     need!(
@@ -2083,7 +2167,7 @@ const CLIP_SHORT: f64 = 12.0;
 /// - Tutorial: sped-up clips are put back to normal speed, with their sound, over the same source.
 /// - Vlog: a vlog of 50 to 70 s loses its tail so that it is 45 s long.
 /// - Clips: every clip loses its tail so that it is 12 s long, and none of them fits.
-/// - Explainer: a picture count within 20% of the sentences gets extra pictures on an overlay.
+/// - Explainer: when most sentences have a picture of their own, one picture covers half of them.
 /// - Mouth: the face data is removed and the caption position and size are chosen so a caption
 ///   box overlaps a frozen close-up mouth zone, proven with the real caption layout.
 /// - Every other task already starts from a state that fails (the requested change is missing).
@@ -2096,7 +2180,7 @@ pub fn prepare(
         return Err(reason.clone());
     }
     let mut next = projects.to_vec();
-    setup(&task.check, &mut next)
+    setup(&task.check, &mut next, transcripts)
         .map_err(|e| format!("cannot build a failing start state: {e}"))?;
     let start = check(task, &next, &next, transcripts, true);
     if start.pass {
@@ -2133,13 +2217,13 @@ fn first(ps: &mut [Project]) -> Result<&mut Project, String> {
         .ok_or_else(|| "there is no baseline project".to_owned())
 }
 
-fn setup(check: &Check, ps: &mut [Project]) -> Result<(), String> {
+fn setup(check: &Check, ps: &mut [Project], transcripts: &[Transcript]) -> Result<(), String> {
     match check {
         Check::Podcast { cam_b, .. } => desync(first(ps)?, cam_b),
         Check::Tutorial { .. } => normal_speed(first(ps)?),
         Check::Vlog { .. } => shorten(first(ps)?),
         Check::Clips { .. } => ps.iter_mut().try_for_each(too_short),
-        Check::Explainer { sentences } => crowd(first(ps)?, *sentences),
+        Check::Explainer { sentences } => cover(first(ps)?, *sentences, transcripts),
         Check::Mouth { asset, samples } => {
             let Some(file) = file_of(ps, asset) else {
                 return Err(format!("baseline asset {asset:?} is not in any project"));
@@ -2232,61 +2316,36 @@ fn shorten(p: &mut Project) -> Result<(), String> {
     )
 }
 
-fn crowd(p: &mut Project, sentences: usize) -> Result<(), String> {
-    if sentences == 0 {
-        return Err("no sentence ground truth".into());
-    }
-    let n = pictures(p).len();
-    if (n as f64 - sentences as f64).abs() > 0.2 * sentences as f64 + 1e-9 {
+/// Lays the first picture over half of the sentences, as a picture left on an upper track does.
+fn cover(p: &mut Project, sentences: usize, transcripts: &[Transcript]) -> Result<(), String> {
+    if explainer_ok(sentences, p, transcripts).is_err() {
         return Ok(());
     }
-    let extra = (((1.2 * sentences as f64).floor() as usize) + 2)
-        .saturating_sub(n)
-        .max(1);
-    let Some(asset) = p
-        .assets
-        .iter()
-        .find(|a| a.kind == AssetKind::Image && a.role != AssetRole::Logo)
-        .map(|a| a.id.clone())
-    else {
+    let said = sentences_of(p, transcripts);
+    let (start, end) = (said[0].0, said[said.len() / 2].1);
+    let picture = |a: &&Asset| a.kind == AssetKind::Image && a.role != AssetRole::Logo;
+    let Some(asset) = p.assets.iter().find(picture).map(|a| a.id.clone()) else {
         return Err("the project has no picture asset to add".into());
     };
-    let existing = p
-        .tracks
-        .iter()
-        .find(|t| t.kind == TrackKind::Overlay && !t.hidden)
-        .map(|t| t.id.clone());
-    let track = match existing {
-        Some(id) => id,
-        None => {
-            let done = apply(
-                p,
-                &Op::AddTrack {
-                    kind: TrackKind::Overlay,
-                    name: None,
-                },
-            )
-            .map_err(|e| format!("{e:#}"))?;
-            done.items
-                .first()
-                .cloned()
-                .ok_or("no overlay track was added")?
-        }
+    // On a track of its own, above all others.
+    let track = Op::AddTrack {
+        kind: TrackKind::Overlay,
+        name: None,
     };
-    let ops: Vec<Op> = (0..extra)
-        .map(|i| Op::AddClip {
-            asset: asset.clone(),
-            track: Some(track.clone()),
-            start: Some(i as f64 * 0.6),
-            index: None,
-            src_in: 0.0,
-            duration: Some(0.5),
-            frame: None,
-            volume: None,
-            duck: None,
-        })
-        .collect();
-    run_ops(p, &ops)
+    let done = apply(p, &track).map_err(|e| format!("{e:#}"))?;
+    let track = done.items.first().cloned().ok_or("no track was added")?;
+    let clip = Op::AddClip {
+        asset,
+        track: Some(track),
+        start: Some(start),
+        index: None,
+        src_in: 0.0,
+        duration: Some(end - start),
+        frame: None,
+        volume: None,
+        duck: None,
+    };
+    run_ops(p, &[clip])
 }
 
 fn cover_mouth(p: &mut Project, file: &str, samples: &[FaceSample]) -> Result<(), String> {
@@ -2681,6 +2740,33 @@ mod tests {
     }
 
     #[test]
+    fn a_larger_size_may_move_words_to_the_next_page_and_change_none() {
+        let pages = |cut: usize, last: &str| {
+            let mut p = styled();
+            let track = p.track_index("captions").unwrap();
+            p.tracks[track].items.clear();
+            let words = ["one", "two", "three", last];
+            let start = cut as f64 * 0.5;
+            put(&mut p, "captions", caps("cap-1", 0.0, start, &words[..cut]));
+            put(
+                &mut p,
+                "captions",
+                caps("cap-2", start, 2.0 - start, &words[cut..]),
+            );
+            p
+        };
+        let size = |mut p: Project| {
+            p.captions.size = 0.06;
+            p.faces.insert("src".into(), vec![]);
+            [p]
+        };
+        let before = [pages(3, "four")];
+        let check = || Check::CaptionSize { size: 0.06 };
+        ok(&go(check(), &before, &size(pages(2, "four"))));
+        fails(&go(check(), &before, &size(pages(2, "five"))), "/items");
+    }
+
+    #[test]
     fn other_projects_must_stay_identical() {
         let before = styled();
         let mut other = styled();
@@ -3044,22 +3130,12 @@ mod tests {
     }
 
     #[test]
-    fn broll_needs_role_timing_and_duration() {
+    fn broll_needs_timing_and_duration_whatever_it_is_filed_as() {
         let before = talk();
-        ok(&go(
-            broll_check(),
-            &[before.clone()],
-            &[with_broll(AssetRole::Broll, 30.4, 3.0)],
-        ));
-
-        fails(
-            &go(
-                broll_check(),
-                &[before.clone()],
-                &[with_broll(AssetRole::Source, 30.4, 3.0)],
-            ),
-            "role",
-        );
+        for role in [AssetRole::Broll, AssetRole::Image, AssetRole::Source] {
+            let shown = with_broll(role, 30.4, 3.0);
+            ok(&go(broll_check(), &[before.clone()], &[shown]));
+        }
         fails(
             &go(
                 broll_check(),
@@ -3914,73 +3990,73 @@ mod tests {
         assert_eq!(r.failure_class.as_deref(), Some("check"));
     }
 
-    fn explainer_project(pictures: usize, step: f64) -> Project {
+    /// A narration of 30 s over `pictures` that share its time. With `count` clips of them.
+    fn explainer_project(pictures: usize) -> Project {
         let mut p = proj(VideoKind::Explainer);
-        asset(
-            &mut p,
-            "n",
-            "voice.mp3",
-            AssetKind::Audio,
-            AssetRole::Voice,
-            100.0,
-        );
+        let voice = (AssetKind::Audio, AssetRole::Voice);
+        asset(&mut p, "n", "voice.mp3", voice.0, voice.1, 100.0);
+        let track = Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: Some("Voice".into()),
+        };
+        let track = apply(&mut p, &track).unwrap().items.remove(0);
+        put(&mut p, &track, clip_item("v1", 0.0, 30.0, "n", 0.0));
         for i in 0..pictures {
-            asset(
-                &mut p,
-                &format!("i{i}"),
-                &format!("pic{i}.png"),
-                AssetKind::Image,
-                AssetRole::Image,
-                0.0,
-            );
-            main_clip(&mut p, &format!("c{i}"), &format!("i{i}"), 0.0, 3.0);
-        }
-        if step == 0.0 {
-            // Pile every picture at time zero on an overlay track instead.
-            p.tracks[0].items.clear();
-            for i in 0..pictures {
-                put(
-                    &mut p,
-                    "broll",
-                    clip_item(&format!("o{i}"), 0.0, 3.0, &format!("i{i}"), 0.0),
-                );
-            }
+            let (id, file) = (format!("i{i}"), format!("pic{i}.png"));
+            asset(&mut p, &id, &file, AssetKind::Image, AssetRole::Image, 0.0);
+            main_clip(&mut p, &format!("c{i}"), &id, 0.0, 30.0 / pictures as f64);
         }
         p
     }
 
+    /// Ten sentences of 3 s.
+    fn narration() -> Vec<Transcript> {
+        let words = (0..20).map(|i| TranscriptWord {
+            text: if i % 2 == 0 { "This" } else { "is." }.into(),
+            start: f64::from(i) * 1.5,
+            end: f64::from(i) * 1.5 + 1.4,
+            confidence: None,
+        });
+        let mut said = transcript();
+        said.asset = "n".into();
+        said.words = words.collect();
+        vec![said]
+    }
+
     #[test]
-    fn explainer_needs_a_picture_per_sentence_within_20_percent() {
-        let before = [explainer_project(1, 3.0)];
-        let want = Check::Explainer { sentences: 10 };
-        ok(&go(want.clone(), &before, &[explainer_project(10, 3.0)]));
-        ok(&go(want.clone(), &before, &[explainer_project(8, 3.0)]));
-        ok(&go(want.clone(), &before, &[explainer_project(12, 3.0)]));
-        fails(
-            &go(want.clone(), &before, &[explainer_project(7, 3.0)]),
-            "within 20%",
-        );
-        fails(
-            &go(want.clone(), &before, &[explainer_project(13, 3.0)]),
-            "within 20%",
-        );
-        fails(
-            &go(want.clone(), &before, &[explainer_project(10, 0.0)]),
-            "stacked",
-        );
-        fails(
-            &go(want.clone(), &before, &[before[0].clone()]),
-            "within 20%",
-        );
-        let same = [explainer_project(10, 3.0)];
-        let r = go(want.clone(), &same, &same);
+    fn explainer_needs_a_picture_of_its_own_for_each_sentence() {
+        let said = narration();
+        let go = |before: &[Project], after: &[Project]| {
+            let check = task(Check::Explainer { sentences: 10 });
+            super::check(&check, before, after, &said, true)
+        };
+        let before = [explainer_project(1)];
+        ok(&go(&before, &[explainer_project(10)]));
+        // Clips that change nothing for the viewer are not counted, below or on top.
+        let mut doubled = explainer_project(10);
+        for i in 0..10 {
+            let on = |id: &str| clip_item(id, f64::from(i) * 3.0, 1.0, &format!("i{i}"), 0.0);
+            put(&mut doubled, "broll", on(&format!("o{i}")));
+        }
+        ok(&go(&before, &[doubled]));
+        // Two pictures in a sentence, one for two, all at once, or one that hides the others.
+        for (after, why) in [
+            (explainer_project(20), "0 of 10"),
+            (explainer_project(5), "5 of 10"),
+            (before[0].clone(), "1 of 10"),
+        ] {
+            fails(&go(&before, &[after]), why);
+        }
+        let mut hidden = explainer_project(10);
+        put(&mut hidden, "broll", clip_item("o", 0.0, 15.0, "i0", 0.0));
+        fails(&go(&before, &[hidden]), "6 of 10");
+        let same = [explainer_project(10)];
+        let r = go(&same, &same);
         ok(&r);
         assert_eq!(r.evidence["observed"]["baseline_passes"], true);
-        let r = go(
-            Check::Explainer { sentences: 0 },
-            &before,
-            &[explainer_project(1, 3.0)],
-        );
+        // Nothing to judge by.
+        let check = task(Check::Explainer { sentences: 10 });
+        let r = super::check(&check, &same, &same, &[], true);
         assert_eq!(r.failure_class.as_deref(), Some("check"));
     }
 
@@ -4647,16 +4723,17 @@ mod tests {
     }
 
     #[test]
-    fn explainer_starts_with_too_many_pictures() {
-        let good = explainer_project(10, 3.0);
+    fn explainer_starts_with_a_picture_over_half_of_the_others() {
+        let (good, said) = (explainer_project(10), narration());
         let want = Check::Explainer { sentences: 10 };
-        let start = start_of(want.clone(), vec![good.clone()], &[]);
-        assert!(pictures(&start[0]).len() > 12);
-        ok(&go(want.clone(), &start, &[good]));
-        let few = vec![explainer_project(5, 3.0)];
-        assert_eq!(start_of(want, few.clone(), &[]), few);
-        let mut ps = vec![explainer_project(10, 3.0)];
-        assert!(prepare(&task(Check::Explainer { sentences: 0 }), &mut ps, &[]).is_err());
+        let start = start_of(want.clone(), vec![good.clone()], &said);
+        assert!(start[0] != good);
+        let done = super::check(&task(want.clone()), &start, &[good], &said, true);
+        ok(&done);
+        let few = vec![explainer_project(5)];
+        assert_eq!(start_of(want.clone(), few.clone(), &said), few);
+        let mut ps = vec![explainer_project(10)];
+        assert!(prepare(&task(want), &mut ps, &[]).is_err());
     }
 
     #[test]

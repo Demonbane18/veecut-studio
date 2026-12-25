@@ -6,6 +6,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Added
 
+- `veecut agent` says at the end which model answered and how many changes there were, and `veecut undo --times 3` takes them back at once.
 - Clips about something: `veecut edit talk.mp4 --kind clips --about "navigation, descent"` makes clips only of moments in which one of these words is said. Agents have the same as `about`.
 - Search a whole recording from a clip of it: `veecut transcript-search "words" --source`, and `veecut transcript --source`. When a clip does not say something, the search tells you where the recording does.
 - VeeCut has a logo: one long take on the left, the same take cut into clips on the right. The Dock and the taskbar show it while VeeCut runs.
@@ -79,9 +80,15 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Cut out or keep a part by its times: "cut from 0:05 to 0:08", "delete the first 3 seconds", "keep only the first minute", or "delete this clip". Speed the whole video up or slow it down: "make it 1.2x faster".
 - Zoom in at one moment: "zoom in when I say long pauses" or "zoom in on my face at 0:05".
 - When VeeCut can't do exactly what you typed, the box offers the closest edits as buttons, and they come first in the list while you type. `veecut do` and MCP answer with words that work, such as `veecut do "cut 0:09 to 0:19"`.
+- The box does what the buttons do: "undo", "split the clip here", "duplicate this clip", "play", "export the video", also at the end of a request: "cut the pauses and export it". "Add a sticker", "add a filter" or "change the caption style" opens the place to pick one. "Remove the caption box" takes the dark box off.
+- "Make it more engaging" or "gandahan mo pa" gets three things to try, one press each.
+- When the words you name are said more than once, the box asks which one, with their times and **Both**.
 - Suggestions fit the kind of video: blend the shots of a vlog, cut them to the beat, blur empty sides, clean a voice when there is noise behind it, save a podcast's sound.
+- Voices, songs and sounds from Higgsfield, for credits of your own account and with the price first. Its voices are in **Audio > AI voice** and on the first screen, **Make a song** and **Make a sound** at the end of the Audio lists. In a terminal they are `veecut say "…" --voice higgsfield:NAME`, `veecut generate song` and `veecut generate sound`. Typing "gawa ka ng kanta tungkol sa pusa ko" opens the form and spends nothing, and the same words in the same voice are paid once.
 - Nine voices for a clip: deep, high, robot, phone, megaphone, radio, echo, cave and underwater. The words stay on the picture.
 - "Make the cuts faster" cuts a vlog, a promo or a music video twice as often, on the beat, with footage it has not shown yet.
+- Say it the way you talk: "when she says dramatic, zoom in", "cut the last sentence", "putulin mo sa 45 seconds", "mas chill na music", "add follow for more tips at the end".
+- `veecut do "make the background blue"` colors the moving background of a faceless video, "stop the background from moving" holds it still.
 
 ### Changed
 
@@ -108,18 +115,50 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - **Text** opens on its colorful titles. With a caption selected, its looks stand once on the screen, larger. Words behind a person have **Auto size**.
 - The sample recording says **Make a first cut**, the name of the button.
 
+- The box says no only after you send, never while you type. The buttons that help come first, and words VeeCut could not do stay in the box.
+- **Styles** opens on your styles. A link or a file to add is under **Find more**.
+- "Cost not reported" is gone from the steps of an agent, and "Free, on this computer" from every result.
+
 ### Fixed
 
+- An agent works on the project you asked about, also when it forgets to name it. A name that fits no project is answered with those that do.
+- Claude Code finishes a long first cut instead of answering that it is still running, and Stop also ends the shells it left waiting.
+- A first cut that is stopped, or whose window is closed, leaves no empty project behind.
+- `veecut ops` refuses a title or clip that starts after the end of the video, names the fields there are when one does not exist, and says when the last seconds have no picture.
+- `veecut status --json` is short enough for an agent to read on a long video. `--captions` adds the caption pages.
+- **None** in Canvas no longer takes Canvas away on a video without footage.
+- First steps never lie on your files or on the prompt box.
+- Sliders keep their full width in a narrow card, and the timeline shows the captions in the smallest window with large text, and the row of what you just added.
+- A first cut opens with the pictures of your files, not with grey ones.
+- **Look** in Export goes to the moment the note is about, and the times beside a result are where the change shows.
+- "Background is locked" has a button that unlocks it, and the bars of the cinematic look are called Black bars on the timeline.
+- "Cut 2 seconds at 0:20" cuts two seconds, and not everything between 0:02 and 0:20. The same for mute, slow, reverse, zoom and effects.
+- A typed title keeps every word that is yours: "5 tips in 5 minutes", "For you", "I Do Not Have an Entry". Without words VeeCut no longer leaves "Your title" in a video made from the terminal.
+- "Put the text at the bottom" moves the text that is there, and "move the title Day 1 up", "make the rocket bigger" or "make the name tag bigger" find the one you name.
+- "Change Built piece by piece to Built by hand" finds a whole line, also one that ends with a full stop.
+- "Unmute everything" brings back all that was muted, also the music and the voice of a faceless video.
+- A caption look no longer makes the words small in a video that is only words.
+- When VeeCut can't do what you typed it says what is wrong: "There is no staton.jpg here. There is only station.jpg.", "0:50 comes after 0:10.", "There is no clip 40." It never offers to cut or mute something by a guess.
+- Words you are still typing are in the video when you press **Export**, go back to your projects or close the window.
+- Another ratio keeps a tutorial or a screen recording whole, with its captions in place, also from the menu under the picture and on the cards in **Export**. Your background stays.
+- A sound, a title or an effect you drop while an agent or a request is changing the edit lands in the new version and takes nothing back. It shows on the timeline at once where it needs a new track.
+- Undo after you put another file in place of a clip brings back its pictures and its sound on the timeline.
+- Keys go to the question on the screen. Delete no longer takes a clip away behind it, and Space no longer plays.
+- A color you drag for the marked word is one step to undo. **Apply to all** keeps the effects the other clips have.
+- **Reset** on a sticker brings back the size it came with.
+- VeeCut asks before it closes on any work that is still running, also with Cmd+Q, and a project whose folder is gone can be left.
+- Photos show in **Media** with ffmpeg 9. Their cards were gray.
+- Several clips of one recording stand in their order in Projects also after a restart, and "3 clips are ready" says where they are.
+- After you play a part, the playhead is back where you were.
 - Effects work on titles, and the **Neon** title can be added.
 - A voice-over can be added to a faceless video: it comes after the last sentence, and the video gets longer with its background, music and end card.
 - "Change 40 minutes to 45 minutes" says so when the voice still says the old words.
-- A documentary keeps photos of the night light enough to see.
 - No message talks about ops, tracks and items any more. **Copy** still has the whole error.
 - **Export** names everything the number at the top counts, also what your last request left to check, with a button that shows a cut-off picture whole.
 - Clips on the timeline show only pictures from inside them, never what was cut away, and until a file is read the picture of its card.
 - The green marks on the timeline show what your last request changed, also between crossfades, and no longer clips it did not touch.
 - In a small window, or with large text, a suggestion that is too long makes way for a shorter one.
-- A crossfade no longer brings back what you cut out. Where something was cut, the last picture stands still while the two clips blend, and nothing of the cut part is heard. Put the crossfade on again in an edit you already have.
+- A crossfade or any other transition no longer brings back what you cut out, not even one frame of it. Where something was cut, the last picture stands still while the two clips blend, and nothing of the cut part is heard. Put the crossfade on again in an edit you already have.
 - "Make it vertical" shows a screen recording whole, with soft sides and the captions under it. Before, it cut the words off at both sides. Other wide footage is aimed at the person or the action.
 - A vlog, a promo and a music video keep the shape of your footage. Wide clips made a tall video with most of each shot cut off.
 - **Best moments** makes clips that somebody understands who saw nothing else: each opens on a line that stands alone, or on the question with its answer, and ends after the point. A last word is no longer clipped. When only two parts make sense alone, you get two clips.
@@ -128,11 +167,25 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - An opening title VeeCut picks is a whole line that makes sense alone, or the question of an interview, or there is none.
 - A shorter talk keeps whole thoughts and whole answers together instead of single lines, and tells nothing twice.
 - "Make it shorter" keeps the line that says what the video is about, drops a line together with the one that leans on it, keeps a question with its answer, and stays under the time you ask for.
+- A shorter lesson goes from the first step to the result and the goodbye; it was the first third. A shorter talk keeps what a line announces, and a conversation opens on who is there or on the first real question, not on "How do you hear me?".
+- `veecut transcript` reads like the edit: without the words that were cut and with the ones you corrected. `--source` still has the whole recording.
+- Long recordings keep their full stops and capitals. The speech model left them out for minutes at a time.
+- Each clip of **Best moments** lists only what there is to check in it, and the terminal says which clip a line is about.
 - A shorter music video, vlog or promo ends with the song at a good place. The lyrics stay on the song, and the lines of a promo stay in order, one at a time, up to the last.
 - Montages skip title cards and slates, and shots with black in them.
+- A vlog, a promo or a music video shows a clip from beginning to end and at its liveliest moments, never the same seconds twice. It gets shorter when there is no more to show.
+- A vlog, a promo and a music video start on the picture instead of black, so their cover shows something.
+- Deleting, cutting or speeding up a clip leaves no single frame of it behind.
+- A look with crossfades no longer moves the picture away from its captions.
+- "Zoom in when he says…" on a screen recording goes to the pointer, or to what changes there.
+- Speeding up a clip speeds up its movement and its fades too.
+- "Make the colors warmer and more cinematic" is warm in dark shots as well.
+- `veecut edit inbox` finds clips in a folder inside the inbox, and `--broll` takes a folder.
+- A word you corrected stays corrected when captions are made again.
+- A video is no longer quieter than others because of one loud moment.
 - Cuts keep out of dips to black, clips shorter than 0.3 s without a word are gone, and **Check video** finds a single black frame between two pictures.
 - A split title stays on screen at the split.
-- A new project is no longer named after the camera's file. `IMG_0130` becomes "Short video, Dec 25"; a name you chose stays.
+- A new project is no longer named after the camera's file. `IMG_0130` becomes "Short video, Dec 25"; a name you chose stays. A video made of several clips is named after its folder, its first line or the kind and the day.
 - A large word behind your head that has no room in a new shape goes together with its cut-out, and VeeCut says so.
 - When a change leaves a caption no room beside a face or a text, the answer says so and where.
 - Lines such as `[ti:…]` in an `.lrc` file no longer count as lyrics.
@@ -161,6 +214,17 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - A podcast of two cameras with one microphone showed one camera nearly all the time. VeeCut now goes by the mouths and shows whoever speaks. When it cannot tell, the cameras take turns where sentences end, and it says so.
 - Clips and vertical videos of two people in one picture showed whoever sat on the right side of the crop, often the one who listened. The crop now goes to the one who speaks. Where that is not clear the whole picture shows between soft sides.
 - A cut to another camera inside a recording no longer keeps the crop of the shot before it.
+- A podcast with a camera that stopped early or was switched on later gets its first cut, in step with the sound. Each camera shows only while it was recording.
+- **Show the other camera** no longer takes the crop, the blurred background and the zooms of the camera before along, puts a clip that slipped back in step with the voice, and knows a camera again after you stabilized it.
+- A name tag goes to the person: to the camera named after them, else to somebody who speaks and has no name tag yet. When VeeCut cannot tell, it asks for a time.
+- **Make it vertical** and other shapes keep what you framed yourself: bars, your own zooms and crops. They work with a picture wider than the video, keep a split screen a split screen, aim footage without people at what there is to see, and name the shots that lose a lot by their times.
+- Taking a picture out of a split screen no longer leaves half of the video black.
+- A split screen, a mirror or a crop at one moment no longer moves pictures and captions at another.
+- **Add zooms** knows its own zooms again in a video without a face.
+- B-roll and pictures in a corner begin past the slate and the black a video opens with.
+- A photo of the night in a documentary can be seen.
+- A frozen picture is framed like the clips beside it after **Keep me in the center**.
+- **Files** lists the first camera of a podcast once.
 - **Cut the pauses**, **Speed up the silence** and **Make it shorter** no longer take out a voice-over, or the voice in a video laid over yours. A stretch is quiet only when nobody is heard in it.
 - Captions stay on their words, and nothing is said twice, when you cut, trim, split, reorder, freeze or change the speed of clips with crossfades between them.
 - Recordings you add later are listened to before anything is cut from them, and **Add captions** adds the ones that are missing.
@@ -247,7 +311,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - A first cut no longer starts on, or flashes with, a title card or another shot that stands between two answers.
 - A quiet recording keeps its words. A microphone far away made VeeCut take most of the speech for silence and cut it.
 - No clip of an automatic cut is shorter than 0.4 seconds.
-- After every edit that cuts speech, VeeCut listens to the result and names the words that are missing.
+- After every edit that cuts speech, VeeCut listens to the result and names the words that may be cut off, at the times they play now.
 - VeeCut listens to the same recording only once, also for a new project or under another file name.
 - Several cuts in one list take out the parts you named. Before, each cut moved the ones after it onto other words.
 - A clip that loses its first part in a cut keeps its id.

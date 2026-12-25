@@ -6,8 +6,8 @@ use veecut_engine::{
     speak::size,
 };
 
-use super::super::*;
-use super::list::{Choice, Pick};
+use super::super::{shortcuts::Command, *};
+use super::list::{self, Choice, Pick};
 use crate::{
     icons::{self, Icon},
     kit,
@@ -29,6 +29,10 @@ pub(in crate::app) struct Change {
     pub times: Vec<f64>,
     /// The finished request Undo would take back.
     pub note: Option<u64>,
+    /// It says where to go on, and nothing was changed.
+    pub hint: bool,
+    /// What takes it back, when it was no request: Undo, or Redo after an Undo.
+    pub back: Option<Command>,
 }
 
 pub(in crate::app) enum Says {
@@ -43,6 +47,10 @@ pub(in crate::app) enum Says {
     VoiceModel(u64),
     /// Nobody here can do what was typed.
     NeedsAgent,
+    /// The words want a better video and say nothing about how.
+    Ideas,
+    /// The words are said more than once: the request for each of the places, latest first.
+    Which(Vec<(f64, Vec<Step>)>),
     /// The connected agent cannot run, and why.
     CannotRun(String),
 }
@@ -57,6 +65,8 @@ enum Row {
     GoBack(u64),
     Model,
     NeedsAgent,
+    Ideas,
+    Which,
     CannotRun,
     /// VeeCut itself is busy: exporting, fetching, copying.
     Busy,
@@ -81,6 +91,9 @@ pub(super) enum Act {
     WhatWorks,
     Connect,
     AskAgent(u64, AgentKind),
+    /// This is the place that was meant.
+    There(Vec<Step>),
+    Command(Command),
     Close,
 }
 
@@ -169,6 +182,8 @@ impl Studio {
             Some(Says::GoBack(id, _)) => Some(Row::GoBack(*id)),
             Some(Says::Model(..) | Says::VoiceModel(_)) => Some(Row::Model),
             Some(Says::NeedsAgent) => Some(Row::NeedsAgent),
+            Some(Says::Ideas) => Some(Row::Ideas),
+            Some(Says::Which(_)) => Some(Row::Which),
             Some(Says::CannotRun(_)) => Some(Row::CannotRun),
             None if self.work_line().is_some() => Some(Row::Busy),
             None => {
@@ -183,8 +198,11 @@ impl Studio {
             self.row()?,
             Row::Agent | Row::VeeCut | Row::Did | Row::Busy | Row::Waiting
         );
-        // The closest to what was typed goes under the words.
-        let near = matches!(self.row()?, Row::NeedsAgent) && !self.near().is_empty();
+        // The closest to what was typed goes under the words, and so do the buttons beside a reason.
+        let known = &self.ask.mind.answer.near;
+        let reason = known.why.is_some() && !known.mistake;
+        let near = matches!(self.row()?, Row::NeedsAgent | Row::Ideas)
+            && (reason || !self.near().is_empty());
         Some(if self.ask.narrow && !simple || near {
             TALL
         } else {
@@ -276,7 +294,9 @@ impl Studio {
             Says::Did(change) => {
                 let same = change.note.and_then(|id| self.notes.get(id));
                 let same = same.is_some_and(|note| note.changes.is_empty());
-                let (icon, color) = if same {
+                let (icon, color) = if change.hint {
+                    (Icon::INFO, theme::ACCENT)
+                } else if same {
                     (Icon::INFO, theme::TEXT_MUTED)
                 } else {
                     (Icon::CHECK_CIRCLE, theme::OK)
@@ -321,12 +341,25 @@ impl Studio {
                 if !part.is_empty() {
                     let title = format!("VeeCut can do this part: {}", note_flow::in_words(&part));
                     Words::new(Icon::ROBOT, theme::ACCENT, title).detail("The rest needs an agent.")
+                } else if let Some(why) = &near.why {
+                    Words::new(Icon::INFO, theme::ACCENT, why.as_str())
                 } else if near.is_empty() {
                     Words::new(Icon::ROBOT, theme::ACCENT, "This one needs an AI agent")
                 } else {
                     Words::new(Icon::INFO, theme::ACCENT, "VeeCut can't do exactly that")
-                        .detail(near.why.unwrap_or("Closest:"))
+                        .detail("Closest:")
                 }
+            }
+            Says::Ideas => Words::new(Icon::LIGHTNING, theme::ACCENT, "Try one of these:"),
+            Says::Which(places) => {
+                let mut steps = places.iter().flat_map(|(_, steps)| steps);
+                let phrase = steps.find_map(|step| step.inputs.get("phrase"));
+                let title = phrase.map_or_else(
+                    || "Which one?".into(),
+                    |phrase| format!("Which {}?", crate::changes::quote(phrase)),
+                );
+                let times = crate::changes::count(places.len(), "time");
+                Words::new(Icon::INFO, theme::ACCENT, title).detail(format!("It is said {times}."))
             }
             Says::CannotRun(why) => Words::new(Icon::WARNING_CIRCLE, theme::WARN, why.as_str()),
         }
@@ -339,6 +372,11 @@ impl Studio {
 
     /// What it has that comes closest to them, when it can do no part of them.
     fn near(&self) -> Vec<Choice> {
+        const MOST: usize = 3;
+        if matches!(self.ask.says, Some(Says::Ideas)) {
+            let next = self.ask.mind.suggestions(self.ask.last);
+            return next.into_iter().take(MOST).map(list::suggested).collect();
+        }
         match self.ask.mind.answer.part.is_empty() {
             true => self.closest(),
             false => Vec::new(),
@@ -442,29 +480,31 @@ impl Studio {
                     act = Some(Act::NotNow);
                 }
             }
-            Row::NeedsAgent => {
+            Row::Which => {
+                act = close(ui);
+                act = self.places_ui(ui).or(act);
+            }
+            Row::NeedsAgent | Row::Ideas => {
                 act = close(ui);
                 let part = self.part();
-                let near = self.near();
+                let agent = !self.ask.mind.answer.near.mistake;
+                let mut near = self.near();
+                if matches!(self.ask.says, Some(Says::Ideas)) {
+                    // Two short ones are more help than a long one alone.
+                    let wide = |choice: &Choice| wide(ui, &choice.words) + 48.0;
+                    let two: f32 = near.iter().take(2).map(wide).sum();
+                    if two + 80.0 > ui.available_width() {
+                        near.sort_by(|a, b| wide(a).total_cmp(&wide(b)));
+                    }
+                }
                 if !near.is_empty() {
-                    if ui.add(kit::quiet("Connect an agent")).clicked() {
-                        act = Some(Act::Connect);
-                    }
-                    // As many as fit whole, the best one at the left.
-                    let mut room = ui.available_width();
-                    let fits = near.iter().take_while(|choice| {
-                        room -= wide(ui, &choice.words) + 48.0;
-                        room >= 0.0
-                    });
-                    let fits: Vec<&Choice> = fits.collect();
-                    for choice in fits.into_iter().rev() {
-                        let icon = choice.icon.tint(theme::ACCENT);
-                        if ui.add(kit::chip((icon, choice.words.as_str()))).clicked() {
-                            act = Some(Act::Pick(choice.pick.clone()));
-                        }
-                    }
+                    let from_left = egui::Layout::left_to_right(egui::Align::Center);
+                    act = ui
+                        .with_layout(from_left, |ui| near_ui(ui, &near, agent))
+                        .inner
+                        .or(act);
                 } else if part.is_empty() {
-                    if ui.add(kit::filled("Connect an agent")).clicked() {
+                    if agent && ui.add(kit::filled("Connect an agent")).clicked() {
                         act = Some(Act::Connect);
                     }
                     if second(ui, "What VeeCut can do") {
@@ -489,6 +529,30 @@ impl Studio {
         act
     }
 
+    /// The places a request could mean, soonest first, and all of them.
+    fn places_ui(&self, ui: &mut egui::Ui) -> Option<Act> {
+        let Some(Says::Which(places)) = &self.ask.says else {
+            return None;
+        };
+        let mut act = None;
+        let all = if places.len() == 2 { "Both" } else { "All" };
+        if ui.add(kit::chip(all)).clicked() {
+            // Latest first, so that a cut does not move the places after it.
+            let steps = places.iter().flat_map(|(_, steps)| steps.clone());
+            act = Some(Act::There(steps.collect()));
+        }
+        let room = ui.available_width() - if self.ask.narrow { 0.0 } else { 150.0 };
+        let fits = ((room / 58.0) as usize).clamp(1, places.len());
+        // The soonest are the last in the list.
+        for (at, steps) in &places[places.len() - fits..] {
+            let clock = crate::timeline::format_clock(*at);
+            if ui.add(kit::chip(clock)).clicked() {
+                act = Some(Act::There(steps.clone()));
+            }
+        }
+        act
+    }
+
     /// Undo, Compare, the places to look at, and what else there is to do about a result.
     fn did_buttons(
         &mut self,
@@ -498,13 +562,28 @@ impl Studio {
         let Some(Says::Did(change)) = &self.ask.says else {
             return None;
         };
-        let times = change.times.clone();
+        /// With more places than these it is about the whole video.
+        const FEW: usize = 8;
+        let mut times = change.times.clone();
+        let few = times.len() <= FEW;
+        if !few {
+            times.truncate(1);
+        }
         let font = egui::TextStyle::Button.resolve(ui.style());
         let title = ui
             .painter()
             .layout_no_wrap(change.title.clone(), font, theme::TEXT);
         let note = change.note.and_then(|id| self.notes.get(id));
         let mut act = None;
+        if let Some(back) = change.back {
+            let (icon, name) = match back {
+                Command::Redo => (Icon::ARROW_U_UP_RIGHT, "Redo"),
+                _ => (Icon::ARROW_U_UP_LEFT, "Undo"),
+            };
+            if press(ui, icon, name) {
+                act = Some(Act::Command(back));
+            }
+        }
         if let Some(note) = note {
             let id = note.id;
             let agent = note.agent;
@@ -543,7 +622,8 @@ impl Studio {
                 act = Some(Act::Play((first - 1.0).max(0.0)));
             }
             let room = ui.available_width() - title.size().x.max(200.0) - 70.0;
-            let shown = times.len().min(((room / 46.0).max(0.0) as usize).min(3));
+            let most = if few { 3 } else { 0 };
+            let shown = times.len().min(((room / 46.0).max(0.0) as usize).min(most));
             if shown > 0 && times.len() > shown {
                 ui.weak(format!("+{}", times.len() - shown));
             }
@@ -635,10 +715,58 @@ impl Studio {
                 self.services.open_connections(None);
             }
             Act::AskAgent(id, kind) => self.ask_agent_instead(id, kind),
+            Act::There(steps) => self.send_here(steps, ctx),
+            Act::Command(command) => {
+                self.ask.says = None;
+                self.run_command(command, ctx);
+            }
             Act::Close => self.ask.says = None,
         }
         ctx.request_repaint();
     }
+}
+
+/// What helps with words VeeCut did not understand, the best at the left and whole, and then the
+/// way to an `agent`, when one could do it.
+fn near_ui(ui: &mut egui::Ui, near: &[Choice], agent: bool) -> Option<Act> {
+    const AGENT: &str = "Connect an agent";
+    /// What the way to an agent takes as an icon.
+    const LEAST: f32 = 34.0;
+    let mut act = None;
+    // Under the words, not under their icon, where there is room.
+    if ui.available_width() > 320.0 {
+        ui.add_space(24.0);
+    }
+    let gap = ui.spacing().item_spacing.x;
+    let least = if agent { LEAST } else { 0.0 };
+    for (n, choice) in near.iter().enumerate() {
+        let room = ui.available_width() - gap - least;
+        let wide = wide(ui, &choice.words) + 48.0;
+        // The first is cut rather than left out.
+        if n > 0 && wide > room {
+            break;
+        }
+        let icon = choice.icon.tint(theme::ACCENT);
+        let chip = kit::chip((icon, choice.words.as_str())).truncate();
+        let size = egui::vec2(room.max(0.0), ui.spacing().interact_size.y);
+        let layout = *ui.layout();
+        let chip = ui.allocate_ui_with_layout(size, layout, |ui| ui.add(chip));
+        if chip.inner.clicked() {
+            act = Some(Act::Pick(choice.pick.clone()));
+        }
+    }
+    if agent {
+        let whole = ui.available_width() > wide(ui, AGENT) + 24.0;
+        let agent = if whole {
+            ui.add(kit::quiet(AGENT))
+        } else {
+            ui.add(kit::icon_button(Icon::ROBOT, AGENT))
+        };
+        if agent.clicked() {
+            act = Some(Act::Connect);
+        }
+    }
+    act
 }
 
 /// The other choice in a question, where there is room for it. True when it was pressed.
@@ -657,6 +785,10 @@ fn wide(ui: &egui::Ui, words: &str) -> f32 {
 }
 
 fn failed_words(note: &Note) -> Words {
+    // VeeCut's own no is the whole answer.
+    if let (false, None, Some(why)) = (note.stopped, note.agent, &note.message) {
+        return Words::new(Icon::INFO, theme::WARN, reason(why));
+    }
     let done = note
         .sentence()
         .map(|changes| format!("Already done: {changes}."));
@@ -701,5 +833,15 @@ fn words_ui(ui: &mut egui::Ui, words: &Words) {
     } else {
         theme::TEXT_MUTED
     };
-    kit::two_lines(ui, &words.title, &words.detail, color);
+    if words.detail.is_empty() {
+        // A reason can be longer than one line.
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let room = ui.available_width();
+        let mut text = egui::text::LayoutJob::simple(words.title.clone(), font, theme::TEXT, room);
+        text.wrap.max_rows = 2;
+        let text = ui.painter().layout_job(text);
+        ui.add(egui::Label::new(text).selectable(false));
+    } else {
+        kit::two_lines(ui, &words.title, &words.detail, color);
+    }
 }

@@ -821,6 +821,10 @@ fn linear_fits(measured_i: f64, measured_tp: f64, target_i: f32, safe_tp: f32) -
     predicted <= safe_tp as f64 + 0.05
 }
 
+fn lifted_limiter(limit_db: f32, lift_db: f32) -> String {
+    format!("volume={lift_db:.2}dB,{}", limiter_chain(limit_db))
+}
+
 fn limiter_chain(limit_db: f32) -> String {
     let limit = 10f64.powf(limit_db as f64 / 20.0).clamp(0.0625, 1.0);
     // Stereo by name: after `loudnorm`, ffmpeg 5.1 cannot tell what layout the limiter gets.
@@ -829,16 +833,17 @@ fn limiter_chain(limit_db: f32) -> String {
     )
 }
 
-/// If AAC or MP3 pushed `file` over `ceiling_db`, have `redo` write it again with its mix limited
-/// to a lower level, until it fits. Returns the finished file's loudness, or None when it could
+/// If AAC or MP3 pushed `file` over `ceiling_db`, have `redo` write it again with its mix lifted by
+/// a little and limited to a lower level, until it fits. Returns the finished file's loudness, or None when it could
 /// not be measured.
 pub(crate) fn fit_true_peak(
     file: &Path,
     ceiling_db: f32,
-    redo: impl Fn(f32) -> Result<()>,
+    redo: impl Fn(f32, f32) -> Result<()>,
 ) -> Result<Option<Loudness>> {
     let mut limit_db = ceiling_db - 1.0;
-    for _ in 0..3 {
+    let mut lift_db = 0.0;
+    for round in 0..4 {
         let measured = file_loudness(file);
         let Some(tp) = measured.and_then(|l| l.true_peak_db) else {
             return Ok(measured);
@@ -846,8 +851,14 @@ pub(crate) fn fit_true_peak(
         if tp <= ceiling_db + 0.05 {
             return Ok(measured);
         }
-        limit_db -= (tp - ceiling_db) + 0.5;
-        redo(limit_db)?;
+        let over = tp - ceiling_db + 0.5;
+        // An encoder can overshoot by a lot at one moment and by nothing a little lower. All that
+        // is too much at once would make the whole sound quieter for it.
+        let down = if round < 2 { over.min(1.0) } else { over };
+        limit_db -= down;
+        // About what the lower limit takes off the loudness of a full mix.
+        lift_db += 0.6 * down.min(1.0);
+        redo(limit_db, lift_db)?;
     }
     let measured = file_loudness(file);
     if let Some(tp) = measured.and_then(|l| l.true_peak_db)
@@ -903,11 +914,11 @@ pub(crate) fn write_sound(
         "mp3" => &["-c:a", "libmp3lame", "-b:a", "192k"],
         _ => &["-c:a", "pcm_s16le"],
     };
-    let write = |limit_db: Option<f32>| -> Result<()> {
+    let write = |limit: Option<(f32, f32)>| -> Result<()> {
         let mut cmd = media::ffmpeg_command()?;
         cmd.args(["-y", "-f", "wav", "-i"]).arg(wav);
-        if let Some(limit_db) = limit_db {
-            cmd.args(["-af", &limiter_chain(limit_db)]);
+        if let Some((limit_db, lift_db)) = limit {
+            cmd.args(["-af", &lifted_limiter(limit_db, lift_db)]);
         }
         cmd.args(codec).arg(out);
         media::run(&mut cmd).map_err(|error| match extension {
@@ -919,15 +930,15 @@ pub(crate) fn write_sound(
         Ok(())
     };
     write(None)?;
-    fit_true_peak(out, ceiling_db, |limit_db| write(Some(limit_db)))
+    fit_true_peak(out, ceiling_db, |limit, lift| write(Some((limit, lift))))
 }
 
-pub(crate) fn remux_limited(mp4: &Path, wav: &Path, limit_db: f32) -> Result<()> {
+pub(crate) fn remux_limited(mp4: &Path, wav: &Path, limit_db: f32, lift_db: f32) -> Result<()> {
     let tmp = tempfile::Builder::new()
         .suffix(".mp4")
         .tempfile()
         .context("creating a temp file to remux limited audio")?;
-    let filter = format!("[1:a]{}[a]", limiter_chain(limit_db));
+    let filter = format!("[1:a]{}[a]", lifted_limiter(limit_db, lift_db));
     let mut cmd = media::ffmpeg_command()?;
     cmd.args(["-y", "-i"])
         .arg(mp4)
@@ -1050,8 +1061,9 @@ mod tests {
         if crate::media::ffmpeg().is_err() {
             return;
         }
-        let dir = std::path::Path::new("/tmp/veecut-fixtures");
-        let _ = std::fs::create_dir_all(dir);
+        // A folder of its own: another run of this test may write the same names.
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let wav = dir.join("hot-fit.wav");
         let mp4 = dir.join("hot-fit.mp4");
         let mut cmd = crate::media::ffmpeg_command().unwrap();
@@ -1099,7 +1111,7 @@ mod tests {
         crate::media::run(&mut cmd).unwrap();
         let before = crate::qa::check(&mp4).unwrap().true_peak_db.unwrap();
         let ceiling = before - 1.5;
-        let redo = |limit| super::remux_limited(&mp4, &wav, limit);
+        let redo = |limit, lift| super::remux_limited(&mp4, &wav, limit, lift);
         let measured = super::fit_true_peak(&mp4, ceiling, redo).unwrap();
         let after = crate::qa::check(&mp4).unwrap();
         // The audio-only measurement is the full check's, so a caller can reuse it.

@@ -16,7 +16,7 @@ use super::{
     draw::{self, Ink, Lit},
     edit::{self, Onto, is_look},
     fine_clock,
-    rows::{Aim, TOP, row_height},
+    rows::{Aim, TOP},
     snap_time,
 };
 use crate::theme::{self, ACCENT, TEXT};
@@ -657,7 +657,7 @@ impl Timeline {
             },
             Aim::Below => None,
         };
-        let height = row_height(TrackKind::Main);
+        let height = self.rows.main_height();
         if let Some(onto) = onto {
             let start = (item.start + by).max(0.0);
             let rect = self.lifted(g, onto, pos, (start, start + item.duration), height);
@@ -762,7 +762,7 @@ impl Timeline {
             let others: Vec<&Item> = project.main().items.iter().collect();
             let (index, cut) = insertion(&others, g.time(pos.x));
             let row = self.rows.get(0).map_or(0.0, |row| row.top) + g.first;
-            let height = row_height(TrackKind::Main);
+            let height = self.rows.main_height();
             let start = (item.start + g.time(pos.x) - gesture.press_time).max(0.0);
             let rect = box_of(start, start + item.duration, row, height, g);
             let ghost = Ghost {

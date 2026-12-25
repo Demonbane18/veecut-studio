@@ -13,7 +13,7 @@ pub(super) fn key() -> Option<String> {
 
 fn need_key() -> Result<String> {
     key().context(
-        "Pexels needs a free key (https://www.pexels.com/api/): connect it in Studio under Media > Find footage > Sources, or add PEXELS_API_KEY=<key> to .env",
+        "Pexels needs a free key (https://www.pexels.com/api/): connect it in Studio under Media > Stock, or add PEXELS_API_KEY=<key> to .env",
     )
 }
 

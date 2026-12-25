@@ -113,7 +113,7 @@ type CardJob = (PathBuf, Option<SystemTime>);
 type CardResult = (PathBuf, Option<SystemTime>, Option<egui::ColorImage>);
 
 type WaveJob = (u64, String, PathBuf);
-type WaveResult = (u64, String, Result<Vec<f32>, String>);
+type WaveResult = (u64, String, PathBuf, Result<Vec<f32>, String>);
 
 pub(crate) struct Studio {
     workspace: Workspace,
@@ -158,7 +158,8 @@ pub(crate) struct Studio {
     export: Export,
     waveforms: HashMap<String, Vec<f32>>,
     strips: strips::Reader,
-    wave_pending: HashSet<String>,
+    /// The file each waveform was asked for. After an undo or a swap an id can be of another one.
+    wave_files: HashMap<String, PathBuf>,
     wave_tx: mpsc::Sender<WaveJob>,
     wave_rx: mpsc::Receiver<WaveResult>,
     epoch: u64,
@@ -192,6 +193,27 @@ pub(crate) struct Studio {
     inspector: inspector::Inspector,
 }
 
+/// The loudest sample of every hundredth of a second, for a waveform. It is read ten minutes at a
+/// time, because a recording of some hours would fill the memory.
+fn peaks(path: &Path) -> Result<Vec<f32>> {
+    const RATE: u32 = 8_000;
+    const PART: usize = 600;
+    let mut peaks = Vec::new();
+    for part in 0.. {
+        let from = (part * PART) as f64;
+        let range = Some((from, from + PART as f64));
+        let pcm = veecut_engine::media::pcm_mono(path, RATE, range)?;
+        let loudest = |chunk: &[f32]| chunk.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
+        peaks.extend(pcm.chunks(RATE as usize / 100).map(loudest));
+        // A full part can be some samples short.
+        if pcm.len() < (PART - 1) * RATE as usize {
+            break;
+        }
+        peaks.resize((part + 1) * PART * 100, 0.0);
+    }
+    Ok(peaks)
+}
+
 impl Studio {
     pub fn new(opts: StudioOptions) -> Result<Self> {
         let workspace =
@@ -201,20 +223,10 @@ impl Studio {
         let (wave_results, wave_rx) = mpsc::channel();
         thread::spawn(move || {
             while let Ok((epoch, id, path)) = wave_jobs.recv() {
-                let result = veecut_engine::media::pcm_mono(&path, 8_000, None)
-                    .map(|pcm| {
-                        pcm.chunks(80)
-                            .map(|chunk| {
-                                chunk
-                                    .iter()
-                                    .fold(0.0_f32, |peak, sample| peak.max(sample.abs()))
-                            })
-                            .collect()
-                    })
-                    .map_err(|error| {
-                        format!("Could not read the sound of {}: {error:#}", filename(&path))
-                    });
-                if wave_results.send((epoch, id, result)).is_err() {
+                let result = peaks(&path).map_err(|error| {
+                    format!("Could not read the sound of {}: {error:#}", filename(&path))
+                });
+                if wave_results.send((epoch, id, path, result)).is_err() {
                     break;
                 }
                 crate::wake();
@@ -283,7 +295,7 @@ impl Studio {
             export: Export::default(),
             waveforms: HashMap::new(),
             strips: strips::Reader::start(),
-            wave_pending: HashSet::new(),
+            wave_files: HashMap::new(),
             wave_tx,
             wave_rx,
             epoch: 0,
@@ -346,7 +358,8 @@ impl Studio {
     }
 
     fn open_project(&mut self, path: PathBuf) -> Result<()> {
-        self.save()?;
+        self.finish_typing();
+        self.save_to_leave()?;
         let path = if path.is_dir() {
             path.join(PROJECT_FILE)
         } else {
@@ -371,13 +384,14 @@ impl Studio {
         self.notices.clear_status();
         self.selection.clear();
         self.browse.media.reopen();
+        self.browse.looks.reopen();
         self.browse.audio.reopen();
         self.browse.captions.reopen();
         self.caption_review = None;
         self.expanded_preview = false;
         self.clipboard = Copied::default();
         self.waveforms.clear();
-        self.wave_pending.clear();
+        self.wave_files.clear();
         self.epoch += 1;
         self.texture = None;
         self.picture = picture::Picture::default();
@@ -501,7 +515,7 @@ impl Studio {
         self.preview_due.is_none() && self.texture_generation == Some(self.playback.generation())
     }
 
-    /// Reads the sound and the pictures the timeline shows for files not read yet.
+    /// Reads the sound, the beats and the pictures the timeline shows for files not read yet.
     fn queue_waveforms(&mut self) {
         if let Some(doc) = &self.document {
             // Only what the timeline shows: reading every listed file held gigabytes of
@@ -510,7 +524,8 @@ impl Studio {
             let shown: HashSet<&str> = tracks
                 .filter_map(|item| Some(item.clip()?.asset.as_str()))
                 .collect();
-            self.songs.read(self.epoch, &doc.project, doc.dir());
+            let beats = &mut self.timeline.beats;
+            self.songs.read(self.epoch, &doc.project, doc.dir(), beats);
             for asset in &doc.project.assets {
                 if !shown.contains(asset.id.as_str()) {
                     continue;
@@ -520,12 +535,16 @@ impl Studio {
                 if !path.is_file() {
                     continue;
                 }
-                if asset.kind != AssetKind::Audio {
-                    self.strips.read(self.epoch, &asset.id, path.clone());
+                if asset.kind != AssetKind::Audio && self.strips.read(self.epoch, &asset.id, &path)
+                {
+                    self.timeline.pictures.remove(&asset.id);
+                    self.timeline.cards.remove(&asset.id);
                 }
                 if (asset.has_audio || asset.kind == AssetKind::Audio)
-                    && self.wave_pending.insert(asset.id.clone())
+                    && self.wave_files.get(&asset.id) != Some(&path)
                 {
+                    self.waveforms.remove(&asset.id);
+                    self.wave_files.insert(asset.id.clone(), path.clone());
                     let _ = self.wave_tx.send((self.epoch, asset.id.clone(), path));
                 }
             }
@@ -734,8 +753,8 @@ impl Studio {
             self.finish_note(reloaded);
         }
         self.poll_requests(ctx);
-        while let Ok((epoch, id, result)) = self.wave_rx.try_recv() {
-            if epoch == self.epoch {
+        while let Ok((epoch, id, path, result)) = self.wave_rx.try_recv() {
+            if epoch == self.epoch && self.wave_files.get(&id) == Some(&path) {
                 match result {
                     Ok(peaks) => {
                         self.waveforms.insert(id, peaks);
@@ -778,7 +797,7 @@ impl Studio {
                 playback::Event::End(generation, at)
                     if generation == self.playback.generation() =>
                 {
-                    self.playhead = at;
+                    self.playhead = self.playback.back.take().unwrap_or(at);
                     // A short speech audition ends too, but it isn't the end of the draft.
                     self.guide.watched |= self.document.as_ref().is_some_and(|doc| {
                         at >= doc.preview_project(self.style_trial.as_ref()).duration()
@@ -1101,6 +1120,7 @@ impl eframe::App for Studio {
         }
         self.toasts(&ctx);
         self.apply(inspector::finish_frame(&ctx));
+        self.finish_hidden_line();
         let shot = self.document.as_ref();
         let shot = shot.map(|doc| doc.style_shot(self.epoch, self.playhead));
         if let Some((name, path)) = self.services.skills_window(&ctx, &self.workspace, shot) {
@@ -1153,8 +1173,8 @@ impl eframe::App for Studio {
                         })
                     })
                     && self
-                        .wave_pending
-                        .iter()
+                        .wave_files
+                        .keys()
                         .all(|id| self.waveforms.contains_key(id))
                     && self.strips.idle()
                     && self.songs.idle());
@@ -1753,5 +1773,24 @@ mod tests {
             .map(|(path, _)| filename(path))
             .collect();
         assert_eq!(names, ["c.mp4", "e.aac", "z.wav", "a.jpg", "b.PNG"]);
+    }
+
+    #[test]
+    fn the_waveform_of_a_long_sound_has_no_gap_where_its_parts_meet() {
+        let Ok(ffmpeg) = veecut_engine::media::ffmpeg() else {
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let sound = temp.path().join("long.wav");
+        veecut_engine::media::run(
+            std::process::Command::new(ffmpeg)
+                .args(["-v", "error", "-f", "lavfi", "-i", "sine=r=8000:d=1205"])
+                .arg(&sound),
+        )
+        .unwrap();
+        let peaks = peaks(&sound).unwrap();
+        assert!(peaks.len().abs_diff(120_500) < 3, "{}", peaks.len());
+        let quiet = peaks[..120_400].iter().position(|&peak| peak < 0.05);
+        assert_eq!(quiet, None);
     }
 }

@@ -95,6 +95,11 @@ impl State {
         match json["type"].as_str().unwrap_or("") {
             "assistant" if !self.done => {
                 let message = &json["message"];
+                if json["parent_tool_use_id"].is_null()
+                    && let Some(model) = message["model"].as_str()
+                {
+                    usage.model = Some(model.to_owned());
+                }
                 let Some(id) = message["id"]
                     .as_str()
                     .filter(|_| message["usage"].is_object())

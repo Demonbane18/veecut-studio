@@ -891,6 +891,7 @@ pub(crate) fn marker_op(project: &Project, at: f64) -> Op {
             done: true,
             region: None,
             items: Vec::new(),
+            words: Vec::new(),
         }),
     }
     Op::Set {

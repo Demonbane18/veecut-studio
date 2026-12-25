@@ -6,7 +6,7 @@
 //! request from the agent gets "method not found".
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::anyhow;
@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{Common, Output, Reported, Stream, count, stdout_json};
 use crate::agent::decode::{StepDescription, StepKind, describe_tool, emit_plan, result_text};
-use crate::agent::{AGENT_RUN_ENV, AgentKind, FailureKind, Unavailable, capped};
+use crate::agent::{AGENT_PROJECT_ENV, AGENT_RUN_ENV, AgentKind, FailureKind, Unavailable, capped};
 
 /// How much of the end of its stderr, in characters, the error of an agent that stops early
 /// can quote: as much as [`capped`] lets a message hold.
@@ -34,6 +34,8 @@ pub(in crate::agent) struct Setup {
     pub(in crate::agent) free: &'static [&'static str],
     /// Left out when the model does not offer it.
     pub(in crate::agent) effort: Option<String>,
+    /// The project the run is about, which the MCP server is told.
+    pub(in crate::agent) project: Option<PathBuf>,
 }
 
 /// What an ACP run keeps.
@@ -102,13 +104,17 @@ impl State {
     /// absolute path) as the one MCP server, then `setup`, then `prompt` as the turn's only text.
     /// The server gets the workspace by name, because an agent may start it in another folder.
     pub(super) fn start(&mut self, root: &Path, veecut: &Path, setup: Setup, prompt: &str) {
+        let mut env = vec![json!({"name": AGENT_RUN_ENV, "value": "1"})];
+        if let Some(project) = &setup.project {
+            env.push(json!({"name": AGENT_PROJECT_ENV, "value": project.to_string_lossy()}));
+        }
         self.session_params = json!({
             "cwd": root.to_string_lossy(),
             "mcpServers": [{
                 "name": "veecut",
                 "command": veecut.to_string_lossy(),
                 "args": ["mcp", "--workspace", root.to_string_lossy()],
-                "env": [{"name": AGENT_RUN_ENV, "value": "1"}]
+                "env": env
             }]
         });
         self.setup = setup;
@@ -261,6 +267,7 @@ impl State {
         match update["sessionUpdate"].as_str() {
             Some("tool_call" | "tool_call_update") => self.tool(common, update, emit),
             Some("plan") => emit_plan(&update["entries"], emit),
+            Some("config_option_update") => answers(common, &update["configOptions"]),
             Some("usage_update") => {
                 // `used` and `size` are the context window now, not tokens spent, so the token
                 // totals stay unknown. Cost counts in US dollars only: another unit, or an amount
@@ -486,6 +493,7 @@ impl State {
     /// because each model has efforts of its own. Nothing is sent to a model nobody chose.
     fn configure(&mut self, common: &mut Common, options: &Value) {
         let agent = self.agent.unwrap_or(AgentKind::OpenCode);
+        answers(common, options);
         let model = config_option(options, "model");
         let wanted = match &self.setup.model {
             Some(chosen) => Some(chosen.clone()),
@@ -780,6 +788,14 @@ fn config_option<'a>(options: &'a Value, category: &str) -> Option<&'a Value> {
         .as_array()?
         .iter()
         .find(|option| option["category"] == category)
+}
+
+/// Keeps the model a session says it uses, which the agent can change on its own.
+fn answers(common: &mut Common, options: &Value) {
+    let model = config_option(options, "model").and_then(|option| option["currentValue"].as_str());
+    if let Some(model) = model {
+        common.usage.model = Some(model.to_owned());
+    }
 }
 
 /// Whether a select's `options`, flat or in named groups, hold `value`.
@@ -1119,6 +1135,7 @@ mod tests {
             model: model.map(str::to_owned),
             free,
             effort: effort.map(str::to_owned),
+            project: None,
         }
     }
 
@@ -1155,8 +1172,10 @@ mod tests {
                 assert!(run.state.done && run.common.failure.is_none());
                 run.state.finish().unwrap();
                 assert_eq!(run.common.model.as_deref(), Some("mock/m"));
-                assert_eq!(last_usage(&run.out).total_tokens(), tokens);
-                assert_eq!(last_usage(&run.out).cost_usd, Some(0.0));
+                let usage = last_usage(&run.out);
+                assert_eq!(usage.model.as_deref(), Some("mock/m"));
+                assert_eq!(usage.total_tokens(), tokens);
+                assert_eq!(usage.cost_usd, Some(0.0));
                 // The tool's name says what the step does, though 1.x sends it only as a title.
                 let steps = steps(&run.out);
                 assert!(

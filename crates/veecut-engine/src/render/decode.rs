@@ -189,7 +189,7 @@ impl VideoDecoder {
             Frames::From {
                 speed: req.speed,
                 fps: req.fps,
-                len: (req.src_out - req.src_t).max(req.speed / req.fps).max(0.04),
+                len: req.src_out - req.src_t,
             }
         };
         media::picture_args(&mut cmd, &req.path, req.src_t, frames, filter);
@@ -505,9 +505,12 @@ impl DecoderPool {
         let frame_bytes = self.slots[idx].w as usize * self.slots[idx].h as usize * 4;
         let max_skip: i64 = if frame_bytes > 4_000_000 { 3 } else { 12 };
         // A draft's pictures are early by up to a keyframe gap; an exact frame starts over. So does
-        // a clip that was made longer since: its decoder stops at the old end.
-        let usable =
-            (self.draft || !self.slots[idx].draft) && req.src_t <= self.slots[idx].until + 1e-6;
+        // a clip that was made longer since, whose decoder stops at the old end, and one that was
+        // made shorter, whose decoder goes on past the new one.
+        let (until, end) = (self.slots[idx].until, req.src_out);
+        let usable = (self.draft || !self.slots[idx].draft)
+            && req.src_t <= until + 1e-6
+            && (until <= end + 1e-6 || req.src_t + step <= end);
         if usable && self.slots[idx].has_frame && want == next - 1 {
             return Ok(());
         }
@@ -1285,6 +1288,18 @@ mod tests {
         }
         let thumb = media::frame_rgba(&still, 3.0, 64).unwrap();
         assert!(thumb.get_pixel(32, 18)[0] > 200, "the thumbnail is early");
+        // A picture has no time: whatever is asked for gives the same one, in every format.
+        for name in ["photo.jpg", "photo.png"] {
+            let photo = dir.path().join(name);
+            let red = image::Rgb([230, 20, 20]);
+            image::RgbImage::from_pixel(64, 36, red)
+                .save(&photo)
+                .unwrap();
+            for t in [0.0, 2.0] {
+                let px = *media::frame_rgba(&photo, t, 64).unwrap().get_pixel(32, 18);
+                assert!(px[0] > 200 && px[2] < 60, "{name} at {t}: {px:?}");
+            }
+        }
     }
 
     /// A cut between two source frames ends on the frame before its out point, not on the first

@@ -9,7 +9,8 @@ use super::{Edit, Report, clock, list, nothing};
 use crate::look;
 use crate::ops::{self, Op};
 use crate::project::{
-    Adjust, Asset, AssetRole, Clip, Effect, Filter, FilterLook, Fx, Item, ItemBody, TrackKind, Tune,
+    Adjust, Asset, AssetRole, Clip, Effect, Filter, FilterLook, Fx, Item, ItemBody, LookPreset,
+    TrackKind, Tune,
 };
 
 impl Edit<'_> {
@@ -156,6 +157,13 @@ pub(super) fn change(edit: &mut Edit) -> Result<Report> {
             });
         }
     }
+    // The blue shadows of the cinematic look would take the warmth out of a dark shot again.
+    if change == "warmer" && chosen.whole && edit.p.look.preset == LookPreset::TealOrange {
+        ops.push(Op::Set {
+            path: "/look/preset".into(),
+            value: json!(LookPreset::Warm),
+        });
+    }
     let label = list::choice_label("colors", "change", change);
     if ops.is_empty() {
         return nothing("The colors are as far as they go that way.");
@@ -268,8 +276,16 @@ pub(super) fn effect(edit: &mut Edit) -> Result<Report> {
         let on = |id: &String| edit.p.main().items.iter().find(|item| item.id == *id);
         edit.scene.selection.iter().find_map(on)
     };
+    // One word is over before anybody has seen what changed.
+    let least = match edit.values.given("phrase") {
+        Some(_) => 1.0,
+        None => 0.5,
+    };
     let (from, to) = match (asked, picked()) {
-        (Some((from, to)), _) => (from, to.max(from + 0.5).min(end)),
+        (Some((from, to)), _) => {
+            let to = to.max(from + least).min(end);
+            (from.min(to - least).max(0.0), to)
+        }
         (None, Some(item)) => (item.start, item.end()),
         (None, None) => (0.0, end),
     };

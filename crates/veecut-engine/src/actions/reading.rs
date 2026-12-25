@@ -166,7 +166,12 @@ pub(super) fn say_instead(edit: &mut Edit) -> Result<Report> {
     }
     let mut said = 0;
     for mut reading in all {
-        let changed = captions::swap(&mut reading.words, &wrong, &right).len();
+        let mut changed = captions::swap(&mut reading.words, &wrong, &right).len();
+        // Somebody corrected the captions first. What was heard has the new words then, and the
+        // voice has not.
+        if changed == 0 && captions::says(&reading.words, &right) {
+            changed = 1;
+        }
         if changed == 0 {
             continue;
         }

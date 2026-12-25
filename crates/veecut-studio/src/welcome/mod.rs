@@ -7,12 +7,11 @@ use veecut_engine::{
     generate, media,
     recipes::{self, EditReport, EditRequest, ExplainerMotion},
     sfx::Bed,
-    speak::{self, NeedsDownload, Voice},
+    speak::{self, NeedsCredits, NeedsDownload, Voice},
     style::Pace,
     transcribe,
 };
 
-use super::document::store_report;
 use super::*;
 use crate::{icons::Icon, kit, services::style_title};
 
@@ -28,7 +27,21 @@ mod words;
 pub(super) use files::usable;
 use files::{Files, Part};
 use pictures::Pictures;
-pub(super) use projects::{ProjectCard, Thumbnail, on_card, project_cards};
+pub(super) use projects::{BIN, ProjectCard, Thumbnail, on_card, project_cards, to_bin};
+
+/// What somebody has to agree to before a voice reads the script.
+#[derive(Clone)]
+pub(super) enum VoiceNeed {
+    Download(NeedsDownload),
+    Credits(NeedsCredits),
+}
+
+impl VoiceNeed {
+    fn of(error: &anyhow::Error) -> Option<Self> {
+        let download = error.downcast_ref().cloned().map(Self::Download);
+        download.or_else(|| error.downcast_ref().cloned().map(Self::Credits))
+    }
+}
 
 /// Work on a worker thread that may report progress lines and ends with a result.
 pub(super) struct Job<T> {
@@ -183,7 +196,7 @@ const DEFAULT_PROVIDER: &str = " (used by default)";
 
 impl Readiness {
     /// Runs the engine's checks. They search the disk for programs, so call this off the UI
-    /// thread. ffmpeg is looked for once per run, so a fix shows after a restart.
+    /// thread.
     pub(super) fn check() -> Self {
         let provider = Config::load()
             .map(|config| config.transcribe.provider)
@@ -260,11 +273,13 @@ pub(super) struct Start {
     /// The song in `my-sounds/music`, which a video cut to music takes when it gets none.
     own_song: Option<PathBuf>,
     sample: Option<Job<PathBuf>>,
+    /// VeeCut is fetching an ffmpeg of its own.
+    ffmpeg: Option<Job<()>>,
     work: Option<run::Work>,
     /// Why the last first cut failed, until the next try.
     error: Option<String>,
-    /// The voice has to be downloaded first.
-    question: Option<NeedsDownload>,
+    /// What the voice needs a yes to first.
+    question: Option<VoiceNeed>,
     more: bool,
     voices_open: bool,
     songs_open: bool,
@@ -367,6 +382,7 @@ impl Start {
             inbox: Vec::new(),
             own_song: None,
             sample: None,
+            ffmpeg: None,
             work: None,
             error: None,
             question: None,
@@ -426,7 +442,10 @@ impl Start {
 
     /// Why there is no first cut although nothing runs any more.
     pub(super) fn stopped_by(&self) -> Option<String> {
-        let voice = self.question.as_ref().map(ToString::to_string);
+        let voice = self.question.as_ref().map(|need| match need {
+            VoiceNeed::Download(need) => need.to_string(),
+            VoiceNeed::Credits(need) => need.to_string(),
+        });
         self.error.clone().or(voice)
     }
 
@@ -765,6 +784,17 @@ impl Studio {
                 Err(error) => self.notice(format!("Could not make the sample: {error}")),
             }
         }
+        if let Some(result) = self.start.ffmpeg.as_mut().and_then(Job::finished) {
+            let stopped = self.start.ffmpeg.take().is_some_and(|job| job.cancelling());
+            match result {
+                Ok(()) => {
+                    self.readiness = Job::spawn(|_| Ok(Readiness::check()));
+                    self.start.files.look_again();
+                }
+                Err(_) if stopped => {}
+                Err(error) => self.notice(format!("Could not get ffmpeg: {error}")),
+            }
+        }
         self.poll_work();
     }
 }
@@ -1012,6 +1042,25 @@ mod tests {
 
     const MAKE: &str = "Make a first cut";
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn without_ffmpeg_one_button_gets_it_and_what_needs_it_waits() {
+        let test = "without_ffmpeg_one_button_gets_it_and_what_needs_it_waits";
+        if !crate::services::isolated(module_path!(), test) {
+            return;
+        }
+        let mut screen = Screen::open();
+        let found = || Ok(PathBuf::from("/opt/homebrew/bin/ffprobe"));
+        let missing = Err(anyhow::anyhow!("ffmpeg is not installed. Install it."));
+        let ready = Readiness::new(missing, found(), &[], "auto");
+        screen.studio.readiness.result = Some(Ok(ready));
+        screen.settle();
+        let size = veecut_engine::ffmpeg::download_size().unwrap();
+        assert!(screen.sees(&format!("Get it, {} MB", size.div_ceil(1_000_000))));
+        assert!(!screen.stage.part("Try the sample").enabled);
+        assert!(!screen.stage.part(MAKE).enabled);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_kind_asks_for_what_it_misses_and_the_button_waits_for_it() {
@@ -1036,7 +1085,7 @@ mod tests {
         }
         screen.click("Arcade");
         screen.click("Music: Arcade");
-        let request = |screen: &Screen| screen.studio.start.request(VideoKind::Vlog, false).0;
+        let request = |screen: &Screen| screen.studio.start.request(VideoKind::Vlog, None).0;
         assert_eq!(request(&screen).bed, Some(Bed::Arcade));
 
         let trip = screen.studio.workspace.root.join("trip");
@@ -1120,6 +1169,47 @@ mod tests {
         screen.click(&name);
         assert_eq!(screen.studio.start.options.voice, Some(id));
         assert!(screen.sees(&format!("Voice: {name}")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_script_for_a_paid_voice_asks_with_the_price_before_anyone_reads_it() {
+        const HIGGSFIELD: &str = r#"#!/bin/sh
+echo "$1 $2" >> "$HOME/asked"
+case "$1 $2" in
+"voices list") echo '{"items":[{"id":"v-1","name":"Grady","voice_type":"preset"}]}' ;;
+"model get") echo '{"display_name":"Speech","type":"audio","params":[{"name":"prompt","type":"string"},{"name":"variant","type":"string"},{"name":"voice_id","type":"string"},{"name":"voice_type","type":"string"}]}' ;;
+"generate cost") echo '{"credits":1.05}' ;;
+*) echo 'Error: not now' >&2; exit 1 ;;
+esac
+"#;
+        let test = "a_script_for_a_paid_voice_asks_with_the_price_before_anyone_reads_it";
+        if !crate::services::isolated(module_path!(), test) {
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        std::fs::write(home.join("programs/higgsfield"), HIGGSFIELD).unwrap();
+        let config = "[skills]\nauto_sync_hours = 0\n[higgsfield]\nconnected = true\n";
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let mut screen = Screen::open();
+        let start = &mut screen.studio.start;
+        start.say("Did you know that coffee was once banned in Mecca? It was too much.".into());
+        start.options.voice = Some("higgsfield/grady".into());
+        screen.settle();
+        screen.studio.make_first_cut(None);
+        let began = Instant::now();
+        while screen.studio.start.question.is_none() {
+            let error = &screen.studio.start.error;
+            assert!(error.is_none(), "{error:?}");
+            assert!(began.elapsed() < Duration::from_secs(30), "no price");
+            screen.settle();
+        }
+        screen.settle();
+        assert!(screen.sees("Have Grady read it?") && screen.sees("Read it, 1.05 credits"));
+        screen.click("Not now");
+        assert!(screen.studio.start.question.is_none() && !screen.studio.start.working());
+        let asked = std::fs::read_to_string(home.join("asked")).unwrap();
+        assert!(!asked.contains("generate create"), "{asked}");
     }
 
     #[cfg(unix)]

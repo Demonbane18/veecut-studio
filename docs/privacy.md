@@ -7,7 +7,7 @@ VeeCut works on your computer and has no account. This page lists what leaves it
 - Your recordings stay where you put them. VeeCut never modifies `inbox/`; drafts and finals go to `outbox/`.
 - Video, pictures and sound are processed on your computer.
 - Speech is turned into text on your computer, unless you connect Groq.
-- Voice-overs are made on your computer, unless you pick a Gemini or ElevenLabs voice. A recording of your own voice stays in `~/.veecut/voices`, and no service ever gets it.
+- Voice-overs are made on your computer, unless you pick a voice of Gemini, ElevenLabs or Higgsfield. A recording of your own voice stays in `~/.veecut/voices`, and no service ever gets it.
 - Voice-overs you record stay in the project's `media/` folder. The microphone is open only while you record. `veecut record` works only in a terminal and never for an agent.
 - Crash logs stay in `~/.veecut/logs`. VeeCut sends nothing by itself. **Copy details for a bug report** only copies text for you to paste.
 - `veecut init` keeps `.env`, `inbox/`, `outbox/`, `my-sounds/`, `footage/` and `.veecut/find/` out of git with a `.gitignore`.
@@ -19,9 +19,10 @@ VeeCut works on your computer and has no account. This page lists what leaves it
 | You connect Groq in **Connections**, or put its key in the workspace `.env` | The sound of your recordings, each time VeeCut turns speech into text | Groq |
 | You put a Gemini or ElevenLabs key in the workspace `.env` and pick one of their voices | The words of the voice-over. On Gemini's free tier, Google may use them to improve its products. Agents cannot pick one until you allow it | Google or ElevenLabs |
 | You connect a coding agent and send it a note | Your note and what the agent reads: the project's text and timing, such as the transcript, command output, and any frame it looks at or you share | The company behind the agent's model |
-| You check a price or generate with Higgsfield | Your prompt, and a start picture or video if you add one, **even when you only check the price** | Higgsfield |
+| You check a price or generate a picture, video, song or sound with Higgsfield | Your prompt, and a start picture or video if you add one, **even when you only check the price** | Higgsfield |
+| You ask the price of a Higgsfield voice, or have it read | The words of the voice-over, **even when you only check the price**. Agents can check it once you connect Higgsfield, and spend nothing until you allow it | Higgsfield, and ElevenLabs behind it |
 | You use `--generate-pictures` or **Make missing pictures** | Script text, not your narration or local pictures | Higgsfield |
-| You search for footage, music or sounds (`veecut find`, `veecut fetch`, `veecut edit --find`, `veecut do "find pictures"`, Studio's **Find footage**, **Find free ones** and **Find pictures**) | Your search words. VeeCut downloads the files you choose and uploads nothing | The providers searched, and Wikipedia for what the names mean and for pictures of the things |
+| You search for footage, music or sounds (`veecut find`, `veecut fetch`, `veecut edit --find`, `veecut do "find pictures"`, Studio's **Stock**, **Find free ones** and **Find pictures**) | Your search words. VeeCut downloads the files you choose and uploads nothing | The providers searched, and Wikipedia for what the names mean and for pictures of the things |
 
 Studio starts no agent and asks Higgsfield, Pexels or Groq nothing until you connect it. A `GROQ_API_KEY` that you set for another program does not count.
 

@@ -4,6 +4,7 @@ use super::{find::Finder, *};
 use veecut_engine::{
     derive,
     footage::{self, MediaKind},
+    generate::Media,
     recipes,
     sfx::{self, Bed},
 };
@@ -128,6 +129,9 @@ impl Shelf {
 
 impl Studio {
     pub(super) fn music_ui(&mut self, ui: &mut egui::Ui) {
+        if self.maker_ui(ui, Media::Song) {
+            return;
+        }
         let finder = &mut self.browse.audio.music.finder;
         finder.field(ui, "music_search", "Search free music");
         ui.horizontal_wrapped(|ui| {
@@ -161,6 +165,7 @@ impl Studio {
             self.music_in_edit(ui);
             self.own_music(ui);
             self.loops_ui(ui);
+            self.maker_row(ui, Media::Song, "");
         });
     }
 
@@ -363,7 +368,7 @@ impl Studio {
     }
 }
 
-fn under_the_edit(name: &str) -> String {
+pub(super) fn under_the_edit(name: &str) -> String {
     format!("{name} plays under the whole edit.")
 }
 

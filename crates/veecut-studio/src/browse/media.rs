@@ -1,6 +1,7 @@
 //! Media: the project's files, free stock footage to find, pictures to generate, and the credits of
 //! what was found.
-use std::{collections::HashMap, sync::mpsc};
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc;
 
 use veecut_engine::strip::{self, Strip};
 
@@ -36,28 +37,25 @@ pub(in crate::app) struct Media {
     /// How often each file is in the edit, as of this revision.
     uses: (Option<u64>, HashMap<String, usize>),
     pub(in crate::app) scrub: Scrub,
+    /// Where the last row of files ends on the screen, for what lies over the empty part.
+    pub foot: f32,
 }
 
-/// A video's pictures side by side, ready to draw; none if it could not be read.
-type Sheet = Option<(Strip, egui::TextureHandle)>;
+/// A video's pictures side by side, read or ready to draw; none if it could not be read.
+type Sheet<P> = Option<(Strip, P)>;
 
 /// The pictures of the one video under the pointer, to run through it without opening it.
 #[derive(Default)]
 pub(in crate::app) struct Scrub {
     /// The last video read.
-    shown: Option<(String, Sheet)>,
-    reading: Option<(String, mpsc::Receiver<Option<(Strip, egui::ColorImage)>>)>,
+    shown: Option<(PathBuf, Sheet<egui::TextureHandle>)>,
+    reading: Option<(PathBuf, mpsc::Receiver<Sheet<egui::ColorImage>>)>,
 }
 
 impl Scrub {
-    /// The pictures of the video `id` at `path`, which is under the pointer. One video is read
-    /// at a time and only the last one is kept.
-    fn over(
-        &mut self,
-        ctx: &egui::Context,
-        id: &str,
-        path: &Path,
-    ) -> Option<&(Strip, egui::TextureHandle)> {
+    /// The pictures of the video at `path`, which is under the pointer. One video is read at a
+    /// time and only the last one is kept.
+    fn over(&mut self, ctx: &egui::Context, path: &Path) -> Option<&(Strip, egui::TextureHandle)> {
         if let Some((of, rx)) = &self.reading {
             match rx.try_recv() {
                 Ok(read) => {
@@ -72,12 +70,12 @@ impl Scrub {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        let shown = self.shown.as_ref().is_some_and(|(of, _)| of == id);
+        let shown = self.shown.as_ref().is_some_and(|(of, _)| of == path);
         if !shown && self.reading.is_none() {
             let (tx, rx) = mpsc::channel();
-            let (path, ctx) = (path.to_owned(), ctx.clone());
+            let (file, ctx) = (path.to_owned(), ctx.clone());
             std::thread::spawn(move || {
-                let read = strip::strip(&path, 144, 24).ok().map(|mut strip| {
+                let read = strip::strip(&file, 144, 24).ok().map(|mut strip| {
                     let size = strip.size.map(|side| side as usize);
                     let pixels = std::mem::take(&mut strip.pixels);
                     let image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
@@ -86,9 +84,9 @@ impl Scrub {
                 let _ = tx.send(read);
                 ctx.request_repaint();
             });
-            self.reading = Some((id.to_owned(), rx));
+            self.reading = Some((path.to_owned(), rx));
         }
-        let (_, pictures) = self.shown.as_ref().filter(|(of, _)| of == id)?;
+        let (_, pictures) = self.shown.as_ref().filter(|(of, _)| of == path)?;
         pictures.as_ref()
     }
 }
@@ -141,6 +139,8 @@ impl FileFilter {
         self.revision = Some(revision);
         self.matches.clear();
         let query = self.query.trim().to_lowercase();
+        // The sound of a camera is an asset of its own, but it is one file.
+        let mut listed = HashSet::new();
         for (index, asset) in project.assets.iter().enumerate() {
             let kind = match self.only {
                 Only::All => true,
@@ -152,7 +152,7 @@ impl FileFilter {
                 || filename(&asset.path).to_lowercase().contains(&query)
                 || generated_prompt(project, asset)
                     .is_some_and(|text| text.to_lowercase().contains(&query));
-            if kind && named && !own_business(asset) {
+            if kind && named && !own_business(asset) && listed.insert(&asset.path) {
                 self.matches.push(index);
             }
         }
@@ -237,12 +237,12 @@ impl Studio {
     }
 
     /// The form of Generate is on screen and can start from a picture.
-    pub(in crate::app) fn generating(&self) -> bool {
+    pub(in crate::app) fn generating(&self, ctx: &egui::Context) -> bool {
         self.document.is_some()
             && self.browse.tab == Tab::Media
             && self.browse.media.part == Part::Generate
             && self.services.generate.takes_picture()
-            && !self.in_dialog()
+            && !self.in_dialog(ctx)
     }
 
     fn generate(&mut self, ui: &mut egui::Ui) {
@@ -368,6 +368,7 @@ impl Studio {
             scrub,
             ..
         } = media;
+        let mut foot = 0.0;
         scroll(ui, ("files", epoch), |ui| {
             kit::card_grid(ui, count, 1.05, reveal_row, |ui, row| {
                 let asset = &project.assets[filter.matches[row]];
@@ -408,7 +409,7 @@ impl Studio {
                     {
                         let part = ((pointer.x - area.left()) / area.width()).clamp(0.0, 1.0);
                         let path = project.asset_path(doc.dir(), asset);
-                        if let Some((strip, texture)) = scrub.over(ui.ctx(), &asset.id, &path) {
+                        if let Some((strip, texture)) = scrub.over(ui.ctx(), &path) {
                             let [u0, v0, u1, v1] = strip.at(f64::from(part) * asset.duration);
                             let from =
                                 egui::Rect::from_min_max(egui::pos2(u0, v0), egui::pos2(u1, v1));
@@ -499,7 +500,9 @@ impl Studio {
                     ask(ui, Icon::TRASH, "Delete", files::Act::Delete);
                 });
             });
+            foot = ui.min_rect().bottom();
         });
+        media.foot = foot;
         if let Some(asset) = add {
             self.apply(vec![add_clip(asset, self.playhead)]);
         }
@@ -629,6 +632,11 @@ mod tests {
         filter.sort = Sort::Name;
         filter.update(&project, 1, true);
         assert_eq!(filter.matches, [0, 2, 1], "Path, shot-4, Tent by name");
+        // One file is listed once, however often the edit uses it.
+        project.assets.push(picture("4", "inbox/Tent.png"));
+        filter.update(&project, 1, true);
+        assert_eq!(filter.matches, [0, 2, 1]);
+        project.assets.pop();
         // The mask of a blurred background is nobody's file.
         project.assets[2].role = AssetRole::Mask;
         (filter.only, filter.sort) = (Only::All, Sort::Added);

@@ -7,7 +7,7 @@ use serde::Serialize;
 use std::path::Path;
 
 use super::{EPS, Shot};
-use crate::ops::{self, Op};
+use crate::ops;
 use crate::project::{AssetKind, AssetRole, Item, ItemBody, Project};
 use crate::{recipes, voices};
 
@@ -186,19 +186,14 @@ pub(super) fn piece(p: &Project, track: usize, item: &Item, from: f64, to: f64) 
     // On the main track the clip now starts at 0.
     alone.normalize();
     let moved = alone.tracks[track].items[0].start - item.start;
-    let id = alone.tracks[track].id.clone();
-    let mut split = |at: f64| -> Result<Option<String>> {
-        if at <= item.start + EPS || at >= item.end() - EPS {
-            return Ok(None);
+    let mut split = |at: f64| -> Option<String> {
+        if at < item.start + ops::ROUNDED || at > item.end() - ops::ROUNDED {
+            return None;
         }
-        let split = Op::Split {
-            at: at + moved,
-            track: Some(id.clone()),
-        };
-        Ok(Some(ops::apply(&mut alone, &split)?.items.remove(0)))
+        ops::split_exactly(&mut alone, track, at + moved).pop()
     };
-    let right = split(from)?;
-    split(to)?;
+    let right = split(from);
+    split(to);
     let name = right.as_deref().unwrap_or(&item.id);
     let mut part = alone.item(name).expect("the split kept it").clone();
     part.start = from.max(item.start);

@@ -242,6 +242,15 @@ when nothing near it changed. A crossfade whose end was cut out goes, because it
 what was removed. Trimming the end of such a clip inside its crossfade makes that shorter, and
 pulling it out takes the crossfade along. `derive` and `actions/timemap.rs` do the same.
 
+A crossfade takes no time, wherever it comes from. A `patch` or `set` that gives a main clip another
+`transition` goes through `one_cut` (`ops::blend`): the clip before it lends the footage and nothing
+moves. Only a patch that also says `over_still` is taken as it is written, which is what `every_cut`
+writes. Looks use `each_cut`.
+
+A cut never leaves a sliver. `cut_range` puts an edge within half a frame of a main clip's edge on
+that edge, and `split` one within a millisecond. `timemap::settled`, through which all actions cut and
+change speed, also takes along what would be left of a clip when that is less than two frames.
+
 `ops/beds.rs` lays music again after time was added or taken: `play_on` repeats a song for as long
 as the picture lasts when it was repeated, or reached the end, before. Everything that changes time
 uses it. Where time is put in, a voice of its own waits when it belongs to the pictures, after the
@@ -292,6 +301,13 @@ and every ffmpeg run inherits the limit; it goes up to 10,240 or the system's ow
 `ffmpeg()` refuses a version older than 5.1, the first whose limiter has `latency`, with an error
 that names it, so `doctor`, Studio's readiness check and every command say the same.
 
+`ffmpeg.rs` gets both programs for a computer that has none or only an old one, once a person asks:
+Studio's **Get it** on the start screen, or `veecut doctor --ffmpeg`. The builds are pinned by
+address, size and SHA-256 like every other download and go to `tools/ffmpeg-VERSION` in VeeCut's own
+folder, which `media` looks at last. What `ffmpeg()` found is kept for the run and a miss is not, so
+nothing has to be started again. There is no build for Linux, where the start screen copies the
+command instead.
+
 One rule says which streams of a file are read. The picture is the first video stream that is
 not an attached picture (ffmpeg `V:0`), and the sound is the first audio stream (`a:0`). `probe`
 describes those two, and every ffmpeg and ffprobe run that reads a picture or a sound names them
@@ -305,7 +321,8 @@ before the time asked for, and each output frame takes the source frame on scree
 screen recorder stores no frame while nothing moves, so a cut inside such a stretch shows the
 still, and the picture changes when the recording does. A picture that begins after the sound
 shows its first frame until then. Past its last frame a video shows that one: `frame_rgba` and the
-decoders hold it instead of failing, and `probe`'s duration stays the container's. No frame from
+decoders hold it instead of failing, and `probe`'s duration stays the container's. At 0 nothing is
+sought, or ffmpeg 9 leaves out the only frame of a JPEG. No frame from
 a clip's out point on is shown. `media::IN_TIME` fills a sound that begins late, and any gap in
 it, with silence, in the mix and in `pcm_mono`. A clip whose source has no sound there at all is
 silent in the mix.
@@ -673,6 +690,11 @@ Taglish:
 
 - No text carries over from one half minute to the next. With it, one recording became the same
   phrase 58 times over its last minute, another lost 60% of its words, and it took about 30% longer.
+- In a long recording the model now and then stops writing full stops, for minutes: 740 of 1312 words of
+  one lesson had none around them. Such stretches are heard again after a few lines that have them,
+  and only lend their marks and capitals to the words (`transcribe/marks.rs`), so no word or time
+  changes. That took all 740 away for about 10 s more on 10 minutes. Where marks are missing for
+  another reason, `analyze::whole_sentences` goes by pauses and by words that begin a sentence.
 - The language comes from up to five places along the recording, not from its first half minute. A
   trace of Tagalog in English means Taglish: told English, the model translates the Tagalog parts,
   and told Tagalog it writes both as spoken.
@@ -680,7 +702,8 @@ Taglish:
 ### `speak`
 
 ```rust
-pub enum Engine { Phonon /* English, in process */, Zonos /* Filipino and eight more, llama-server */, Gemini, ElevenLabs }
+pub enum Engine { Phonon /* English, in process */, Zonos /* Filipino and eight more, llama-server */, Gemini, ElevenLabs, Higgsfield /* for credits */ }
+impl Engine { pub fn key(self) -> Option<&'static str>; pub fn company(self) -> Option<&'static str>; pub fn is_free(self) -> bool; }
 pub enum State { Ready, Download { bytes: u64 }, NeedsKey { name: &'static str } }
 pub struct Voice { pub id: String, pub name: String, pub about: &'static str, pub engine: Engine, pub languages: Vec<&'static str>, pub state: State, pub credit: Option<&'static str> }
 pub fn voices() -> Vec<Voice>; // a few stat calls: cheap enough for a list on screen
@@ -688,9 +711,13 @@ pub fn voices_for(text: &str) -> Vec<Voice>; // those that speak its language, f
 pub fn language(text: &str) -> &'static str; // its code, one of LANGUAGES
 pub fn voices_in(language: &str) -> Vec<Voice>;
 impl Voice { pub fn sample(&self) -> Option<Sample>; } // Bundled(&[u8]) or File(PathBuf), to hear it before a download
-pub struct Speak { pub text: String, pub voice: Option<String> /* name or id */, pub language: Option<String>, pub speed: f64 /* 0.5 to 2 */, pub download: bool /* the person agreed */ }
+pub struct Speak { pub text: String, pub voice: Option<String> /* name or id */, pub language: Option<String>, pub speed: f64 /* 0.5 to 2 */, pub download: bool /* the person agreed */, pub credits: Option<f64> /* what the person agreed to pay */ }
 pub struct Spoken { pub wav: PathBuf, pub transcript: Transcript, pub seconds: f64, pub voice: Voice, pub review: Vec<String> /* sentences to listen to */ }
 pub struct NeedsDownload { pub voice: String, pub bytes: u64 } // travels inside anyhow::Error; downcast_ref::<NeedsDownload>()
+pub struct NeedsCredits { pub voice: String, pub credits: f64 } // the same, for a voice of Higgsfield without an agreed price
+pub fn price(request: &Speak, cancel: &generate::Stop) -> Result<Option<f64>>; // None costs nothing; slow, sends the words to Higgsfield
+pub fn refresh_voices() -> Result<()>; // asks Higgsfield at most once a day, only when connected; slow. voices_are_old() says whether it would
+pub fn find_voice(name: &str) -> Option<Voice>; // by name or id; a name both have is the free one
 pub fn speak(request: &Speak, progress: &mut dyn FnMut(&str), cancel: &generate::Stop) -> Result<Spoken>; // slow: call it off the UI thread
 /// One undo step: the clip on the track named "Voice" at `at` or after the last voice-over, music under it ducked, and
 /// caption pages at its times when asked. Returns the clip id.
@@ -722,13 +749,25 @@ it refuses a voice of a service with a key (`voices::refuse_paid` names a free o
 VeeCut started has nobody to ask, so its `download` counts for nothing and it gets `NeedsDownload`;
 the agent of an outside MCP client can ask its person.
 
+The voices of Higgsfield (`speak/higgsfield.rs`) are the ones of the account, from
+`higgsfield voices list`, kept for a day in `higgsfield-voices.json` in VeeCut's home and listed only while it
+is connected. `speak` is the one place that spends: it quotes the lines it has not read yet, all at once,
+checks them against the person's limits, and stops with `NeedsCredits` until `Speak::credits` is that total.
+`price` is `speak` without credits. So a saved voice, a request, a recipe or an agent cannot pay by accident,
+and every surface asks in its own way: a button, a dialog, `--yes`, or `credits` over MCP. Each line is one
+job of `generate`, read once: a wrong length or other words go to `review`, not to a second paid reading.
+Its jobs and recordings are in a room of their own, `higgsfield-voices/` in VeeCut's home, laid out
+like a workspace. A line whose job is there and did not fail is resumed or taken from disk, whatever
+happened to VeeCut meanwhile. Word times come from the listener, as for Gemini.
+
 Requests to a voice follow no redirect, because ureq would take `x-goog-api-key` and `xi-api-key`
 along, and the ones to the server on this computer ignore proxy settings (`speak::client`).
 
 Lines are cached in `speech/` by voice, model and text, so a script with one new sentence has that
 one said. Models and programs come from pinned addresses through `download.rs`, which transcription
-uses too: size and SHA-256 are checked, and a download goes on where it stopped. The files of a voice
-count to 100% once, together ("Voice download 40%").
+uses too: size and SHA-256 are checked, and a download goes on where it stopped, by itself until eight
+connections in a row brought nothing. The files of a voice count to 100% once, together ("Voice
+download 40%").
 
 `llama-server` runs only while lines are spoken (`zonos.rs`). It listens on 127.0.0.1 on a random
 port, wants a key made for that run (in its environment, not on its command line), and gets no
@@ -769,7 +808,8 @@ pub struct Highlight { pub start: f64, pub end: f64, pub score: f32, pub title: 
 pub fn highlights(transcript: &Transcript, keep: &[(f64, f64)], min_len: f64, max_len: f64, count: usize, said: &[(f64, f64)]) -> Vec<Highlight>;
 /// How well a line can be the first thing somebody hears or reads: 0 for "Did it?" and "That is why.".
 pub fn stands_alone(text: &str) -> f64;
-/// Sentences by their end marks; a breath in the middle ends nothing.
+/// Sentences by their end marks; a breath in the middle ends nothing. Long stretches without marks
+/// are taken apart where a sentence most likely begins.
 pub fn whole_sentences(transcript: &Transcript) -> Vec<Sentence>;
 /// Words worth emphasizing in captions: numbers, money, names, strong words.
 pub fn emphasis(words: &[TranscriptWord]) -> Vec<bool>;
@@ -841,11 +881,12 @@ pub fn changes(base: &Project, next: &Project) -> Vec<Op>;
   moves apart from the camera and what stands out by its colour. When that stays in place it only sets
   the clip's focus. When it moves, it makes a cropped file whose window glides along. That file has
   one shape: whoever changes `canvas` calls `let_go`, which gives those clips their whole picture
-  back and names them.
+  back and names them. A frozen picture beside such a clip gets the same framing (`stills`).
 - **Beats** come from `analyze::beats` and are kept in `.veecut/beats/`. `snap` rolls main-track cuts,
   so one clip gives what its neighbour takes and nothing else moves. It leaves cuts that would go
   through a spoken word, run out of footage or break a freeze. Words come from the transcripts, and
-  from the captions only when there are none.
+  from the captions only when there are none. A cut is where the next clip
+  starts, also when the two crossfade. It stays when a picture over the video begins or ends with it.
 
 ### `captions`
 
@@ -895,7 +936,9 @@ pub fn measure(scene: &Scene, stop: &Stop) -> Result<()>;   // decodes; loudness
 pub fn suggest(scene: &Scene, limit: usize) -> Vec<Suggestion>;      // pure; saved words and loudness only
 pub fn understand(text: &str, scene: &Scene) -> Vec<Match>;          // empty = not fully understood
 pub fn understand_with(text: &str, given: &Inputs, scene: &Scene) -> Result<Vec<Match>>; // and inputs beside it
-pub fn closest(text: &str, scene: &Scene, limit: usize) -> Closest;  // why not, what to say, actions
+pub fn closest(text: &str, scene: &Scene, limit: usize) -> Closest;  // why not, what to say, where in the app
+pub fn places(steps: &[Match], scene: &Scene) -> Vec<(f64, Vec<Match>)>;  // words said more than once: the request for each
+pub fn title_line(scene: &Scene) -> Option<String>;         // what a title without words says
 pub fn download_first(steps: &[Match], scene: &Scene) -> Vec<Download>;   // speech, cut-out or voice model
 pub fn agree(steps: &mut [Match]);                          // the person said yes to that download
 pub fn run(id: &str, inputs: &Inputs, scene: &Scene, progress, stop: &Stop) -> Result<Done>;
@@ -924,15 +967,26 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
   stops with the size unless `--download` is there. `agree` writes the yes into the steps.
 - `added.rs` changes or takes off what is in the edit already: `remove`, `change_text` and `move`.
   They mean the thing that is selected, then the one at the playhead, then the only one there is. When
-  several could be meant they name them and change nothing. `parts.rs` cuts out or keeps a part by
+  several could be meant they name them and change nothing. `name` says which: a sticker by its name, a
+  text by its words. `parts.rs` cuts out or keeps a part by
   its times.
 - `add_music` lays a file, the first of `my-sounds/music/` or one of the five `sfx::Bed`s, the same way as the Audio
   tab, and names the music that made room for it. `punch_ins` replaces only zooms VeeCut made itself.
 - `switch_camera` (`actions/cameras.rs`) puts another camera of the talk under the same words: the
   other one, one by its number, whoever speaks, or each in turn. It uses `Project.cameras`, and lines
-  the recordings up by their sound in an edit from before those were kept. Without a time it works
-  like a live switch, from the playhead to the next change. With one recording, "whoever speaks" aims
+  the recordings up by their sound in an edit from before those were kept. The time comes from the
+  voice track, so a clip that slipped is in step again. Crop, mask and zoom aims belong to a camera
+  and do not go along. A stabilized clip counts as the camera it was made from. Without a time it
+  works like a live switch, from the playhead to the next change. With one recording, "whoever speaks" aims
   the crop (`recipes::follow`).
+- `name_tag` without a time looks for the person (`cameras::introduce`): the camera with the name in
+  its file's name, else the first who speaks, else somebody no tag stands under yet. When it cannot
+  tell it asks for a time.
+- What a request leaves alone: `keep_clear` and `reframe` take the moments it is about. A new shape
+  keeps bars, zooms made by hand and crops aimed by hand (`recipes::aimed_by_hand`).
+- A split screen is an overlay on one of the four `ops::Side` halves, with the main clips under it
+  shifted. `Op::Delete` of that half moves them back; `change_shape` turns the halves with the video.
+- Footage laid over the video begins past its slate and black (`recipes::shows_from`).
 - Inputs are text (`BTreeMap<String, String>`) checked against the action's `InputKind` first.
 - Cuts are planned on the words as they are on the timeline (`said.rs`), so they hold after changes
   by hand. `timemap.rs` applies them: picture and voice are cut or retimed together; captions keep
@@ -945,11 +999,13 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
   notes stay on their word and that one undo goes back. Run it with `VEECUT_TIMES=2000` after a
   change to anything that moves time.
 - `make_shorter` (`actions/shorter.rs`) never makes more than the length asked for. From a talk it
-  picks whole sentences by `analyze::strengths` with a knapsack: the line that says what the video is
-  about and the one its title quotes stay, a line that leans on the one before it never comes
-  without that one, and a question never without what is said next. Each cut costs something, most in
-  the middle of a thought and at the start of the video, so whole thoughts and whole exchanges stay
-  together. Answers given twice are in it once. A video that plays to music and in which nobody talks keeps its beginning and
+  picks stretches of whole sentences by `analyze::strengths` (`choose`): the line that says what the
+  video is about and the one its title quotes stay, a line that leans on the one before it never comes
+  without that one, and a question or an announcement ("they fall into two categories") never without
+  what is said next. Each cut costs something: most in the middle of a thought, more the further it
+  jumps, and so much into an answer whose question went that it does not happen. A jump costs most in a
+  lesson, so in short it still goes from its first step to its result (`Costs::of`). Calls ("how do you
+  hear me?") are worth nothing. Answers given twice are in it once. A video that plays to music and in which nobody talks keeps its beginning and
   ends after a sung line or on a cut, with the song. Lines of text that tell the whole video share
   the new length in order.
 - `change_shape` without `fill` shows a recording of a screen whole, with soft sides and the captions
@@ -965,9 +1021,14 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
   "at the end" and a time behind them are the place, unless the words are in quotes.
 - `limits.rs` takes out the parts that only protect the rest ("but keep it quiet", "don't cover her
   face"), when the action keeps to them anyway. Anything else that limits a request refuses it.
-- `near.rs` answers a refusal. `GAPS` says why, for wishes that come up often. `Closest::say` holds
+- "2 seconds at 0:20" is one part, 0:20 to 0:22, whatever the action. "And" joins two times only behind
+  "between".
+- `near.rs` answers a refusal. `wrong` looks for what no other words can mend: a file, a clip, a line or
+  a time that is not there, a part the wrong way round. `GAPS` says why, for wishes that come up often,
+  and `Closest::open` where the app has it. `Closest::say` holds
   words that work in this edit, read by `understand` before they are offered, and `actions` the
-  nearest ones; one that does the opposite is left out. `like` is an example with a name of ours in
+  nearest ones; one that does the opposite is left out, and so
+  is every action that takes something out or changes the whole video (`WIDE`). `like` is an example with a name of ours in
   it, for a terminal and MCP: a button for it would put that name in somebody's video. `command` is
   what does it outside of the actions, such as `veecut undo`.
 - `mood` then looks at the small words: a question ("do we need music?") and a remark ("the music is
@@ -1073,7 +1134,7 @@ The official CLI owns browser sign-in and its credentials. VeeCut inherits the c
 but removes names ending in `_API_KEY`, `_TOKEN`, `_SECRET` or `_PASSWORD`, except `HIGGSFIELD_*`.
 
 ```rust
-pub enum Media { Video, Image }
+pub enum Media { Video, Image, Song, Sound, Voice } // Higgsfield calls the last three "audio"; the model's name tells them apart
 pub enum Readiness { Ready { plan: String, credits: f64 }, NotInstalled, SignedOut, NoWorkspace, CheckFailed(String) }
 pub struct Model { pub id: String, pub name: String }
 pub struct Param { pub name: String, pub kind: String, pub default: serde_json::Value, pub required: bool, pub choices: Vec<serde_json::Value> }
@@ -1090,6 +1151,9 @@ impl Higgsfield {
     pub fn workspaces(&self) -> Result<Vec<(String, String)>>;
     pub fn set_workspace(&self, id: &str) -> Result<()>;
     pub fn models(&self, media: Media) -> Result<Vec<Model>>;
+    pub fn listed_with(&self, media: Media) -> Result<Vec<(Media, Model)>>; // the whole list `media` is in
+    pub fn media_of(&self, model: &str) -> Result<Option<Media>>;
+    pub fn voices(&self) -> Result<Vec<TheirVoice>>; // id, name, voice_type
     pub fn params(&self, model: &str) -> Result<Vec<Param>>;
     pub fn quote(&self, job: &Job) -> Result<f64>;
 }
@@ -1110,6 +1174,7 @@ pub fn recovery_candidates(hf: &Higgsfield) -> Result<Option<RecoveryReview>>;
 pub fn reconcile(hf: &Higgsfield, confirmation: Option<RecoveryConfirmation<'_>>) -> Result<Vec<String>>; // None is automatic
 pub fn import(ws: &Workspace, project: &mut Project, project_dir: &Path,
               generated: &Generated, at: Option<f64>) -> Result<String>; // None imports only; Some places B-roll
+pub fn song_seconds(project: &Project) -> f64; // as long as the edit, within what the model makes
 pub struct PictureLine<'a> { pub text: &'a str, pub start: f64, pub end: f64 }
 pub struct PictureQuote { pub count: usize, pub credits: f64, pub balance: f64, pub remaining_today: f64 }
 pub struct Picture { pub path: PathBuf, pub asset: String }
@@ -1123,7 +1188,9 @@ pub fn picture_estimate(hf: &Higgsfield, canvas: &Canvas) -> Result<f64>;
 
 `prepare_job` checks the current model list and parameter schema. Pictures default to
 `gpt_image_2_6`; videos to `seedance_2_5`, draft, 5 seconds, 720p. A start image selects
-`omni_reference` for Seedance. The nearest supported aspect ratio follows the project canvas
+`omni_reference` for Seedance. Songs default to `elevenlabs_music_v2_5` with `force_instrumental`
+unless there are lyrics, sounds to `mirelo_text_to_sfx_2`, 3 seconds. `import` gives a song the music
+role and lays it as `recipes::set_music` does, and a sound its own clip at the time. The nearest supported aspect ratio follows the project canvas
 (4:5 becomes 3:4 when that model has no 4:5). Missing defaults name the current models instead
 of silently switching. Additional parameters are scalar schema fields; file/reference fields
 and `@file` values are refused. Start media uses the separate typed path.
@@ -1155,11 +1222,13 @@ matched from local paths, so it needs a human choice unless returned IDs were al
 Known returned IDs are recovered directly. Existing ledger entries are not charged twice.
 A recovered job is resumed or reported before any new creation, including a retried request
 whose private upload snapshot has a different path.
-An ambiguous or unavailable list keeps spending blocked;
+When the list reaches back past the attempt, the attempt is two minutes old and no job for the same model and
+prompt is near it, nothing was made and the record goes by itself (`made_nothing`); an hour of slack covers two
+clocks that differ. An ambiguous or unavailable list keeps spending blocked;
 `veecut generate jobs --reconcile` lists candidates and asks the person in a terminal to choose.
 The person can also enter a job ID checked in Higgsfield when the recent list is incomplete or
 unavailable. A free `generate get` must verify that ID, model and prompt before it is recorded.
-Selecting `none` explicitly confirms no job was created; it is never an automatic guess.
+Selecting `none` confirms by hand that no job was created.
 Each creation has a stored fingerprint, shown with the recovery candidates. Confirmation carries
 that identity back to the engine, which compares it under the spend lock before changing the
 record or ledger. If another session resolved or replaced the creation, the stale answer is
@@ -1188,9 +1257,17 @@ still spend credits on generated media.
 Some routes lose part of the new connections, and the CLI waits 30 seconds on a lost one. So
 `Higgsfield::ask` sends a free request (account, workspaces, models, a price, job lookups) again
 when it has been silent for four seconds, up to six times beside each other, and takes the first
-answer. The time limit is the same as for one try. An answer such as "signed out" ends it at once.
+answer. The time limit is the same as for one try. An answer such as "signed out" ends it at once;
+"Higgsfield API request failed", which says nothing, is asked for twice more. What a model takes is
+asked once in ten minutes, and what a voice-over costs once in two; a job is priced afresh under the lock
+before it is made.
 No try is cut short, because the CLI may be renewing its sign-in. Creating a job, a price with a
 start image (which uploads it) and account changes go out once.
+
+Typed requests never spend. `actions::paid(words, scene)` reads "make a song about my cat", "gawa ka ng tunog
+ng aso" and "use a Higgsfield voice", after `understand` found nothing free for them, and a voice-over in a
+voice that costs credits. Studio opens the form with the words in it; `do` answers with the command, or over MCP
+with the tool.
 
 `pictures_for_lines` quotes one default-model image for each ordered timed line. Its prompt
 joins the style, the topic (the recipe's opening line or the track name, as "A scene about
@@ -1218,6 +1295,14 @@ impl Workspace {
     pub fn open(start: &Path) -> Result<Workspace>;     // walks up to the folder holding .veecut/
     pub fn inbox(&self) -> PathBuf; pub fn outbox(&self) -> PathBuf; pub fn projects(&self) -> PathBuf;
     pub fn create_project(&self, name: &str, kind: VideoKind, canvas: Canvas) -> Result<(PathBuf, Project)>;
+    // The folder of a recipe is no project until it saves one. It holds the lock of `.begun` meanwhile;
+    // take_back removes folders whose program was killed, before the next recipe and after a stopped run.
+    pub fn begin_project(&self, name: &str, kind: VideoKind, canvas: Canvas) -> Result<(Begun, Project)>;
+    pub fn take_back(&self) -> bool;
+    // None: the project of the agent run around this program (`agent::run_project`), else the one saved last.
+    // A name that fits none is answered with the projects that do, or with the newest ten.
+    pub fn resolve_project(&self, selector: Option<&str>) -> Result<PathBuf>;
+    pub fn undos_to(&self, project_dir: &Path, before: &[u8]) -> Result<Option<usize>>; // undos back to that project.json
     // A new folder in projects/ named `name` (default "<name> copy") with the project file and its
     // other files, hidden media folders included; .history, .cache, .veecut, the lock and preview
     // work files stay behind. Asset paths that leave the project folder are rewritten; a project
@@ -1274,7 +1359,8 @@ pub struct Config { .. }    // Config::load(), save(); skills, agent commands an
 // [agent] fallback = ["codex", "opencode"]; Config.agent.fallback_for(first) is the chain: known names in order, without `first`, no repeats.
 // [higgsfield] connected = true lets Studio start the Higgsfield CLI.
 // [speak] voice = "Ximena": the voice of a script that names none, in the languages it speaks.
-// [voices] agents_may_pay = true lets agents use the voices of a service with the person's key (default false).
+// [voices] agents_may_pay = true lets agents use the voices of a service with the person's key (default false);
+// voices of Higgsfield cost credits and follow [higgsfield] agents_may_spend instead.
 // [studio] guide = false keeps Studio's First steps from opening by itself (Config.studio.guide, default true).
 // [studio] reduce_motion = true | false overrides the system's setting (Config.studio.reduce_motion).
 // [studio] text_size = "small" | "medium" | "large" (TextSize::zoom: 1.0, 1.15, 1.3); Settings in the top bar saves it.
@@ -1304,7 +1390,7 @@ pub enum Outcome { Finished(std::process::ExitStatus), Stopped }
 pub enum FailureKind { NotInstalled, SignedOut, Limit, ModelUnavailable }
 pub struct Unavailable { pub agent: AgentKind, pub kind: FailureKind, pub message: String } // travels inside anyhow::Error; downcast_ref::<Unavailable>()
 pub struct Selection { pub model: Option<String>, pub effort: Option<String> }
-pub struct Usage { pub input_tokens: u64, pub output_tokens: u64, pub cached_tokens: u64, pub first_request_input_tokens: Option<u64>, pub cost_usd: Option<f64>, pub free_plan_quota: bool, pub turns: Option<u64>, pub context_tokens: Option<u64>, pub context_capacity: Option<u64> }
+pub struct Usage { pub input_tokens: u64, pub output_tokens: u64, pub cached_tokens: u64, pub first_request_input_tokens: Option<u64>, pub cost_usd: Option<f64>, pub free_plan_quota: bool, pub turns: Option<u64>, pub context_tokens: Option<u64>, pub context_capacity: Option<u64>, pub model: Option<String> /* the one that answered, as Claude and ACP agents name it */ }
 pub enum StepKind { Command, Edit, Frame, Read, Render, Search, Tool, Error }
 pub enum PlanState { Pending, InProgress, Done, Cancelled }
 pub struct PlanItem { pub text: String, pub state: PlanState }
@@ -1325,10 +1411,13 @@ pub enum Output {
     Plan(Vec<PlanItem>),
     Switched { to: AgentKind, after: Unavailable }, // run_with_fallback gave up on after.agent; what follows comes from `to`
 }
-pub fn run(ws: &Workspace, kind: AgentKind, prompt: &str, selection: &Selection, stop: &Stop, on_output: &mut dyn FnMut(Output)) -> Result<Outcome>;
-pub fn run_with_fallback(ws: &Workspace, kind: AgentKind, prompt: &str, selection: &Selection, fallback: &[AgentKind], stop: &Stop, on_output: &mut dyn FnMut(Output)) -> Result<Outcome>;
+pub struct Request<'a> { pub prompt: &'a str, pub project: Option<&'a Path> } // From<&str>; the project goes to every command and MCP server of the run
+pub fn run(ws: &Workspace, kind: AgentKind, request: Request<'_>, selection: &Selection, stop: &Stop, on_output: &mut dyn FnMut(Output)) -> Result<Outcome>;
+pub fn run_with_fallback(ws: &Workspace, kind: AgentKind, request: Request<'_>, selection: &Selection, fallback: &[AgentKind], stop: &Stop, on_output: &mut dyn FnMut(Output)) -> Result<Outcome>;
 pub fn sign_in(kind: AgentKind) -> Result<std::process::ExitStatus>; // the CLI's own sign-in in this terminal; AgentKind::sign_in_command() names it
 pub const AGENT_RUN_ENV: &str = "VEECUT_AGENT_RUN"; // set in every agent `run` starts, "mcp" in `veecut mcp` of any other
+pub const AGENT_PROJECT_ENV: &str = "VEECUT_AGENT_PROJECT"; // the folder of the run's project, when it has one
+pub fn run_project() -> Option<PathBuf>;
 pub fn end_with_the_run(server: bool); // called by main: ends this program once the person stopped the run it belongs to
 pub fn in_agent_run() -> bool;       // either of them
 pub fn started_by_veecut() -> bool;  // "1": nobody can answer its questions
@@ -1353,9 +1442,9 @@ impl AgentKind {
 
 Agents run in a separate Unix process group or a Windows Job Object. Stop and CLI Ctrl+C
 terminate that group/job, reap the agent and drain output before reporting Stopped. Studio
-also stops its agent on exit. Unix helpers that deliberately create a new session/group
-escape group termination; ordinary inherited hooks and MCP children remain in the group.
-oh-my-pi and others start each shell command in a group of its own, so `veecut` ends itself: a run
+also stops its agent on exit. Claude Code, oh-my-pi and others start each shell command in a group of
+its own. Stop ends those too: `Group::kill_all` follows the parent list of `ps` from the agent down
+before it kills the group. A `veecut` command whose parent has gone already ends itself: a run
 holds a lock on a small temporary file (`process::Leash`) whose path is the value of
 `VEECUT_AGENT_RUN`, and `end_with_the_run`, which `main` calls for every command but `studio`, waits
 for that lock on a thread. When the run was stopped or failed, or VeeCut is gone, it kills its own
@@ -1367,7 +1456,8 @@ and so do the MCP server's `instructions` and the skill: `do` with the user's ow
 for spoken words (with optional `--occurrence`, and `transcript-search` to list matches), `ops` for
 anything else, with `status --json` and `schema`. Each command in it names the project with `-p`: without that the
 project changed last would change. The prompt also says that new clips of a long recording
-are made with `edit --kind clips --about`, or an agent puts them one after another in the open project. The prompt asks for a short reply and forbids render
+are made with `edit --kind clips --about`, or an agent puts them one after another in the open project,
+and that each command is run by itself: `cd …; veecut … | python` is refused in a run of Claude. The prompt asks for a short reply and forbids render
 or opening a video unless requested. A note can include the playhead, selected item IDs and
 a normalized region. If the user includes a check frame, the prompt gives its project-relative
 PNG path, not the image bytes.
@@ -1442,7 +1532,8 @@ always measures the named agent.
 
 Every agent `run` starts has `VEECUT_AGENT_RUN` set, to the path of the run's file. The `veecut mcp`
 that VeeCut registers for a run of Claude, Codex or an ACP agent has `1`, because some agents pass
-their MCP servers no environment.
+their MCP servers no environment. `VEECUT_AGENT_PROJECT` goes the same two ways. Claude waits up to an
+hour for a command and has no background tasks, monitors or wake-ups, because a `-p` run ends with its turn.
 A `veecut mcp` without it was started by the person's own agent and sets `mcp` for itself, since only
 agents call it. `veecut studio` takes it off: a person sits at the window. With either value:
 
@@ -1624,7 +1715,9 @@ Callers: short CLI and MCP edits (`ops`, `cut-phrase`, `captions`, `note`, `sour
 project changed while this command ran" and save nothing. Studio saves with the revision it
 loaded. On a conflict it takes the version on disk and keeps the unsaved edit as
 `.history/studio-unsaved-<time>.json`, as it does when it notices an outside change first, or when
-the last save before quitting fails. When that project is opened again and the kept edit is newer
+the last save before quitting fails. If that copy cannot be written either, the edit stays open and the
+window asks before it is left. `Studio::finish_typing` puts what is still being typed into the edit
+before it is saved, exported, sent along or left. When that project is opened again and the kept edit is newer
 than `project.json`, Studio offers it ("Bring it back" is one undo step); once answered the file is
 renamed `studio-seen-<time>.json`. A
 project that loads `ReadOnly` opens in Studio for playing and exporting and refuses edits. Two
@@ -1863,7 +1956,8 @@ optional lyrics and a song without supplied footage.
 - Several cameras (`change_cameras`): by the microphones when one of them leads for 40% of the talk or
   more, else by the mouths of each camera's own person, else in turns at sentence ends (3 to 20 s). The
   summary says which. While nobody in the pictures speaks, as during a question from behind the
-  camera, the one who listens shows.
+  camera, the one who listens shows. A camera shows only while it was recording
+  (`speaker::recorded`), and one that began minutes later is found too (`sync`).
 - The recipes look for faces while they transcribe: the two do not need each other.
 - `edges::off_shots` takes the last frames of another shot off a cut where the recording changes its
   own camera within 0.4 s of it, unless a word is in them.
@@ -1894,15 +1988,18 @@ optional lyrics and a song without supplied footage.
   places supplied B-roll at sentence starts in its own kept words.
 - Beats: tempo prefers the 80 to 160 BPM relative (1x, 2x, 1.5x) of the strongest period and the
   grid never steps onto an offbeat. Montages start each source past its opening and the still card
-  it may begin with (`edges::past_card`), skip shots with a black frame anywhere in them
-  (`lit_run`), lengthen crossfaded vlog shots by the overlap and report footage that runs out; promo
-  lines end before the next line starts. Shots that lose a lot of their picture are aimed at what
+  it may begin with (`edges::past_card`) and report footage that runs out; promo lines end before the
+  next line starts. `recipes/moments.rs` chooses the shots: each file is looked over once in small
+  pictures, its shots are spread over all of it, and each is the liveliest stretch of its part that
+  nobody saw yet and that has no black frame. Files come in turn, in another order each round, and
+  the video ends when none has anything new. "Make the cuts faster" chooses the same way. Shots that lose a lot of their picture are aimed at what
   there is to see (`derive::aims`), and the report says that they are cut off.
 - Shape: `recipes::usual_canvas` chooses it for the recipes and for Studio's first screen when
   nobody did. Shorts and clips are 9:16, an explainer follows the style, everything else keeps the
   shape most of its footage has.
-- Names: `recipes::video_name` takes the name of the first file or the folder unless a camera or an
-  archive made it up (`IMG_0130`, long numbers); then it is the kind and the day, "Vlog, Dec 25".
+- Names: `recipes::video_name` takes the name of the file or the folder unless a camera or an
+  archive made it up (`IMG_0130`, long numbers); then, and with several clips, it is the kind and the
+  day, "Vlog, Dec 25". A vlog or promo with lines is named after the first one.
 - Cut edges: `edges::settle` looks at the picture around each edge and takes cards, dips to black
   and other shots out of the breath. Stretches under 0.3 s without a word go.
 - Finding pictures: see [What to search for](#what-to-search-for-recipessubjectsrs-recipesfindingrs).
@@ -2049,14 +2146,17 @@ pub fn cutout(ws: &Workspace, project: &mut Project, project_dir: &Path, from: f
 
 // qa: words check
 pub struct WordIssue { pub at: f64, pub expected: String, pub heard: Option<String>, pub missing: bool,
-                       pub near_cut: bool, pub near_sound: Option<String> }
+                       pub near_cut: bool, pub near_sound: Option<String>,
+                       pub cut: bool, pub said: Option<HeardWord> }
 pub struct WordsReport { pub expected: usize, pub matched: usize, pub missing: usize, pub changed: usize,
                          pub issues: Vec<WordIssue>, pub provider: String, pub verdict: String }
 /// Expected = words of transcript.json and transcript-*.json placed on the timeline (the caption
 /// mapping). Tokens are normalized (case, punctuation, digits spelled out, "every one" = "everyone")
 /// and aligned by edit distance with a time-proximity cost inside a ±10 s band. `near_cut`: a
 /// main-track cut within 0.25 s of the word; `near_sound`: a clip on an audible audio track (not a
-/// transcribed voice) starting within 0.15 s. The CLI and MCP use local whisper unless the
+/// transcribed voice) starting within 0.15 s; `cut`: a part of the word is outside its clip, the clip
+/// ends in the sound right beside it, or nothing sounds where it should. A first cut names only missing
+/// words that are cut or under a sound: any other one the transcriber missed. The CLI and MCP use local whisper unless the
 /// config's provider is `groq`.
 pub fn check_words(project: &Project, project_dir: &Path, render: &Path, opts: &TranscribeOptions,
                    progress: &mut dyn FnMut(&str)) -> Result<WordsReport>;
@@ -2147,7 +2247,7 @@ existing import worker and ops/undo path, never replacing edits made during gene
 for another project stays in workspace history. Files shows its provenance badge and prompt,
 and Export counts generated timeline clips with a platform-label reminder.
 
-`VEECUT_STUDIO_TAB=generate` captures this tab.
+`VEECUT_STUDIO_TAB=generate` captures this tab, `song` and `sound` the forms of Audio.
 `VEECUT_STUDIO_HIGGSFIELD=connection|quote|finished`, which needs `[higgsfield] connected = true` in
 the capture's `config.toml`, selects a readiness check, a prompt-only quote, or resuming the newest
 recorded job. The quote prompt comes from `VEECUT_STUDIO_QUERY`. These hooks never create a job or
@@ -2191,6 +2291,10 @@ during playback. "This clip" means the selected clip, or else the main clip unde
   Another sound or the edit's own playback stops it, and tests and captures hear nothing.
 - `voice.rs` keeps nothing of a voice but what is typed and chosen. `speak::Sample` says hello before
   any download: 20 short Ogg files in the engine, or the person's own recording.
+- `maker.rs` is the form for a song or a sound of Higgsfield, in place of the list while it is open. A price belongs
+  to exactly the words and settings it was asked for. The work goes through `Studio::make`, which may run its
+  closure twice, so the finished file is kept beside the closure and never paid twice. Jobs of the project
+  that are not in it, because VeeCut was closed or stopped, stand at the end of the list (`Maker::left`).
 - `record.rs` counts, starts the picture and the microphone together, and lists takes. `mic.rs` holds
   the open microphone; its `Drop` saves what it heard. A take is a file `media/voice-over-N.wav` from
   its first second on, shown as long as the project does not use it, so undo makes a kept one a take
@@ -2230,7 +2334,8 @@ the price of Higgsfield pictures, `run.rs` the first cut, `projects.rs`, `empty.
 nothing in it), `shapes.rs` (what people call the shapes of a video), `guide.rs` (First steps),
 `document.rs` (the open project, undo, save and reload), `export.rs`, `note_flow.rs` (what becomes of
 a request), `compare.rs`, `drops.rs`, `shortcuts.rs`, `documentary.rs`, `footage_panel.rs`,
-`closing.rs` (quitting and unsaved edits), `versions.rs`, `listening.rs` (Add captions),
+`closing.rs` (quitting and unsaved edits; `unfinished` names every kind of work that ends with the
+window, and Quit in the menu of a Mac closes the window, `quit.rs`), `versions.rs`, `listening.rs` (Add captions),
 `caption_review.rs` (Listen again), `handoff.rs`, `capture.rs` (pictures for documentation) and
 `flow.rs`.
 `services.rs` holds what runs outside the edit (`Services`: agents, skills, Generate) with
@@ -2246,7 +2351,8 @@ children.
   Grids (`kit::cells`) build only the cards in sight, plus the row before and after them while the
   keyboard is in use, and `kit::follow_focus` scrolls to what Tab reaches.
 - **Commands.** `shortcuts::Command` is the one list of what a key does. The toolbar (`tools.rs`), the
-  menus, the tooltips and the sheet of shortcuts read their keys from it. `shortcuts::group` says where
+  menus, the tooltips and the sheet of shortcuts read their keys from it. While a dialog of any kind is on
+  screen (egui's top modal layer) the keys are its own. `shortcuts::group` says where
   a command stands in the sheet; a new one is under Edit until it is named there.
 - **Inspector.** `inspector/mod.rs` picks the tabs and the form for what is selected; each form edits
   a clone of its value, and the difference becomes one `Op::Patch`. `fields.rs` has its rows and
@@ -2354,13 +2460,17 @@ children.
   lines are stored in the draft as unpinned markers (`Auto-edit summary: `, `Auto-edit
   review: ` at -1). `recipes::edit` writes them (`recipes::save_edit_receipt`, through
   `edit_project`) on success, so drafts made by the CLI, MCP or an agent carry them too; a second
-  call skips lines already stored. They are part of the draft, not an undo step. A run that makes
-  several projects returns to the list with them marked New.
+  call skips lines already stored. They are part of the draft, not an undo step. A note about words
+  that may be cut off keeps them in `words`: `recipes::retime` puts its times right after every edit
+  and takes it away with the last of them. A run that makes several projects leaves with each only its
+  own lines, and returns to the list with them marked New, scrolled to and counted ("3 clips are
+  ready"). Projects saved together with numbered names stand by their numbers.
 - **First steps.** A popover of the help button with six steps (add a recording, first cut, play the
   draft, review, ask for a change, export). `guide::done` derives each from what Studio already
   knows; Review counts only after the draft has played three seconds. The next step has its button.
   It is a card of its own over the lower left and opens by itself for a project whose first cut was just made
-  while `[studio] guide` is on, which its cross turns off. Reaching the end of a short audition does
+  while `[studio] guide` is on, which its cross turns off. All six show only under the last file of the
+  Media tab, else the next one alone, and the card is never wider than the left one. Reaching the end of a short audition does
   not count as watching the whole edit. Progress belongs to the open project, not the previous one.
   Any undoable change completes the Ask step, and no step needs an agent.
 - **Prompt box.** `ask.rs`, under the picture. At rest one line; focused it grows upward over the
@@ -2372,17 +2482,20 @@ children.
     mean (`understand`). Only the newest question waits. Names of things ("clip 1") become words the
     engine knows before it reads them. Words that fit nothing get the closest it has (`Near`).
   - Enter waits for that answer, then `note_flow::decide` picks the way: every part understood and
-    no marked section goes to `actions::run_all`, anything else to the connected agent, and without
-    one the row offers the part VeeCut can do, or the closest edits as buttons beside "Connect an
-    agent". Nothing is asked of an agent, and nothing is downloaded, without that Enter or a yes in
-    the row.
+    no marked section goes to `actions::run_all`, and `Says::Which` asks first when the words mean
+    more than one place (`actions::places`). What a button of the window does (`ask/orders.rs`: undo,
+    export, split) is done as the button does it, also at the end of a request ("cut the pauses and
+    export it"). Anything else goes to the connected agent. Without one, a thing that has to be
+    picked opens its tab, "make it better" gets the three best next steps, and the rest gets the part
+    VeeCut can do, or the closest edits as buttons with "Connect an agent" after them. Nothing is
+    asked of an agent, and nothing is downloaded, without that Enter or a yes in the row.
   - `ask/list.rs` is the list over the field: the closest edits when nothing fits, next steps, all
     actions after "/", what to point at after "@", and the grey words Tab takes. It lies over the
     picture and has two to four rows, so that more than half of the picture stays in sight. The
     examples for an agent only fill the field. A test holds them to requests `understand` does not
     match.
-  - Words that nothing fits say so in the row 0.6 s after the last key (`note_flow::say_who`), when no
-    agent is connected. It never sends them.
+  - Nothing is refused before Enter: while somebody types, the list has the closest. Words that led
+    nowhere stay in the box, and those VeeCut could not do come back to it.
   - `ask/row.rs` is the row above the field: the run with Stop, then `Says` (a result, a failure or
     a question) until it is closed or something else is sent. A result names every part of the request;
     a failure repeats the agent's own last line (`AgentTranscript::last_words`). `ask/history.rs` is the drawer.
@@ -2485,7 +2598,8 @@ children.
   Replace in the menu of a clip. Speed opens the Speed tab of the inspector. `edit::with_room` moves a
   layer that gets slower to a track that has room for it, and a title that gets an effect to an overlay
   track, where text with effects is drawn.
-- **The main video always shows.** `Rows::hold_main` keeps its row at the foot of what is seen while
+- **The main video always shows.** It gets lower where a row over it would have no room, and
+  `Rows::hold_main` keeps its row at the foot of what is seen while
   the rows over it scroll, and at the top while the sounds do. The others go on behind it:
   `Rows::open` says where a row is not covered, and drawing, clicks and boxes all ask that.
 - **What is new is seen.** `Timeline::reveal_items` glides to the row and time of a selection that was
@@ -2512,7 +2626,8 @@ children.
   result is kept in the workspace. Edges snap to beats, or to bars, only while those are 24 points apart.
 - **Pictures on the timeline.** `strips.rs` reads each video and still once with
   `veecut_engine::strip` on a worker of its own: at most 240 pictures, 72 px tall, at least half a
-  second apart, in one texture. A video over 4 gigapixels (about a minute of 1080p) is read at its
+  second apart, in one texture. It remembers which file it read for an asset, as the waveforms, the beats
+  and the run through a card do, so another file under the same id is read again. A video over 4 gigapixels (about a minute of 1080p) is read at its
   keyframes only, so a picture can be a few seconds early. A clip shows only pictures from inside it
   (`Strip::within`), or its ends would show what was cut away. Each picture is
   the frame at its step, not a later one, and the part of a clip that a crossfade shows under the
@@ -2630,12 +2745,14 @@ children.
 - **Export** (`export.rs`, `export_done.rs`, `export_section.rs`, `export_history.rs`). One window that is
   the form, then the progress, then the finished video. A style being tried is kept or left out first.
   `PLACES` are the cards, each with the person's own frame in that shape; the project's size gets a
-  card of its own when it is none of theirs. As in `render --aspect`, both preview and export change the
-  logical canvas of a private snapshot, preserving fps and background. `Level` is the quality: 4K only
+  card of its own when it is none of theirs. Another shape is a private copy that went through the action
+  `change_shape` (`fitted`), as from the menu of ratios under the picture: a screen stays whole, and
+  captions and faces keep their place. A worker makes these copies with the pictures on the cards;
+  the large picture and the export use the same copy. `Level` is the quality: 4K only
   raises `RenderOptions` width and height, so text is drawn larger and the layout stays.
   The preview starts at the playhead and scrubs independently. Only one frame is requested
   at a time; the output dimensions, frame time and document revision identify the result. The cards'
-  pictures come from one worker after it.
+  worker starts after it.
   `Save` is what gets written: the video, its captions (`captions::to_srt`, `to_vtt`) and the shown
   frame as a JPEG in the project's size, all under one name and never over a file. The name is the
   project's as it is now, with a number from the second on; `Workspace::note_export` remembers whose it
@@ -2683,7 +2800,7 @@ children.
   export, Escape or the Export command resumes the same form and scrub position in this project only.
   `VEECUT_STUDIO_DIALOG=review|failed` captures either list. An export running
   for a previous project can still be watched and stopped but cannot complete this
-  project's First steps. The Generate tab shows Higgsfield's balance beside the gear; Connections has the
+  project's First steps. Media > Generate shows Higgsfield's balance beside the gear; Connections has the
   plan, today's spend, Sign out and Check again under Account.
 - **Text size.** Small, Medium or Large in Settings sets egui's zoom factor at once and
   saves `[studio] text_size`; controls at rest have a 3.4:1 outline (`theme::FIELD_LINE`).
@@ -2934,7 +3051,8 @@ cancellation of a Studio agent run request a local rescan; requests during an ac
 job coalesce into one further scan. The optional catalog download is separate from the
 local list and cannot overwrite it.
 The Styles window (`skills_window.rs`) is a `kit::dialog` opened from Settings, the menu of Looks > Styles and a
-dropped skill. The add row stays at its top; what it, a card or a menu asks for is one `SkillJob` at a
+dropped skill. It opens on Yours with the keyboard on the chosen style. The add row is under Find more, and in
+Yours while it has something to say; what it, a card or a menu asks for is one `SkillJob` at a
 time on a worker, and its answer comes back to `skill_job_done`, which selects and reveals a new style,
 offers to show a new skill in Connections, or puts one plain sentence under the row. The engine's `--force` refusal becomes "Add anyway", the only
 way to a repository that is not graded SAFE. Yours draws installed looks with the Styles cards and their
@@ -2964,8 +3082,9 @@ Apply. Dropping a single part previews it. Whole and section previews use the sa
 decision. Cards for the timeline are drag sources too (`timeline/cards.rs`). The payload is a
 `TextPreset`, a `TransitionKind`, the ID of a file in the project, or for anything else a
 `timeline::Dragged` that says its name, the kind of track it goes on, how long it is and its ops. The
-timeline shows where it will land, finds it a track with room and selects what was added. A
-transition goes on the cut nearest to the pointer.
+timeline shows where it will land, finds it a track with room and selects what was added. Its ops are
+made from the project as it is when the card is let go. A transition goes on the cut nearest to the
+pointer.
 
 ### Importing skills (`skills/add.rs`)
 
@@ -3137,8 +3256,9 @@ the git commit it was built from (`0.1.0 (e6425bc)`, stamped by `crates/veecut/b
 ```
 veecut init [DIR]                     set up a workspace (folders, built-in skill, agent config) in DIR, else the
                                       --workspace folder, else the current folder
-veecut doctor                         check ffmpeg, transcription, the cut-out model, agents, the skills catalog and,
-                                      inside a workspace, the files that connect coding agents to it
+veecut doctor [--ffmpeg]              check ffmpeg, transcription, the cut-out model, agents, the skills catalog and,
+                                      inside a workspace, the files that connect coding agents to it; with --ffmpeg,
+                                      first get an ffmpeg for VeeCut when this computer has none
 veecut connect [AGENT] [--login]      the connected agents' readiness and next step, who else could be connected, then
                                       the workspace's agent files; with AGENT, run its own sign-in in this terminal
                                       when it is signed out (or always with --login), check again and let VeeCut use
@@ -3147,10 +3267,10 @@ veecut connect [AGENT] [--login]      the connected agents' readiness and next s
 veecut disconnect AGENT               VeeCut stops using it; its own sign-in stays
 veecut connect higgsfield             sign in through Higgsfield's own browser consent; never installs or handles tokens
 veecut sample                         put the sample recording in inbox/ (drawn here; no network, no speech model)
-veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE...] [--music FILE|NAME]
+veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE|FOLDER...] [--music FILE|NAME]
             [--voice FILE] [--copy TEXT|FILE] [--name NAME] [--hook TEXT] [--language CODE]
             [--clips N] [--about WORDS] [--no-render] [--find] [--motion hold|push|glide]
-            [--generate-pictures [--picture-style TEXT] [--yes]]
+            [--generate-pictures [--picture-style TEXT]] [--yes]
                                       run the recipe for kind K on the files, or the newest inbox video;
                                       without K, recipes::choose looks at the files and says what it chose; a
                                       folder stands for the media and text in it; what is missing is named
@@ -3158,8 +3278,10 @@ veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE...] 
                                       reports projects, matching project_slugs, drafts, summary and review;
                                       --no-render gives a preview command per timeline instead of a video;
                                       --about makes clips only of moments in which one of the words is said
-veecut status [PROJECT]               kind, length, tracks, items with id, time, volume and mute, style sources, drafts,
-                                      sections, finals, open notes, missing media, and what waits in inbox/ unused;
+veecut status [PROJECT] [--captions]  kind, length, tracks, items with id, time, volume and mute, style sources, drafts,
+                                      sections, finals, open notes, missing media, what waits in inbox/ unused, and
+                                      the other projects; --captions lists the caption pages too, which are most of
+                                      a long edit; --json has no indentation when an agent runs it;
                                       without a project: what waits there and the command to start with
                                       are marked MISSING (`missing` ids in --json)
 veecut add FILE... [--role source|broll|music|sfx|voice|image|logo]
@@ -3190,7 +3312,8 @@ veecut actions [PROJECT]              the same as do --list; with a project the 
                                       it most, then every action for this kind of video
 veecut ops JSON|--file F|-            apply Editor API ops atomically; layout changes also report actual caption bounds,
                                       and a text or picture on a face or a text on another text is named with the op that
-                                      moves it off (covered_faces, covered_texts)
+                                      moves it off (covered_faces, covered_texts); nothing may start behind the end of
+                                      the video, and the answer says when its last seconds have no picture
 veecut schema [OP]                    every op with its fields and types, one line each; OP prints that op's JSON
                                       schema; --json without OP is the full JSON schema
 veecut list KIND                      names to use in an edit with a line about each: transitions, effects,
@@ -3198,7 +3321,7 @@ veecut list KIND                      names to use in an edit with a line about 
 veecut sticker NAME|FILE [--at T] [--for S] [--loop MOVE]
 veecut sticker [--find WORDS]         put a sticker on the video, one undo step, or list the built-in ones; names in
                                       English and Tagalog (MCP: `do` with `add_sticker`)
-veecut undo / veecut redo
+veecut undo / veecut redo [--times N]
 veecut record [--seconds N] [--at T] [--microphone NAME] | --list
                                       a voice-over from the microphone after a count of three; people only,
                                       in a terminal
@@ -3229,9 +3352,11 @@ veecut captions [--rebuild [--keep-matching]] [--mode word_pop|highlight|pills|s
 veecut voices [--my-voice FILE --consent | --forget-my-voice]
                                       the voices, their languages and what they still need; --my-voice adds the
                                       person's own, and neither flag runs inside an agent run
-veecut say "TEXT"|FILE [--voice NAME] [--speed S] [--at T] [--captions] [--download] [--out FILE.wav]
+veecut say "TEXT"|FILE [--voice NAME] [--speed S] [--at T] [--captions] [--download] [--cost|--yes] [--out FILE.wav]
                                       speaks it and adds it to the project as one undo step, or only saves the WAV;
-                                      a voice that is not here yet names its size and stops until --download
+                                      a voice that is not here yet names its size and stops until --download;
+                                      --voice higgsfield:NAME costs credits and asks first: --cost only says the
+                                      price, --yes agrees to it (also for `edit --script`)
 veecut edit --script "TEXT"|FILE [--voice NAME] [--download] [--kind explainer|documentary]
                                       speaks the narration of an edit; the files and --broll are its pictures
 veecut handoff [--out FILE.fcpxml]    FCPXML for Final Cut Pro or DaVinci Resolve plus the captions as SRT;
@@ -3311,7 +3436,8 @@ MCP tools: `status`, `add`, `copy_project`, `relink` (search folders inside the 
 `generate_quote`, `generate`, `generate_wait`. Generation requires `[higgsfield] agents_may_spend`
 and the quoted `credits` the person accepted; `wait_seconds` defaults to 120 and must be 1
 through 600. `add_to_project`
-imports the result and optional `at` places it on B-roll. All generation tools confine start
+imports the result and optional `at` places it: `media` is image, video, song or sound. `say` and `edit`
+take `credits` for a voice of Higgsfield; without it they answer with the price. All generation tools confine start
 media to the workspace. `do` takes `request` (plain words) or `action`, either with `inputs`, plus `at`,
 `dry_run` and `download` (the person agreed to the download it named); a request it does not fully
 understand is an error that says why and what to send instead, or names the closest actions, and
@@ -3386,6 +3512,9 @@ cover kind/canvas/source identity, exact style changes, kept source ranges, time
 kind-specific edits and caption/mouth geometry. Cue timestamps alone are not word timing.
 Visual truth is disclosed as a detector-derived proxy; missing evidence fails as `check`.
 Every check variant has passing and failing project tests.
+Where faces were found, the pages captions are cut into and the role of a file are not compared, because
+nobody sees them. The picture task looks at what is seen during each sentence, not at the number of clips.
+A trial that another model answered than the one asked for is marked invalid.
 Beats come from `derive::beats`, the list VeeCut cuts on and shows. A sped-up part is wrong when a word of
 the frozen transcript lies in it, not when it is loud. The clips task starts from clips cut to 12 s, and
 its words are those of the whole recording.

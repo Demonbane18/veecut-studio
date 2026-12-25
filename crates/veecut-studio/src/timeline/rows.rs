@@ -34,6 +34,9 @@ pub(super) fn row_height(kind: TrackKind) -> f32 {
     }
 }
 
+/// The least of the main row where there is no room for all of it and a row over it.
+const MAIN_LEAST: f32 = 50.0;
+
 /// Effects, stickers, shapes and labels have nothing to look at that needs more.
 pub(super) const LOW: f32 = 34.0;
 
@@ -167,12 +170,25 @@ pub(super) struct Rows {
 }
 
 impl Rows {
-    pub fn update(&mut self, project: &Project, expanded: &HashSet<String>) {
+    /// `room` is how much of them shows at once.
+    pub fn update(&mut self, project: &Project, expanded: &HashSet<String>, room: f32) {
         self.all.resize_with(project.tracks.len(), Row::default);
         let mut top = 0.0;
         for (index, track) in ordered_tracks(project) {
-            self.all[index].update(project, track, expanded.contains(&track.id), top);
-            top += self.all[index].height();
+            let row = &mut self.all[index];
+            row.update(project, track, expanded.contains(&track.id), top);
+            if index == 0 {
+                // It always shows, so what lies over it needs room beside it.
+                let over = if top > 0.0 {
+                    row_height(TrackKind::Text)
+                } else {
+                    0.0
+                };
+                let less = (row.height() + over - room).clamp(0.0, row.item_height - MAIN_LEAST);
+                row.item_height -= less;
+                row.base_height -= less;
+            }
+            top += row.height();
         }
         self.main = self.all.first().map_or(0.0, |main| main.top);
     }
@@ -199,6 +215,12 @@ impl Rows {
             }
             _ => Rangef::EVERYTHING,
         }
+    }
+
+    /// How tall the clips of the main row are.
+    pub fn main_height(&self) -> f32 {
+        let main = self.all.first();
+        main.map_or(row_height(TrackKind::Main), |row| row.item_height)
     }
 
     pub fn get(&self, index: usize) -> Option<&Row> {

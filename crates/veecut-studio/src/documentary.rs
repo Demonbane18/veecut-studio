@@ -131,19 +131,15 @@ impl Studio {
                 "This was for another project. Open it and try again; what was downloaded is kept."
             );
             let changes = completed_ops(&work.before, &doc.project, &next)?;
-            // Document::apply is the inspector's validated undo/autosave path.
-            if doc.apply(&changes)? {
-                self.selection.retain(|id| doc.project.find(id).is_some());
-                self.playhead = self.playhead.min(doc.project.duration());
-                self.invalidate_preview();
-                self.queue_waveforms();
-            }
+            // As somebody's own edit, which a request that is taken back asks about.
+            let done = self.apply(changes);
             self.save()?;
-            self.reload_external(true)?;
-            Ok(())
+            Ok(done)
         });
         match result {
-            Ok(()) => {
+            // What stood in the way was said.
+            Ok(false) => {}
+            Ok(true) => {
                 self.post_status(
                     StatusKind::Success,
                     "Project updated. You can undo the change.",

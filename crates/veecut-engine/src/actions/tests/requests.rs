@@ -116,3 +116,84 @@ fn requests_other_people_wrote_are_read_or_left_alone() {
         );
     }
 }
+
+#[test]
+fn what_only_higgsfield_makes_is_got_ready_with_the_words_and_nothing_else_is() {
+    let desk = desk();
+    let scene = desk.scene(4.0, &[]);
+    let song = |words: &str| Some(Paid::Song(words.into()));
+    let sound = |words: &str| Some(Paid::Sound(words.into()));
+    let voice = |text: &str| {
+        Some(Paid::Voice {
+            text: text.into(),
+            voice: None,
+        })
+    };
+    for (request, wanted) in [
+        ("make a song about my cat", song("song about my cat")),
+        (
+            "Make me a happy song for Lola's birthday!",
+            song("happy song for Lola's birthday!"),
+        ),
+        (
+            "gawa ka ng kanta tungkol sa pusa ko",
+            song("kanta tungkol sa pusa ko"),
+        ),
+        (
+            "pwede bang gumawa ka ng jingle para sa tindahan ko?",
+            song("jingle para sa tindahan ko"),
+        ),
+        (
+            "write a sad song, slow and only piano",
+            song("sad song, slow and only piano"),
+        ),
+        (
+            "make music about the sea with Higgsfield",
+            song("music about the sea"),
+        ),
+        ("use Higgsfield to make a song", song("")),
+        (
+            "make a sound of a dog barking twice",
+            sound("dog barking twice"),
+        ),
+        ("gawa ka ng tunog ng tahol ng aso", sound("tahol ng aso")),
+        (
+            "generate sound effects of rain on a tin roof",
+            sound("rain on a tin roof"),
+        ),
+        ("make a creaky door sound", sound("creaky door sound")),
+        ("use a Higgsfield voice", voice("")),
+        ("gamitin mo ang boses ng Higgsfield", voice("")),
+        (
+            "read \"Hello po\" in a voice from higgsfield",
+            voice("Hello po"),
+        ),
+        // About what is there, or free.
+        ("make the song louder", None),
+        ("make my video a song", None),
+        ("make me sound like Morgan Freeman", None),
+        ("make it sound more confident", None),
+        ("add music", None),
+        ("make a whoosh sound", None),
+        ("cut the pauses", None),
+    ] {
+        assert_eq!(paid(request, &scene), wanted, "{request}");
+    }
+    // Whatever people asked for before still means what it meant.
+    let tables = [
+        include_str!("requests.txt"),
+        include_str!("others.txt"),
+        include_str!("newer.txt"),
+    ];
+    let requests = tables.iter().flat_map(|table| table.lines());
+    let requests = requests.filter_map(|line| Some(line.rsplit_once(" | ")?.0.trim()));
+    let new: Vec<&str> = requests.filter(|r| paid(r, &scene).is_some()).collect();
+    assert_eq!(
+        new,
+        [
+            "gumawa ng bagong kanta para sa background",
+            "gawan mo ko ng sariling kanta tungkol sa tindahan ko",
+            "gawan mo ako ng kanta tungkol sa tindahan ko",
+        ]
+    );
+}

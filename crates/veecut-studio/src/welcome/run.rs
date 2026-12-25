@@ -14,8 +14,8 @@ pub(super) struct Work {
 enum Made {
     Cut(EditReport),
     ByHand(PathBuf),
-    /// Nothing yet: the voice is not on this computer.
-    NeedsVoice(NeedsDownload),
+    /// Nothing yet: the voice is not on this computer, or costs credits.
+    NeedsVoice(VoiceNeed),
 }
 
 impl Start {
@@ -80,7 +80,12 @@ impl Start {
     }
 
     /// What to make, and the files that still need a part in it.
-    pub(super) fn request(&self, kind: VideoKind, download: bool) -> (EditRequest, Vec<PathBuf>) {
+    /// `agreed`: what the person said yes to for the voice.
+    pub(super) fn request(
+        &self,
+        kind: VideoKind,
+        agreed: Option<&VoiceNeed>,
+    ) -> (EditRequest, Vec<PathBuf>) {
         let mut request = EditRequest::new(kind);
         let options = &self.options;
         let words = self.words.trim();
@@ -89,7 +94,11 @@ impl Start {
             Means::Script => {
                 request.script = Some(Speak {
                     voice: options.voice.clone(),
-                    download,
+                    download: matches!(agreed, Some(VoiceNeed::Download(_))),
+                    credits: match agreed {
+                        Some(VoiceNeed::Credits(need)) => Some(need.credits),
+                        _ => None,
+                    },
                     ..Speak::new(words)
                 });
             }
@@ -143,6 +152,7 @@ pub(super) fn step(line: &str) -> String {
         ("Finding pauses", "Listening to what is said"),
         ("Downloading the voice", "Downloading the voice"),
         ("Downloading the program", "Downloading the voice"),
+        ("Downloading the ff", "Getting ffmpeg"),
         ("Downloading the", "Downloading what listens to speech"),
         ("Model download", "Downloading"),
         ("Planning cuts", "Cutting the pauses"),
@@ -152,6 +162,10 @@ pub(super) fn step(line: &str) -> String {
         ("Checking the words", "Checking what the voice said"),
         ("Finding footage", "Looking for pictures"),
         ("Checking picture prices", "Checking the price"),
+        ("Checking the current price", "Checking the price again"),
+        ("Creating a Higgsfield job", "Sending it to Higgsfield"),
+        ("Waiting for Higgsfield", "Higgsfield is making it"),
+        ("Downloading AI-generated", "Bringing it here"),
     ];
     if let Some(name) = line.strip_prefix("Preparing the voice of ") {
         return format!("Getting {name} ready");
@@ -236,6 +250,7 @@ fn lay_out(
     canvas: Canvas,
     style: Option<&Path>,
     files: &[(PathBuf, InboxKind)],
+    stop: &generate::Stop,
 ) -> Result<PathBuf> {
     /// How long a picture stays.
     const STILL: f64 = 4.0;
@@ -245,6 +260,7 @@ fn lay_out(
     let (sounds, pictures): (Vec<_>, Vec<_>) = files.iter().partition(sound);
     let fill = || -> Result<()> {
         for (path, what) in pictures.into_iter().chain(sounds) {
+            anyhow::ensure!(!stop.is_stopped(), recipes::CANCELLED);
             let role = match what {
                 InboxKind::Video => AssetRole::Source,
                 InboxKind::Image => AssetRole::Image,
@@ -270,6 +286,7 @@ fn lay_out(
             let input = look::ApplyInput::default();
             look::apply(ws, &mut project, &dir, style, &input)?;
         }
+        anyhow::ensure!(!stop.is_stopped(), recipes::CANCELLED);
         ws.save_project(&dir, &project)
     };
     if let Err(error) = fill() {
@@ -295,13 +312,13 @@ fn greeting(project: &Project) -> f64 {
 
 impl Studio {
     /// Runs the recipe for what is in the box on a worker thread; `poll_work` opens the result.
-    /// `download`: the person agreed to get the voice.
-    pub(in crate::app) fn make_first_cut(&mut self, download: bool) {
+    /// `agreed`: what the person said yes to for the voice.
+    pub(in crate::app) fn make_first_cut(&mut self, agreed: Option<VoiceNeed>) {
         let Some(kind) = self.start.kind_now().filter(|_| !self.start.working()) else {
             return;
         };
         let cap = self.start.pictures.accepted().map(|paid| paid.cap);
-        let (mut request, files) = self.start.request(kind, download);
+        let (mut request, files) = self.start.request(kind, agreed.as_ref());
         let ws = self.workspace.clone();
         self.start.error = None;
         self.start.more = false;
@@ -309,14 +326,15 @@ impl Studio {
         self.start.songs_open = false;
         self.browse.audio.player.stop();
         self.new_projects.clear();
+        self.start.projects.made = 0;
         let job = Job::spawn_cancellable(move |progress, cancel| {
             let kind = request.kind;
             recipes::choose(&ws, &files, Some(kind), &mut request, progress)?;
             let mut approve = |quote: &_| pictures::approve(cap, quote);
             match recipes::edit_until(&ws, &request, progress, &mut approve, cancel) {
                 Ok(report) => Ok(Made::Cut(report)),
-                Err(error) => match error.downcast_ref::<NeedsDownload>() {
-                    Some(need) => Ok(Made::NeedsVoice(need.clone())),
+                Err(error) => match VoiceNeed::of(&error) {
+                    Some(need) => Ok(Made::NeedsVoice(need)),
                     None => Err(error),
                 },
             }
@@ -338,10 +356,7 @@ impl Studio {
             .unwrap_or_else(|| start.canvas(kind));
         let name = match (start.options.name.trim(), &start.files.name) {
             ("", Some(folder)) => folder.clone(),
-            ("", None) => {
-                let first = start.files.paths().next();
-                recipes::video_name(first.map(PathBuf::as_path), kind)
-            }
+            ("", None) => recipes::video_name(start.files.paths().map(PathBuf::as_path), kind),
             (name, _) => name.to_owned(),
         };
         let files: Vec<_> = start
@@ -353,8 +368,8 @@ impl Studio {
             Some(styles.find(|skill| skill.name == *name)?.dir.clone())
         });
         let ws = self.workspace.clone();
-        let job = Job::spawn(move |_| {
-            lay_out(&ws, &name, kind, canvas, style.as_deref(), &files).map(Made::ByHand)
+        let job = Job::spawn_cancellable(move |_, stop| {
+            lay_out(&ws, &name, kind, canvas, style.as_deref(), &files, stop).map(Made::ByHand)
         });
         self.start.error = None;
         self.start.work = Some(Work { job, by_hand: true });
@@ -424,19 +439,34 @@ impl Studio {
         match result {
             Ok(Made::Cut(report)) => self.show_first_cut(report),
             Ok(Made::ByHand(dir)) => {
+                let seen = self.start.files.pictures();
                 self.start.reset();
-                self.open_made(dir);
+                self.open_made(dir, seen);
             }
-            Ok(Made::NeedsVoice(need)) => self.start.question = Some(need),
+            Ok(Made::NeedsVoice(need)) => {
+                if self.document.is_some() {
+                    let said = "Your first cut needs a voice first. Go to Projects to get it.";
+                    self.post_status(StatusKind::Warning, said);
+                }
+                self.start.question = Some(need);
+            }
             Err(error) if error.contains(recipes::CANCELLED) => {
                 self.post_status(StatusKind::Status, "Stopped. Your files are still here.");
             }
-            Err(error) => self.start.error = Some(plain(&error)),
+            Err(error) => {
+                let error = plain(&error);
+                if self.document.is_some() {
+                    // The box that says so is not on screen.
+                    self.notice(format!("Your first cut did not work: {error}"));
+                }
+                self.start.error = Some(error);
+            }
         }
     }
 
     /// True when the editor shows it. Somebody who opened another project meanwhile keeps that.
-    fn open_made(&mut self, dir: PathBuf) -> bool {
+    /// `seen` are the pictures this screen had of its files.
+    fn open_made(&mut self, dir: PathBuf, seen: Vec<(PathBuf, egui::TextureHandle)>) -> bool {
         self.refresh_projects();
         if self.document.is_some() {
             self.new_projects.insert(dir);
@@ -447,31 +477,27 @@ impl Studio {
             self.notice(format!("Could not open the project: {error:#}"));
             return false;
         }
+        if let Some(doc) = &self.document {
+            (self.services).know_files(self.epoch, doc.dir(), &doc.project, seen);
+        }
         true
     }
 
-    /// Saves the receipt with the draft and opens it, or lists every clip the run made.
+    /// Opens the draft, or lists every clip the run made. What there is to check is saved with each.
     pub(super) fn show_first_cut(&mut self, report: EditReport) {
-        // The receipt goes with the first project, where review lines have always gone.
-        if let Some(dir) = report.projects.first()
-            && let Err(error) = store_report(&self.workspace, dir, &report.summary, &report.review)
-        {
-            self.notice(format!(
-                "Could not save what VeeCut did with the draft: {error:#}"
-            ));
-        }
         // What a wish asks beyond a kind goes on in the prompt box, and so do words that nobody
         // understood: they are not in the video.
         let kind = self.start.kind_now();
         let read = &self.start.read;
         let wish = self.start.means(kind) == Means::Wish && (read.more || !read.wish);
         let wish = wish.then(|| self.start.words.trim().to_owned());
+        let seen = self.start.files.pictures();
         self.start.reset();
         self.new_projects = report.projects.iter().cloned().collect();
         match report.projects.as_slice() {
             [] => {}
             [dir] => {
-                if self.open_made(dir.clone())
+                if self.open_made(dir.clone(), seen)
                     && let Some(doc) = &self.document
                 {
                     let line = result_line(&doc.project);
@@ -482,12 +508,23 @@ impl Studio {
                     if let Some(wish) = wish {
                         self.services.prompt = wish;
                     }
+                } else if self.document.is_some()
+                    && let Some(wish) = wish
+                {
+                    let wish = crate::changes::quote(&wish);
+                    let said = format!("Your first cut is ready in Projects, but without {wish}.");
+                    self.post_status(StatusKind::Warning, said);
                 }
             }
             several => {
-                let made = format!("{} clips are ready.", several.len());
                 self.refresh_projects();
-                self.post_status(StatusKind::Success, made);
+                let mut said = format!("{} clips are ready", several.len());
+                if self.document.is_some() {
+                    said += " in Projects";
+                }
+                self.post_status(StatusKind::Success, said + ".");
+                let list = &mut self.start.projects;
+                (list.made, list.reveal) = (several.len(), true);
             }
         }
     }
@@ -582,7 +619,9 @@ mod tests {
             (photo, InboxKind::Image),
         ];
         let kind = VideoKind::Vlog;
-        let dir = lay_out(&ws, "By hand", kind, Canvas::landscape(), None, &files).unwrap();
+        let stop = generate::Stop::default();
+        let shape = Canvas::landscape;
+        let dir = lay_out(&ws, "By hand", kind, shape(), None, &files, &stop).unwrap();
         let project = Project::load(&dir.join(PROJECT_FILE)).unwrap();
         let lengths: Vec<_> = project
             .main()
@@ -596,7 +635,11 @@ mod tests {
 
         // A file that cannot be used leaves no half project behind.
         let broken = [(temp.path().join("gone.mp4"), InboxKind::Video)];
-        assert!(lay_out(&ws, "Broken", kind, Canvas::landscape(), None, &broken).is_err());
+        assert!(lay_out(&ws, "Broken", kind, shape(), None, &broken, &stop).is_err());
+        // Nor does somebody who stops it.
+        stop.stop();
+        let stopped = lay_out(&ws, "Stopped", kind, shape(), None, &files, &stop).unwrap_err();
+        assert_eq!(stopped.to_string(), recipes::CANCELLED);
         assert_eq!(ws.list_projects().unwrap().len(), 1);
     }
 }

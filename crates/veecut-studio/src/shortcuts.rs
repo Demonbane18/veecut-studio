@@ -341,13 +341,20 @@ pub(super) fn keys(ctx: &egui::Context, command: Command) -> String {
     entry.map_or_else(String::new, |entry| shortcut_key(ctx, entry.2[0]))
 }
 
+/// Whether a dialog of any kind was on screen in the last frame. It closes itself on Escape.
+fn asks(ctx: &egui::Context) -> bool {
+    ctx.memory(|memory| memory.top_modal_layer().is_some())
+}
+
 impl Studio {
     pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
-        // The active subview owns Escape and the arrow keys.
+        // The active subview owns Escape and the arrow keys, and so does every question: one that
+        // this does not know about would let Delete and Space through to the edit behind it.
         if self.caption_review.is_some()
             || self.comparison.is_some()
             || self.services.window_open()
             || (self.export.open && self.export.history.is_some())
+            || (asks(ctx) && !self.own_window())
         {
             return;
         }
@@ -359,7 +366,7 @@ impl Studio {
             // An open menu takes Escape itself.
             let checking = self.menus.review && self.export.resume;
             let menu = egui::Popup::is_any_open(ctx) || self.menus.open() && !checking;
-            let in_dialog = self.in_dialog();
+            let in_dialog = self.in_dialog(ctx);
             let open = self.document.is_some();
             // Enter ends what is said.
             let listens = self.ask.listens();
@@ -456,14 +463,17 @@ impl Studio {
     }
 
     /// A window lies over the editor.
-    pub(super) fn in_dialog(&self) -> bool {
+    pub(super) fn in_dialog(&self, ctx: &egui::Context) -> bool {
+        self.own_window() || self.services.window_open() || asks(ctx)
+    }
+
+    /// One of the windows that `escape` closes.
+    fn own_window(&self) -> bool {
         self.shortcuts_open
             || self.export.open
             || self.closing.is_some()
             || self.versions.is_some()
-            || self.browse.asking()
             || self.services.style_dialog_open()
-            || self.services.window_open()
     }
 
     /// Does what a key, a tool or a menu asks for.
@@ -568,7 +578,7 @@ impl Studio {
                 }
             }
             Command::Undo | Command::Redo => {
-                self.apply(inspector::take_draft(ctx));
+                self.finish_typing();
                 self.undo(command == Command::Redo);
             }
             Command::SelectClip => {
@@ -585,7 +595,7 @@ impl Studio {
                 }
             }
             Command::Save => {
-                self.apply(inspector::take_draft(ctx));
+                self.finish_typing();
                 match self.save() {
                     Ok(()) => self.post_status(StatusKind::Success, "Saved"),
                     Err(error) => {
@@ -645,7 +655,11 @@ impl Studio {
     /// Leaves one thing at a time, the most recent first.
     fn escape(&mut self, ctx: &egui::Context, focused: Option<egui::Id>, typing: bool) {
         // A drag in progress is the first thing to leave.
-        if self.timeline.cancel_drag() || self.cancel_move() || self.menus.rename.take().is_some() {
+        if self.timeline.cancel_drag()
+            || self.cancel_move()
+            || self.menus.rename.take().is_some()
+            || self.start.stop_renaming()
+        {
             return;
         }
         // egui may clear focus in begin_pass before we see the Escape event.

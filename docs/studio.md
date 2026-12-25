@@ -14,7 +14,7 @@ A pasted script is read aloud by a voice on your computer. The first time, VeeCu
 
 Your files stay where they are and are never changed. **Stop** keeps everything in the box, so you can try again. Anything else you asked for in the box waits in the prompt box of the editor; it is not sent until you press Enter. If VeeCut picks the wrong language, choose it under the sliders icon; the workspace remembers it.
 
-**First steps** is a small card at the lower left that opens after your first cut. Its six steps, from adding a recording to the exported file, tick themselves. It goes away when you open a window such as Export. Close it yourself and it stays closed (`[studio] guide = false` in `~/.veecut/config.toml`); the help menu (?) at the top right brings it back.
+**First steps** is a small card at the lower left that opens after your first cut. Its six steps, from adding a recording to the exported file, tick themselves. Where your files need the room, only the next one shows. It goes away when you open a window such as Export. Close it yourself and it stays closed (`[studio] guide = false` in `~/.veecut/config.toml`); the help menu (?) at the top right brings it back.
 
 Need a second version, say a 16:9 cut of a 9:16 edit? Point at a project, open its menu (the dots) and choose **Duplicate**, or run `veecut copy --name "Wide version"`. The copy has the same edit and points at the same media; the original stays as it is. The menu also renames a project, opens its folder and deletes it. **Delete** asks first and moves the edit to the Trash. Your recordings and exported videos stay.
 
@@ -86,7 +86,7 @@ The **Audio** tab has four parts. Click anything to hear it; its plus adds it. O
 
 - **Music** has your own songs, five that VeeCut makes itself (Calm, Gentle, Upbeat, Arcade and Night forest), and a search for free music on the web. **Chill**, **Happy**, **Epic**, **Lofi** and **Sad** under the search field each start one. Songs you put in `my-sounds/music` are there in every project. Music plays under the whole edit, repeats when it is short, ends with it, and gets quieter while someone speaks. **Cut to the beat** moves your cuts onto the nearest beats. With nothing selected, **Sound** at the right has **Clean voice** and how much the music goes down under speech.
 - **Sounds** has the [sound kit](recipes.md#the-sound-kit). Type to search it, and press **Find online** for free sounds from the web. The plus puts a sound at the playhead.
-- **AI voice** reads what you type or paste, in English, Filipino, Taglish and seven more languages. Each voice says hello before you choose it, without a download. The first time you use one, VeeCut says how large the download is (68 MB for the English voices, 2.0 GB for the others) and asks. After that they work without internet. With **Captions** on, your own words come along as captions. Sentences that did not come out clearly are named, so you can listen to them. **Add my voice** makes a voice of your own from twenty seconds of you reading aloud. It stays on your computer.
+- **AI voice** reads what you type or paste, in English, Filipino, Taglish and seven more languages. Each voice says hello before you choose it, without a download. The first time you use one, VeeCut says how large the download is (68 MB for the English voices, 2.0 GB for the others) and asks. After that they work without internet. With **Captions** on, your own words come along as captions. Sentences that did not come out clearly are named, so you can listen to them. **Add my voice** makes a voice of your own from twenty seconds of you reading aloud. It stays on your computer. With [Higgsfield](generate.md) connected, its voices are in the same list for credits.
 - **Record** counts to three, then records your microphone while the picture plays. You see how loud you are before it starts. Space or **Stop** ends it, and you hear the take over the picture. **Keep** puts it on the timeline, **Again** starts over. Takes you do not keep stay in the list, also after VeeCut was closed in the middle of one. Turn **Hear the video** on only with headphones.
 
 Songs and sounds from the web show one word about their licence: Free, Credit (VeeCut keeps the line for your description) or Check. Point at one for the whole licence.
@@ -133,11 +133,11 @@ Each result shows its licence, author, length and why it is flagged, if it is. *
 
 **Media > Rights** lists every found file with its provider, licence, author and a button to open its page. **Approve rights** clears a flag. **Flag for review** adds one with your reason. Credit lines for the video description sit below, with **Copy credits**. The rules are in [Found footage and rights](recipes.md#found-footage-and-rights).
 
-**Media > Generate** makes pictures and video with your Higgsfield account, if you connect it. See [Pictures and video with Higgsfield](generate.md).
+**Media > Generate** makes pictures and video with your Higgsfield account, if you connect it. **Make a song** and **Make a sound** at the end of the Audio lists do the same for what you hear. See [Higgsfield](generate.md).
 
 ## Saving and earlier versions
 
-Studio saves as you work, and every way of closing it saves your last edit. It asks before it stops an export, a first cut, Add captions or an agent.
+Studio saves as you work, and every way of closing it saves your last edit, also words you are still typing. It asks before it stops anything that is running: an export, a first cut, Add captions, a recording, a request, a download or an agent.
 
 **Earlier versions** is in the menu of the project's name. VeeCut keeps the project's last 50 saves, yours and your agent's. Each shows the picture at your playhead as it was then, its age and what changed since. **Go back to this** is one step that Undo takes back.
 
@@ -145,7 +145,7 @@ Studio saves as you work, and every way of closing it saves your last edit. It a
 
 The box under the picture takes plain words, in English or Taglish: "cut the pauses and add captions", "gawing mas malaki ang captions". Cmd+K opens it, Enter sends, Shift+Enter starts a new line.
 
-- **Free, on this computer.** VeeCut does the common edits itself, at once, without an agent and without sending anything anywhere. The buttons in the box are the best next steps for this edit, or for the clip, title, sticker or effect you selected, and `/` shows all of them. Right-click one you never want for **Don't suggest this**. Captions need a speech model once; the box names its size and waits for your yes.
+- **Free, on this computer.** VeeCut does the common edits itself, at once, without an agent and without sending anything anywhere. The buttons in the box are the best next steps for this edit, or for the clip, title, sticker or effect you selected, and `/` shows all of them. The box also does what the buttons do: "undo", "split the clip here", "export the video". "Add a sticker" opens the stickers, and "make it better" gets you three things to try. When a word you name is said twice, it asks which one you mean. Right-click one you never want for **Don't suggest this**. Captions need a speech model once; the box names its size and waits for your yes.
 - **With an agent.** Everything else goes to the coding agent you connected. None is connected at first, and the box says so only when a request needs one. [Work with a coding agent](agents.md) explains how to connect one, what it gets and what it may do. The name at the lower right says who takes the words you typed, with the agent's model, effort and backup behind it.
 - **What it is about.** A request is about what is selected when you start typing. The crosses take that off. Type `@` for this moment, a clip, a caption, a text or a file by its name, or press the hand (P) and circle a spot, click a clip or drag along the times. Each gets a number in your words, such as "clip 1", and the same number on the timeline. A picture of a circled spot stays on your computer unless you share it.
 - **Speak it.** The microphone writes down what you say, on your computer, for you to read before you send it.
@@ -160,7 +160,7 @@ When a request, an agent or another program changes the open project, the timeli
 
 Press **Export** (Cmd+E), pick where the video goes, and press **Export** again.
 
-- **TikTok, Reels**, **YouTube**, **Feed** and **Square** show your own video in that shape. An edit with a size of its own has a card for that too. Only the exported copy changes.
+- **TikTok, Reels**, **YouTube**, **Feed** and **Square** show your own video in that shape. An edit with a size of its own has a card for that too. Only the exported copy changes, in the same way as from the menu of ratios: a screen recording stays whole, and captions and faces keep their place.
 - **Best quality** is the default. **Quick draft** is faster and softer, for checking the edit. **Sharp 4K** makes a larger file and takes longest; text gets sharper, and so does footage that was filmed in 4K.
 - The length and about how large the file will be stand at the bottom.
 - **Captions file** saves the captions as `.srt` or `.vtt`, for YouTube's own captions. **Cover picture** saves the moment you see as a `.jpg`. Drag below the picture to choose it. Both get the video's name. Turn **Video** off to save only them.

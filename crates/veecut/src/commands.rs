@@ -3,10 +3,11 @@
 //! Short edits load and save under the workspace lock. Media and look commands plan outside
 //! the lock, then apply guarded ops to the current revision without replacing other edits.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::io::{IsTerminal, Write as _};
+use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
@@ -15,6 +16,7 @@ use clap::{Args, Subcommand};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use veecut_engine::actions::{self, Inputs, Scene};
 pub(crate) use veecut_engine::agent::in_agent_run;
 use veecut_engine::agent::{self, AgentKind};
 use veecut_engine::config::{self, Config};
@@ -90,6 +92,26 @@ pub struct ProjectArg {
 
 #[derive(Args, Deserialize, JsonSchema, Default)]
 #[serde(default)]
+pub struct UndoArgs {
+    /// How many changes at once. Default: one.
+    #[arg(long, value_name = "N")]
+    pub times: Option<NonZeroUsize>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: ProjectArg,
+}
+
+impl From<ProjectArg> for UndoArgs {
+    fn from(project: ProjectArg) -> Self {
+        Self {
+            times: None,
+            project,
+        }
+    }
+}
+
+#[derive(Args, Deserialize, JsonSchema, Default)]
+#[serde(default)]
 pub struct EditArgs {
     /// Recordings, pictures, music, a narration or lines of text, or a folder with them (paths,
     /// or names in inbox/). Each gets its part in the edit. Default: the newest video in inbox/.
@@ -101,7 +123,7 @@ pub struct EditArgs {
     /// 9:16, 16:9, 4:5 or 1:1.
     #[arg(long)]
     pub aspect: Option<String>,
-    /// Cutaway footage and images.
+    /// Cutaway footage and images, or a folder of them.
     #[arg(long, num_args = 1..)]
     pub broll: Vec<PathBuf>,
     /// A song, or music VeeCut makes: calm, gentle, upbeat, arcade or "night forest". A vlog and a
@@ -109,7 +131,7 @@ pub struct EditArgs {
     #[arg(long)]
     pub music: Option<PathBuf>,
     /// Narration or a separate microphone recording. With --script, the name of the voice that
-    /// speaks it (see `veecut voices`).
+    /// speaks it (see `veecut voices`); one of Higgsfield costs credits.
     #[arg(long)]
     pub voice: Option<PathBuf>,
     /// Narration for an explainer or a documentary, as text or a path to a text file (inside the
@@ -156,11 +178,15 @@ pub struct EditArgs {
     #[serde(skip)]
     #[schemars(skip)]
     pub picture_style: Option<String>,
-    /// Accept the quoted picture cost without a terminal prompt.
-    #[arg(long, requires = "generate_pictures")]
+    /// Agree to the credits that pictures or a voice of Higgsfield cost without a terminal prompt.
+    #[arg(long)]
     #[serde(skip)]
     #[schemars(skip)]
     pub yes: bool,
+    /// With a script and a voice of Higgsfield: the credits the person agreed to. Leave it out to
+    /// get the price first.
+    #[arg(skip)]
+    pub credits: Option<f64>,
     /// Style the edit with an installed skill's look pack (`veecut skills list --installed`).
     #[arg(long)]
     pub skill: Option<String>,
@@ -284,6 +310,43 @@ impl NamedProject {
     pub fn arg(self) -> ProjectArg {
         ProjectArg {
             project: self.named.or(self.project.project),
+        }
+    }
+}
+
+/// `veecut status`.
+#[derive(Args, Default)]
+pub struct StatusCommand {
+    /// Also list the caption pages with their words. They are most of a long edit.
+    #[arg(long)]
+    captions: bool,
+    #[command(flatten)]
+    project: NamedProject,
+}
+
+impl StatusCommand {
+    pub fn args(self) -> StatusArgs {
+        StatusArgs {
+            captions: self.captions,
+            project: self.project.arg(),
+        }
+    }
+}
+
+#[derive(Deserialize, JsonSchema, Default)]
+#[serde(default)]
+pub struct StatusArgs {
+    /// Also list the caption pages with their words. They are most of a long edit.
+    pub captions: bool,
+    #[serde(flatten)]
+    pub project: ProjectArg,
+}
+
+impl From<ProjectArg> for StatusArgs {
+    fn from(project: ProjectArg) -> Self {
+        Self {
+            captions: false,
+            project,
         }
     }
 }
@@ -750,7 +813,7 @@ fn frame_output_path(ws: &Workspace, path: &Path) -> Result<PathBuf> {
 /// Seconds under which a sound without a role is taken for an effect, not for music.
 const SHORT_SOUND: f64 = 3.0;
 
-pub(crate) const APPROVAL_IS_HUMAN: &str = "Approving or unflagging footage is your decision: use Studio's Sources tab or run `veecut sources --approve` in a terminal.";
+pub(crate) const APPROVAL_IS_HUMAN: &str = "Approving or unflagging footage is your decision: use Studio's Media > Credits or run `veecut sources --approve` in a terminal.";
 
 /// Every asset's id and resolved file; asset paths are relative to the project folder or absolute.
 fn asset_files(dir: &Path, p: &Project) -> Result<Vec<(String, PathBuf)>> {
@@ -1124,8 +1187,15 @@ fn first_words(dir: &Path, project: &Project) -> Result<Transcript> {
 }
 
 fn project_transcript(dir: &Path, project: &Project) -> Result<Transcript> {
-    let transcript = first_words(dir, project)
-        .context("cannot read transcript.json; select a speech project, for example --project projects/my-edit/project.json")?;
+    let transcript = first_words(dir, project).map_err(|error| {
+        let missing = |cause: &std::io::Error| cause.kind() == std::io::ErrorKind::NotFound;
+        match error.chain().filter_map(|cause| cause.downcast_ref()).any(missing) {
+            true => anyhow!(
+                "Nobody has listened to this edit yet. `veecut captions --rebuild` writes down what is said."
+            ),
+            false => error.context("the words of this edit cannot be read"),
+        }
+    })?;
     if project.asset(&transcript.asset).is_none() {
         bail!(
             "transcript asset {:?} is not in this project; use a transcript recorded for this project's assets",
@@ -1203,9 +1273,7 @@ impl Ctx {
             Some(w) => w.to_path_buf(),
             None => std::env::current_dir()?,
         };
-        let ws = Workspace::open(&start).context(
-            "this folder is not a VeeCut workspace; run `veecut init` in your videos folder, or pass --workspace",
-        )?;
+        let ws = Workspace::open(&start)?;
         config::load_dotenv(&ws.root);
         Ok(Ctx { ws })
     }
@@ -1227,14 +1295,20 @@ impl Ctx {
         Ok((dir, project))
     }
 
-    /// Which project a command changed, when nobody named one and there are several.
+    /// Which project a command changed, when the command named none and there are several.
     pub(crate) fn unnamed(&self, arg: &ProjectArg, dir: &Path) -> String {
         let several = || self.ws.list_projects().is_ok_and(|all| all.len() > 1);
         if arg.project.is_some() || !several() {
             return String::new();
         }
         let slug = dir.file_name().unwrap_or_default().to_string_lossy();
-        format!("\nThis was {slug}, the project you worked on last.")
+        let which = match agent::run_project() {
+            Some(of_the_run) if resolved(&of_the_run).is_ok_and(|its| its == *dir) => {
+                "the project this request is about"
+            }
+            _ => "the project you worked on last",
+        };
+        format!("\nThis was {slug}, {which}.")
     }
 
     /// Rejects a newer format before a command starts downloads or rendering.
@@ -1303,6 +1377,25 @@ impl Ctx {
         self.find_input(path, Path::exists)
     }
 
+    /// A video or picture, or all of them in a folder, by the same names.
+    fn pictures(&self, path: &Path) -> Result<Vec<PathBuf>> {
+        let found = self.input_or_folder(path)?;
+        if !found.is_dir() {
+            return Ok(vec![found]);
+        }
+        let mut files = recipes::folder(&found, true)?;
+        files.retain(|file| {
+            let kind = media::kind_by_name(file);
+            matches!(kind, Some(AssetKind::Video | AssetKind::Image))
+        });
+        anyhow::ensure!(
+            !files.is_empty(),
+            "{} has no videos or pictures in it.",
+            path.display()
+        );
+        Ok(files)
+    }
+
     fn find_input(&self, path: &Path, fits: fn(&Path) -> bool) -> Result<PathBuf> {
         for candidate in [
             path.to_path_buf(),
@@ -1319,6 +1412,20 @@ impl Ctx {
         bail!("{} not found (also looked in inbox/)", path.display())
     }
 
+    /// `veecut edit`: what the voice of a script costs first, when it costs something.
+    pub fn edit_command(&self, mut args: EditArgs, progress: &mut dyn FnMut(&str)) -> Result<Out> {
+        if let Some(script) = &args.script {
+            let voice = args.voice.as_ref();
+            let mut script = Speak {
+                voice: voice.map(|name| name.to_string_lossy().into_owned()),
+                ..Speak::new(self.text_or_file(script.clone())?)
+            };
+            crate::speak_cmd::agree_to_price(&mut script, args.yes)?;
+            args.credits = script.credits;
+        }
+        self.edit(args, progress)
+    }
+
     pub fn edit(&self, args: EditArgs, progress: &mut dyn FnMut(&str)) -> Result<Out> {
         if args.generate_pictures && in_agent_run() {
             crate::generate_cmd::check_agent_may_spend(&Config::load()?)?;
@@ -1332,9 +1439,9 @@ impl Ctx {
         let files: Vec<PathBuf> = (args.files.iter())
             .map(|file| self.input_or_folder(file))
             .collect::<Result<_>>()?;
-        req.broll = (args.broll.iter())
-            .map(|file| self.input(file))
-            .collect::<Result<_>>()?;
+        for file in &args.broll {
+            req.broll.extend(self.pictures(file)?);
+        }
         if let Some(music) = &args.music {
             match (self.input(music), music.to_string_lossy().parse()) {
                 (Ok(file), _) => req.music = Some(file),
@@ -1351,6 +1458,7 @@ impl Ctx {
                 req.script = Some(Speak {
                     voice: voice.map(|name| name.to_string_lossy().into_owned()),
                     download: args.download,
+                    credits: args.credits,
                     ..Speak::new(self.text_or_file(script.clone())?)
                 });
             }
@@ -1619,7 +1727,7 @@ impl Ctx {
         };
         let slug = copy.file_name().unwrap_or_default().to_string_lossy();
         let mut text = format!(
-            "Copied to {}. Work on it with -p {slug}; the original is unchanged.",
+            "Copied to {}. `veecut do \"YOUR WISH\" -p {slug}` changes the copy; the original stays as it is.",
             rel(&self.ws, &copy)
         );
         let mut result = json!({ "project": rel(&self.ws, &copy), "slug": slug });
@@ -1690,11 +1798,11 @@ impl Ctx {
         ))
     }
 
-    pub fn status(&self, args: ProjectArg) -> Result<Out> {
-        if args.project.is_none() && self.ws.list_projects()?.is_empty() {
+    pub fn status(&self, args: StatusArgs) -> Result<Out> {
+        if args.project.project.is_none() && self.ws.list_projects()?.is_empty() {
             return self.first_steps();
         }
-        let (dir, p) = self.project(&args)?;
+        let (dir, p) = self.project(&args.project)?;
         let slug = dir
             .file_name()
             .unwrap_or_default()
@@ -1725,8 +1833,23 @@ impl Ctx {
                 t.kind,
                 t.items.len()
             );
-            if let (TrackKind::Captions, [first, .., last]) = (t.kind, t.items.as_slice()) {
+            // Words of captions would be most of the answer, and more than an agent can read at once.
+            let mut left_out = None;
+            if t.kind == TrackKind::Captions
+                && !args.captions
+                && let [first, .., last] = t.items.as_slice()
+            {
                 let _ = writeln!(text, "    {} to {}", first.id, last.id);
+                left_out = Some(format!(
+                    "{} caption pages, {} to {}: `veecut status --captions` lists them with their words",
+                    t.items.len(),
+                    first.id,
+                    last.id
+                ));
+            } else if t.kind == TrackKind::Captions {
+                for item in &t.items {
+                    let _ = writeln!(text, "    {}", item_line(&p, item));
+                }
             } else {
                 for item in t.items.iter().take(STATUS_ITEMS) {
                     let _ = writeln!(text, "    {}", item_line(&p, item));
@@ -1735,8 +1858,13 @@ impl Ctx {
                     let _ = writeln!(text, "    {more} more in `veecut status --json`");
                 }
             }
-            let items: Vec<Value> = t
-                .items
+            let listed = if left_out.is_some() {
+                &[][..]
+            } else {
+                &t.items[..]
+            };
+            let ms = |seconds: f64| (seconds * 1000.0).round() / 1000.0;
+            let items: Vec<Value> = listed
                 .iter()
                 .map(|i| {
                     let what = match &i.body {
@@ -1749,10 +1877,14 @@ impl Ctx {
                         ItemBody::Shape(shape) => json!({ "type": "shape", "kind": shape.kind }),
                         ItemBody::Adjust(_) => json!({ "type": "adjust" }),
                     };
-                    json!({ "id": i.id, "start": i.start, "duration": i.duration, "item": what })
+                    json!({ "id": i.id, "start": ms(i.start), "duration": ms(i.duration), "item": what })
                 })
                 .collect();
-            tracks.push(json!({ "id": t.id, "kind": t.kind, "name": t.name, "muted": t.muted, "hidden": t.hidden, "items": items }));
+            let mut track = json!({ "id": t.id, "kind": t.kind, "name": t.name, "muted": t.muted, "hidden": t.hidden, "items": items });
+            if let Some(left_out) = left_out {
+                track["left_out"] = left_out.into();
+            }
+            tracks.push(track);
         }
         let covering = covering(&p);
         for on in &covering {
@@ -1834,8 +1966,19 @@ impl Ctx {
         if let Some(line) = line {
             let _ = writeln!(text, "  {line}");
         }
+        let (projects, more_projects) = self.ws.named_projects()?;
+        if projects.len() > 1 {
+            let others = projects.iter().filter(|other| other.project != slug);
+            let others: Vec<String> = others.map(ToString::to_string).collect();
+            let more = match more_projects {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            let _ = writeln!(text, "  other projects: {}{more}", others.join(", "));
+        }
         let _ = write!(text, "  folder {}", rel(&self.ws, &dir));
         let json = json!({
+            "projects": projects, "more_projects": more_projects,
             "waiting": waiting,
             "project": rel(&self.ws, &dir), "name": p.name, "kind": p.kind, "canvas": p.canvas, "duration": p.duration(),
             "look": p.look, "captions": p.captions, "audio": p.audio, "assets": assets, "tracks": tracks,
@@ -1917,36 +2060,28 @@ impl Ctx {
                 serde_json::to_value(&t)?,
             ));
         }
-        let mut mapped = vec![None; t.words.len()];
-        for word in t.placed_words(&p) {
-            if let Some(slot) = word
-                .id
-                .strip_prefix('w')
-                .and_then(|id| id.parse::<usize>().ok())
-                .and_then(|index| mapped.get_mut(index))
-            {
-                slot.get_or_insert((word.timeline_start, word.timeline_end));
-            }
-        }
         let mut text =
             String::from("timeline_start  timeline_end  source_start  source_end  sentence\n");
         let mut rows = Vec::new();
-        for s in t.sentences() {
-            let start = mapped[s.first].map(|(start, _)| start);
-            let end = mapped[s.end_word - 1].map(|(_, end)| end);
+        // The whole recording also has the words that were cut out of a sentence.
+        let recorded = args.source.then(|| t.sentences());
+        for (at, mut s) in t.as_edited(&p).into_iter().enumerate() {
+            if let Some(recorded) = &recorded {
+                s.text.clone_from(&recorded[at].text);
+            }
+            let (start, end) = s.timeline.unzip();
             let _ = writeln!(
                 text,
                 "{:>14}  {:>12}  {:>12}  {:>10}  {}",
                 start.map(time_ms).unwrap_or_else(|| "(cut)".into()),
                 end.map(time_ms).unwrap_or_else(|| "(cut)".into()),
-                time_ms(s.start),
-                time_ms(s.end),
+                time_ms(s.source.0),
+                time_ms(s.source.1),
                 s.text
             );
             rows.push(json!({
                 "timeline_start": start, "timeline_end": end,
-                "source_start": (s.start * 1000.0).round() / 1000.0,
-                "source_end": (s.end * 1000.0).round() / 1000.0,
+                "source_start": s.source.0, "source_end": s.source.1,
                 "text": s.text
             }));
         }
@@ -2081,6 +2216,8 @@ impl Ctx {
                     asset_files(&dir, p)?
                 };
                 let done = ops::apply_all(p, &list).map_err(known)?;
+                let touched: Vec<String> = done.iter().flat_map(|d| d.items.clone()).collect();
+                ops::check_starts(&before, p, &touched)?;
                 check_rights(&dir, &before.sources, &files, &list, p)?;
                 if in_agent_run() {
                     let had: Vec<PathBuf> = before.assets.iter().map(|a| a.path.clone()).collect();
@@ -2135,6 +2272,18 @@ impl Ctx {
                 None => writeln!(text, " Give them different times, or take one off."),
             };
         }
+        let black = ops::without_picture(&after);
+        if !before.main().items.is_empty() && after.main().items.is_empty() {
+            let _ = writeln!(
+                text,
+                "No clip is left on the main track. `veecut undo` brings back what was there."
+            );
+        } else if black > ops::without_picture(&before).max(0.0) + 0.05 {
+            let _ = writeln!(
+                text,
+                "The video is {duration:.1} s long now, and the last {black:.1} s have no picture."
+            );
+        }
         let mut graphics = Graphics::new();
         graphics.load_project_fonts(&after, &dir);
         let news = graphics::caption_news(&mut graphics, &before, &after, 3);
@@ -2150,27 +2299,36 @@ impl Ctx {
         Ok(Out::new(
             text,
             json!({ "applied": done, "duration": duration, "changed": true,
-                "caption_layout": layout, "covered_faces": covered, "covered_texts": covered_texts }),
+                "without_picture": black.max(0.0), "caption_layout": layout, "covered_faces": covered, "covered_texts": covered_texts }),
         ))
     }
 
     /// Recovery must resolve the folder without parsing the damaged current project.
-    pub fn undo(&self, args: ProjectArg, redo: bool) -> Result<Out> {
-        let dir = self.ws.resolve_project(args.project.as_deref())?;
-        let p = if redo {
-            self.ws.redo(&dir)
-        } else {
-            self.ws.undo(&dir)
+    pub fn undo(&self, args: UndoArgs, redo: bool) -> Result<Out> {
+        let dir = self.ws.resolve_project(args.project.project.as_deref())?;
+        let step = || match redo {
+            true => self.ws.redo(&dir),
+            false => self.ws.undo(&dir),
+        };
+        let mut p = step().map_err(project_error)?;
+        let mut done = 1;
+        while done < args.times.map_or(1, NonZeroUsize::get) {
+            // Fewer changes than asked for are all of them.
+            let Ok(next) = step() else { break };
+            (p, done) = (next, done + 1);
         }
-        .map_err(project_error)?;
         let word = if redo { "Redid" } else { "Undid" };
+        let which = match done {
+            1 => "the last change".to_owned(),
+            done => format!("the last {done} changes"),
+        };
         Ok(Out::new(
             format!(
-                "{word} the last change; the project is {:.1} s long.{}",
+                "{word} {which}; the project is {:.1} s long.{}",
                 p.duration(),
-                self.unnamed(&args, &dir)
+                self.unnamed(&args.project, &dir)
             ),
-            json!({ "duration": p.duration() }),
+            json!({ "duration": p.duration(), "changes": done }),
         ))
     }
 
@@ -2369,18 +2527,18 @@ impl Ctx {
             .to_string_lossy()
             .to_string();
         let mut suffix = String::new();
+        let mut canvas = p.canvas.clone();
         if let Some(a) = &args.aspect {
-            let c = aspect_of(a)?;
-            suffix = format!("-{}", c.aspect_name().replace(':', "x"));
-            p.canvas.width = c.width;
-            p.canvas.height = c.height;
+            let shape = aspect_of(a)?;
+            suffix = format!("-{}", shape.aspect_name().replace(':', "x"));
+            (canvas.width, canvas.height) = (shape.width, shape.height);
         }
         let quality = if args.final_ {
             Quality::Final
         } else {
             Quality::Draft
         };
-        let mut opts = RenderOptions::for_canvas(&p.canvas, quality);
+        let mut opts = RenderOptions::for_canvas(&canvas, quality);
         opts.replace_existing = range.is_none() && (args.final_ || args.out.is_some());
         opts.range = range;
         if range.is_some() {
@@ -2440,6 +2598,23 @@ impl Ctx {
                 out.display()
             );
         }
+        let mut warnings = Vec::new();
+        if (p.canvas.width, p.canvas.height) != (canvas.width, canvas.height) {
+            // A copy, changed like asking for that shape changes it: a screen stays whole, faces and
+            // captions keep their place.
+            let scene = Scene {
+                ws: &self.ws,
+                project: &p,
+                file: &dir.join(PROJECT_FILE),
+                at: 0.0,
+                selection: &[],
+            };
+            let inputs = Inputs::from([("shape".to_string(), canvas.aspect_name())]);
+            let stop = Default::default();
+            let done = actions::run("change_shape", &inputs, &scene, progress, &stop)?;
+            warnings = done.warnings;
+            p = done.project;
+        }
         let mut last = -1.0;
         let report = render::export(&p, &dir, &out, &opts, &mut |pr| {
             if pr.total > 0.0 && pr.done - last >= pr.total / 10.0 {
@@ -2461,7 +2636,7 @@ impl Ctx {
             "{path} ({:.1} s, {}x{}) in {:.1} s.",
             report.duration, report.width, report.height, report.seconds_taken
         );
-        for problem in &check.problems {
+        for problem in warnings.iter().chain(&check.problems) {
             let _ = write!(text, "\nCheck: {problem}");
         }
         Ok(Out::new(
@@ -2866,14 +3041,14 @@ impl Ctx {
         };
         // Without this the agent's own veecut commands edit the most recently changed project,
         // which after a copy or another edit is not necessarily the one asked for.
-        let scoped;
-        let prompt = match args.project.project {
-            Some(_) => {
-                let (dir, _) = self.project(&args.project)?;
-                scoped = project_prompt(&dir, prompt);
-                scoped.as_str()
-            }
-            None => prompt,
+        let project = match args.project.project {
+            Some(_) => Some(self.project(&args.project)?.0),
+            None => None,
+        };
+        let scoped = project.as_ref().map(|dir| project_prompt(dir, prompt));
+        let request = agent::Request {
+            prompt: scoped.as_deref().unwrap_or(prompt),
+            project: project.as_deref(),
         };
         let saved = config.agent_selection(kind);
         let selection = agent::Selection {
@@ -2892,6 +3067,12 @@ impl Ctx {
         } else {
             config.agent.fallback_for(kind)
         };
+        // To say afterwards what the agent changed and how to take all of it back.
+        let mut before = Vec::new();
+        for (slug, dir) in self.ws.list_projects()? {
+            let file = std::fs::read(dir.join(PROJECT_FILE))?;
+            before.push((slug, dir, file));
+        }
         let stop = agent::Stop::default();
         let signal_stop = stop.clone();
         ctrlc::set_handler(move || signal_stop.stop()).context("installing agent stop handler")?;
@@ -2911,7 +3092,7 @@ impl Ctx {
         let outcome = agent::run_with_fallback(
             &self.ws,
             kind,
-            prompt,
+            request,
             &selection,
             &fallback,
             &stop,
@@ -2989,17 +3170,38 @@ impl Ctx {
             }
             agent::Outcome::Stopped => true,
         };
-        if !switched.is_empty() {
+        let model = usage.as_ref().and_then(|usage| usage.model.clone());
+        if let Some(model) = &model {
+            line = format!("{} ({model}): {line}", current.label());
+        } else if !switched.is_empty() {
             line = format!("{}: {line}", current.label());
         }
         if stopped {
             line = format!("Stopped. {line}");
         }
+        let mut changes = Vec::new();
+        for (slug, dir, file) in &before {
+            // A project that is gone now, or a version that is, has no way back.
+            let Ok(Some(undos @ 1..)) = self.ws.undos_to(dir, file) else {
+                continue;
+            };
+            let _ = match undos {
+                1 => write!(
+                    line,
+                    "\n1 change to {slug}. `veecut undo -p {slug}` takes it back."
+                ),
+                n => write!(
+                    line,
+                    "\n{n} changes to {slug}. `veecut undo --times {n} -p {slug}` takes them all back."
+                ),
+            };
+            changes.push(json!({ "project": slug, "undos": undos }));
+        }
         let usage = usage_json(usage.as_ref(), seconds);
-        Ok(Out::new(
-            line,
-            agent_json(current, &answer, &switched, usage, stopped),
-        ))
+        let mut json = agent_json(current, &answer, &switched, usage, stopped);
+        json["model"] = json!(model);
+        json["changes"] = json!(changes);
+        Ok(Out::new(line, json))
     }
 
     /// `veecut sample`: the sample recording for a first edit without footage of your own.
@@ -3048,6 +3250,17 @@ pub fn init(dir: Option<&Path>) -> Result<Out> {
         ws.root.display()
     );
     Ok(Out::new(text, json!({ "root": ws.root })))
+}
+
+/// Fetches ffmpeg for VeeCut unless one that works is here.
+pub fn fetch_ffmpeg(progress: &mut dyn FnMut(&str)) -> Result<()> {
+    if media::ffmpeg().is_ok() && media::ffprobe().is_ok() {
+        return Ok(());
+    }
+    if in_agent_run() {
+        bail!("Ask the person to run `veecut doctor --ffmpeg`: it downloads a program.");
+    }
+    veecut_engine::ffmpeg::fetch(progress, &Default::default())
 }
 
 pub fn doctor(workspace: Option<&Path>) -> Result<Out> {
@@ -3779,7 +3992,8 @@ fn progress(replies: &mut dyn std::io::Write, open_line: &mut bool, text: &str) 
 /// fails.
 #[derive(Default)]
 struct Steps {
-    shown: HashSet<String>,
+    /// The label each step started with: "Making the change" failed, not "Made the change".
+    shown: HashMap<String, String>,
     failed: HashSet<String>,
 }
 
@@ -3787,11 +4001,15 @@ impl Steps {
     /// What to print for this report of a step, if anything new.
     fn lines(&mut self, id: &str, label: &str, detail: &str, ok: Option<bool>) -> Option<String> {
         let mut lines = Vec::new();
-        if self.shown.insert(id.to_string()) {
+        let label = self.shown.entry(id.to_string()).or_insert_with(|| {
             lines.push(format!("  - {label}"));
-        }
+            label.to_string()
+        });
         if ok == Some(false) && self.failed.insert(id.to_string()) {
-            let why = detail.lines().next().unwrap_or_default();
+            // Claude Code puts the exit code on a line before what the command said.
+            let said = detail.lines().find(|line| !line.starts_with("Exit code "));
+            let why = said.or(detail.lines().next()).unwrap_or_default();
+            let why = why.strip_prefix("error: ").unwrap_or(why);
             let why: String = why.chars().take(160).collect();
             lines.push(if why.is_empty() {
                 format!("  ! {label} failed")
@@ -4058,7 +4276,7 @@ pub(crate) mod tests {
         ] {
             std::fs::write(out.join(file), []).unwrap();
         }
-        let result = ctx.status(ProjectArg::default()).unwrap();
+        let result = ctx.status(StatusArgs::default()).unwrap();
         let relative = |name: &str| rel(&ctx.ws, &out.join(name));
         assert_eq!(
             result.json["drafts"],
@@ -4092,7 +4310,7 @@ pub(crate) mod tests {
         };
         project.cameras.insert(id, camera);
         project.save(&file).unwrap();
-        let status = ctx.status(ProjectArg::default()).unwrap();
+        let status = ctx.status(StatusArgs::default()).unwrap();
         assert_eq!(status.json["assets"][0]["offset"], json!(-1.3));
         assert!(status.text.contains("offset -1.30 s"), "{}", status.text);
     }
@@ -4122,7 +4340,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         std::fs::write(&file, b"{").unwrap();
-        let error = ctx.status(ProjectArg::default()).err().unwrap();
+        let error = ctx.status(StatusArgs::default()).err().unwrap();
         let error = format!("{error:#}");
         // Named by its folder, not its whole path: a temp folder is spelled differently once
         // resolved (`/private/var` on macOS, a short name on Windows).
@@ -4137,7 +4355,7 @@ pub(crate) mod tests {
         }
         let other = Path::new("projects").join("older").display().to_string();
         assert!(!error.contains(&other), "{error}");
-        ctx.undo(ProjectArg::default(), false).unwrap();
+        ctx.undo(UndoArgs::default(), false).unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), before);
         assert_eq!(std::fs::read(older_file).unwrap(), before);
     }
@@ -4406,7 +4624,7 @@ pub(crate) mod tests {
         ] {
             std::fs::write(ctx.ws.inbox().join(name), "x").unwrap();
         }
-        let status = ctx.status(ProjectArg::default()).unwrap();
+        let status = ctx.status(StatusArgs::default()).unwrap();
         for shown in [
             "clip-1 0:00.0-0:04.0 speech.mp4 from 0:00.0, volume 0.25",
             "clip-2 0:04.0-0:10.0 speech.mp4 from 0:04.0, muted",
@@ -4425,7 +4643,7 @@ pub(crate) mod tests {
         // What an edit uses no longer waits.
         project.assets[0].path = ctx.ws.inbox().join("take 2.mp4");
         project.save(&dir.join(PROJECT_FILE)).unwrap();
-        let status = ctx.status(ProjectArg::default()).unwrap();
+        let status = ctx.status(StatusArgs::default()).unwrap();
         assert_eq!(
             status.json["waiting"],
             json!(["inbox/trip/a.jpg", "inbox/trip/b.mov"])
@@ -4458,7 +4676,7 @@ pub(crate) mod tests {
         let over = ops(json!([picture("one", 1.0, json!({}))]));
         ops::apply_all(&mut project, &over).unwrap();
         project.save(&file).unwrap();
-        let status = ctx.status(ProjectArg::default()).unwrap();
+        let status = ctx.status(StatusArgs::default()).unwrap();
         assert_eq!(status.json["covering"], json!([]));
 
         let more = ops(json!([
@@ -4469,7 +4687,7 @@ pub(crate) mod tests {
         ]));
         ops::apply_all(&mut project, &more).unwrap();
         project.save(&file).unwrap();
-        let status = ctx.status(ProjectArg::default()).unwrap();
+        let status = ctx.status(StatusArgs::default()).unwrap();
         let covering = &status.json["covering"];
         assert_eq!(covering.as_array().unwrap().len(), 1, "{covering}");
         assert_eq!(covering[0]["files"], json!(["one.png"]));
@@ -4559,7 +4777,7 @@ pub(crate) mod tests {
         let ctx = Ctx {
             ws: Workspace::init(temp.path()).unwrap(),
         };
-        let status = || ctx.status(ProjectArg::default()).unwrap();
+        let status = || ctx.status(StatusArgs::default()).unwrap();
         assert!(status().text.contains("veecut sample"), "{}", status().text);
         let trip = ctx.ws.inbox().join("our trip");
         std::fs::create_dir_all(&trip).unwrap();
@@ -4573,7 +4791,7 @@ pub(crate) mod tests {
         let named = ProjectArg {
             project: Some("nope".into()),
         };
-        assert!(ctx.status(named).is_err());
+        assert!(ctx.status(named.into()).is_err());
     }
 
     #[test]
@@ -4808,11 +5026,119 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn status_leaves_the_words_of_captions_out_until_somebody_asks() {
+        let (_temp, ctx, _dir) = speech_project();
+        let page = |n: usize| {
+            json!({"op": "add_item", "track": "captions", "item": {"id": format!("cap-{n}"),
+                "type": "caption", "start": n as f64, "duration": 1.0,
+                "words": [{"text": format!("word{n}"), "start": 0.0, "end": 1.0}]}})
+        };
+        let pages: Vec<Value> = (1..=3).map(page).collect();
+        ctx.apply_ops(&json!(pages).to_string(), &Default::default())
+            .unwrap();
+        let status = |captions| {
+            let args = StatusArgs {
+                captions,
+                ..Default::default()
+            };
+            let out = ctx.status(args).unwrap();
+            let tracks = out.json["tracks"].as_array().unwrap().clone();
+            let captions = tracks.into_iter().find(|t| t["kind"] == "captions");
+            (out.text, captions.unwrap())
+        };
+        let (text, track) = status(false);
+        assert!(
+            text.contains("cap-1 to cap-3") && !text.contains("word2"),
+            "{text}"
+        );
+        assert_eq!(track["items"], json!([]));
+        assert!(
+            track["left_out"]
+                .as_str()
+                .unwrap()
+                .starts_with("3 caption pages")
+        );
+        let (text, track) = status(true);
+        assert!(text.contains("cap-2 0:02.0-0:03.0 \"word2\""), "{text}");
+        assert_eq!(track["items"][1]["item"]["words"], "word2");
+        assert!(track.get("left_out").is_none());
+    }
+
+    #[test]
+    fn a_whole_request_is_taken_back_with_one_undo() {
+        let (_temp, ctx, dir) = speech_project();
+        let file = dir.join(PROJECT_FILE);
+        let before = std::fs::read(&file).unwrap();
+        assert_eq!(ctx.ws.undos_to(&dir, &before).unwrap(), Some(0));
+        for volume in [0.5, 0.6, 0.7] {
+            let op = json!({"op": "patch", "item": "clip-1", "patch": {"volume": volume}});
+            ctx.apply_ops(&op.to_string(), &Default::default()).unwrap();
+        }
+        assert_eq!(ctx.ws.undos_to(&dir, &before).unwrap(), Some(3));
+        assert_eq!(ctx.ws.undos_to(&dir, b"another").unwrap(), None);
+        let undo = |times| UndoArgs {
+            times: NonZeroUsize::new(times),
+            ..Default::default()
+        };
+        let out = ctx.undo(undo(3), false).unwrap();
+        assert!(out.text.contains("the last 3 changes"), "{}", out.text);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        // As many as there are.
+        assert_eq!(ctx.undo(undo(9), true).unwrap().json["changes"], 3);
+    }
+
+    /// The sample is one clip of 10 s.
+    #[test]
+    fn ops_put_nothing_behind_the_end_and_say_when_the_picture_is_gone() {
+        let (_temp, ctx, _dir) = speech_project();
+        let run = |ops: Value| ctx.apply_ops(&ops.to_string(), &Default::default());
+        let text =
+            |start: f64| json!({"op": "add_text", "text": "Hi", "start": start, "duration": 3.0});
+        let clip = |start: f64| json!({"op": "add_clip", "asset": "speech", "track": "broll", "start": start, "duration": 2.0});
+        let inside = run(json!([text(1.0)])).unwrap();
+        assert_eq!(inside.json["without_picture"], 0.0);
+        let page = json!({"op": "add_item", "track": "captions", "item": {"id": "cap-1",
+            "type": "caption", "start": 60.0, "duration": 1.0,
+            "words": [{"text": "so", "start": 0.0, "end": 1.0}]}});
+        for behind in [
+            json!([text(500.0)]),
+            json!([clip(12.0)]),
+            json!([page]),
+            json!([{"op": "move", "item": "text-1", "start": 30.0}]),
+            json!([{"op": "patch", "item": "text-1", "patch": {"start": 30.0}}]),
+            // The first follows the video, the second does not follow the first.
+            json!([text(10.0), text(20.0)]),
+        ] {
+            let error = run(behind).err().unwrap().to_string();
+            assert!(error.contains("past the end of the video"), "{error}");
+        }
+        // One after the other is what an end card and a longer ending are made of.
+        let longer = run(json!([clip(10.0), text(12.0)])).unwrap();
+        assert_eq!(longer.json["without_picture"], 3.0);
+        assert!(
+            longer
+                .text
+                .contains("15.0 s long now, and the last 3.0 s have no picture"),
+            "{}",
+            longer.text
+        );
+        let same = run(json!([{"op": "patch", "item": "clip-1", "patch": {"volume": 0.5}}]));
+        assert!(!same.unwrap().text.contains("no picture"));
+
+        let gone = run(json!([{"op": "cut_range", "from": 0.0, "to": 9999.0}])).unwrap();
+        assert!(gone.text.contains("No clip is left"), "{}", gone.text);
+        // Text on a plain ground needs no picture and has no end yet.
+        let card = run(json!([text(0.0), text(5.0)])).unwrap();
+        assert!(!card.text.contains("no picture"), "{}", card.text);
+    }
+
+    #[test]
     fn a_wrong_op_says_where_the_right_ones_are() {
         let (_temp, ctx, _dir) = speech_project();
         for wrong in [
             json!([{"op": "set_caption_style", "size": 0.06}]),
             json!([{"op": "patch", "item": "clip-1", "patch": {"loudness": 2}}]),
+            json!([{"op": "set", "path": "/captions/sise", "value": 0.08}]),
         ] {
             let error = ctx.apply_ops(&wrong.to_string(), &Default::default());
             let error = format!("{:#}", error.err().unwrap());
@@ -4888,14 +5214,14 @@ pub(crate) mod tests {
             let marker = r#"{"op":"add_marker","at":1,"note":"recover me"}"#;
             ctx.apply_ops(marker, &project).unwrap();
             std::fs::write(&file, b"{").unwrap();
-            ctx.undo(project.clone(), false).unwrap();
+            ctx.undo(project.clone().into(), false).unwrap();
             assert_eq!(std::fs::read(&file).unwrap(), before);
 
             ctx.apply_ops(marker, &project).unwrap();
             let changed = std::fs::read(&file).unwrap();
-            ctx.undo(project.clone(), false).unwrap();
+            ctx.undo(project.clone().into(), false).unwrap();
             std::fs::write(&file, b"{").unwrap();
-            ctx.undo(project, true).unwrap();
+            ctx.undo(project.into(), true).unwrap();
             assert_eq!(std::fs::read(&file).unwrap(), changed);
         }
     }
@@ -4937,7 +5263,7 @@ pub(crate) mod tests {
         let result = ctx.render(args(None), &mut |_| {}).unwrap();
         let section = out.join(format!("{slug}-v4-1x1-section.mp4"));
         assert!(section.is_file());
-        let status = ctx.status(ProjectArg::default()).unwrap();
+        let status = ctx.status(StatusArgs::default()).unwrap();
         assert_eq!(result.json["path"], status.json["sections"][1]);
         assert_eq!(
             ctx.ws.root.join(result.json["path"].as_str().unwrap()),
@@ -5104,7 +5430,7 @@ pub(crate) mod tests {
             (1, 1)
         );
 
-        ctx.undo(ProjectArg::default(), false).unwrap();
+        ctx.undo(UndoArgs::default(), false).unwrap();
         assert_eq!(srt().matches("Howdy,").count(), 1);
         let replaced = rebuild(false).unwrap();
         assert_eq!(counts(&replaced), [4, 1, 0]);
@@ -5158,6 +5484,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_transcript_reads_like_the_edit_and_with_source_like_the_recording() {
+        let (_temp, ctx, dir) = speech_project();
+        let path = dir.join(PROJECT_FILE);
+        let mut project = Project::load(&path).unwrap();
+        // "Hello," and "Keep." go.
+        for (from, to) in [(2.9, 3.6), (1.0, 1.48)] {
+            ops::apply(&mut project, &Op::CutRange { from, to }).unwrap();
+        }
+        project.save(&path).unwrap();
+        let read = |source: bool| {
+            let args = TranscriptArgs {
+                source,
+                ..Default::default()
+            };
+            ctx.transcript(args).unwrap().json["sentences"].clone()
+        };
+        let edit = read(false);
+        assert_eq!(edit[0]["text"], "there.");
+        assert_eq!(edit[0]["timeline_start"], 1.02);
+        assert_eq!(edit[1]["text"], "Keep.");
+        assert!(edit[1]["timeline_start"].is_null());
+        assert_eq!(read(true)[0]["text"], "Hello, there.");
+    }
+
+    #[test]
     fn phrase_commands_reject_missing_or_unrelated_transcripts_without_saving() {
         let (_temp, ctx, dir) = speech_project();
         let mut transcript = Transcript::load(&dir.join("transcript.json")).unwrap();
@@ -5180,10 +5531,7 @@ pub(crate) mod tests {
         )
         .unwrap_err()
         .to_string();
-        assert!(
-            error.contains("--project projects/my-edit/project.json"),
-            "{error}"
-        );
+        assert!(error.contains("`veecut captions --rebuild`"), "{error}");
     }
 
     #[test]
@@ -5314,6 +5662,12 @@ pub(crate) mod tests {
         assert!(failed.contains("veecut ops") && failed.contains("no item clip-9"));
         assert!(!failed.contains("more detail"));
         assert_eq!(steps.lines("b", "veecut ops", "again", Some(false)), None);
+        steps.lines("c", "Making the change", "", None);
+        let said = "Exit code 1\nerror: there is no clip-9";
+        let failed = steps.lines("c", "Made the change", said, Some(false));
+        let failed = failed.unwrap();
+        assert!(failed.contains("Making the change") && failed.contains("there is no clip-9"));
+        assert!(!failed.contains("Exit code"), "{failed}");
     }
 
     #[test]
@@ -5409,7 +5763,7 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let error = agent_command(Some(empty.path()), run, false).err().unwrap();
-        assert!(format!("{error:#}").contains("not a VeeCut workspace"));
+        assert!(format!("{error:#}").contains("not inside a VeeCut workspace"));
     }
 
     #[test]
@@ -5640,7 +5994,7 @@ pub(crate) mod tests {
         assert_eq!(after.captions, original.captions);
         assert_eq!(after.style, original.style);
         let state =
-            || ctx.status(ProjectArg::default()).unwrap().json["style_parts"]["canvas"].clone();
+            || ctx.status(StatusArgs::default()).unwrap().json["style_parts"]["canvas"].clone();
         assert_eq!(state()["id"], "local/parts");
         assert_eq!(state()["state"], "current");
         assert_eq!(
@@ -5652,7 +6006,7 @@ pub(crate) mod tests {
         std::fs::rename(&skill, skill.with_file_name("moved")).unwrap();
         assert_eq!(state()["state"], "missing");
         assert_eq!(Project::load(&file).unwrap(), after);
-        ctx.undo(ProjectArg::default(), false).unwrap();
+        ctx.undo(UndoArgs::default(), false).unwrap();
         assert_eq!(before, std::fs::read(&file).unwrap());
     }
 
@@ -5865,7 +6219,7 @@ fill = "#FFFFEE"
             "{}",
             after.captions.size
         );
-        ctx.undo(project.clone(), false).unwrap();
+        ctx.undo(project.clone().into(), false).unwrap();
         assert_eq!(before, std::fs::read(&file).unwrap());
         let listed = skills(
             Some(root.as_path()),

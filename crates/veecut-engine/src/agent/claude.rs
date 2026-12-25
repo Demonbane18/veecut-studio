@@ -98,7 +98,7 @@ fn argv(selection: &Selection) -> Vec<String> {
         "--allowedTools",
         &allowed,
         "--disallowedTools",
-        "Read(./.env),Read(./.env.*)",
+        "Read(./.env),Read(./.env.*),Monitor,ScheduleWakeup,CronCreate",
     ]);
     add(SPEC.lean_args);
     if let Some(model) = model {
@@ -137,9 +137,17 @@ fn prepare(argv: &mut Vec<String>, root: &Path) {
     }
 }
 
-/// Claude's auto-memory is switched off so no per-user memory enters the prompt.
+/// Claude's auto-memory is switched off so no per-user memory enters the prompt. A first cut can
+/// take many minutes. Claude puts a command into the background after two, and ends the turn of a
+/// `-p` run with "it is still running", so here it waits for up to an hour.
 fn env(_: &Path) -> Vec<(&'static str, String)> {
-    vec![("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1".into())]
+    const HOUR: &str = "3600000";
+    vec![
+        ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1".into()),
+        ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1".into()),
+        ("BASH_DEFAULT_TIMEOUT_MS", HOUR.into()),
+        ("BASH_MAX_TIMEOUT_MS", HOUR.into()),
+    ]
 }
 
 /// `claude auth status` prints JSON with `loggedIn`.
@@ -191,7 +199,7 @@ mod tests {
                 "--allowedTools",
                 ALLOWED,
                 "--disallowedTools",
-                "Read(./.env),Read(./.env.*)",
+                "Read(./.env),Read(./.env.*),Monitor,ScheduleWakeup,CronCreate",
                 "--setting-sources",
                 "project,local",
                 "--strict-mcp-config",
@@ -216,7 +224,7 @@ mod tests {
                 "--allowedTools",
                 ALLOWED,
                 "--disallowedTools",
-                "Read(./.env),Read(./.env.*)",
+                "Read(./.env),Read(./.env.*),Monitor,ScheduleWakeup,CronCreate",
                 "--setting-sources",
                 "project,local",
                 "--strict-mcp-config",
@@ -269,7 +277,7 @@ mod tests {
                 "--allowedTools",
                 &format!("{ALLOWED},Workflow"),
                 "--disallowedTools",
-                "Read(./.env),Read(./.env.*)",
+                "Read(./.env),Read(./.env.*),Monitor,ScheduleWakeup,CronCreate",
                 "--setting-sources",
                 "project,local",
                 "--strict-mcp-config",

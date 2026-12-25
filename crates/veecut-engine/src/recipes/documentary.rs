@@ -428,6 +428,9 @@ fn grade_for(words: &[&str], shot: usize, is_image: bool) -> Treatment {
     }
 }
 
+/// A picture that is no lighter than this in all but a twentieth of it was taken at night.
+const NIGHT: f32 = 0.12;
+
 /// The grade for a picture that is no lighter than `light` in all but a twentieth of it. A look over
 /// a photo of the night leaves nothing to see, so that keeps its own colors, and its shadows open
 /// up. A spacecraft before black space is light enough.
@@ -441,7 +444,7 @@ fn lit_grade(grade: Treatment, light: f32) -> (Treatment, Option<Tune>) {
         brightness: 0.35,
         ..Tune::default()
     };
-    (own, (light < 0.12).then_some(open))
+    (own, (light < NIGHT).then_some(open))
 }
 
 /// How a picture comes in: tiles for the very first frame and every third run, a double
@@ -839,7 +842,7 @@ struct Material {
     duration: f64,
     next_in: f64,
     uses: usize,
-    /// See [`light_at`], once it was measured.
+    /// How light a still is, see [`light_at`].
     light: Option<f32>,
 }
 
@@ -1022,7 +1025,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
     let mut materials: Vec<Material> = Vec::new();
     for file in &job.req.broll {
         let id = job.ws.add_asset(&mut p, &dir, file, AssetRole::Broll)?;
-        materials.push(material(&p, &id));
+        materials.push(material(&p, &dir, &id));
     }
     let user_files = materials.len();
     let make_pictures = job.req.picture_style.is_some();
@@ -1103,7 +1106,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
                         line.text,
                     ));
                     let index = materials.len();
-                    materials.push(material(&p, &id));
+                    materials.push(material(&p, &dir, &id));
                     index
                 })
             })
@@ -1207,13 +1210,9 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
             last_whip = beat.start;
         }
         let path = p.asset_path(&dir, p.asset(&m.asset).expect("material asset"));
-        // A still is as light in every shot of it.
-        let light = match m.light.filter(|_| m.is_image) {
-            Some(light) => light,
-            None if m.is_image => light_at(&path, 0.0, 0.95).unwrap_or(1.0),
-            None => light_at(&path, src_in + len / 2.0, 0.95).unwrap_or(1.0),
-        };
-        m.light = Some(light);
+        let light = (m.light)
+            .or_else(|| light_at(&path, src_in + len / 2.0, 0.95))
+            .unwrap_or(1.0);
         let (grade, tune) = lit_grade(grade_for(&word_refs, shot, m.is_image), light);
         let push = (1.0 + PUSH_PER_SECOND * len).min(1.2) as f32;
         let (from_focus, to_focus) = if shot % 2 == 0 {
@@ -1385,7 +1384,8 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         100.0
     };
     if pictures > 0 {
-        let face = if narrated {
+        // Next to nothing would read as "0%", or as "-0%" when nothing was added up.
+        let face = if narrated || face_share < 0.5 {
             String::new()
         } else {
             format!(", and you for {face_share:.0}% of the time")
@@ -1405,8 +1405,8 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
     if reused > 0 {
         job.report.check(
             format!(
-                "Some pictures show more than once: there were {} for {pictures} places. Add more.",
-                materials.len()
+                "Some pictures show more than once: {} for {pictures} places. Add more.",
+                super::count(materials.len(), "picture")
             ),
             Fix::Pictures,
         );
@@ -1450,7 +1450,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
     job.finish(&dir, &mut p, progress)
 }
 
-fn material(p: &Project, id: &str) -> Material {
+fn material(p: &Project, dir: &Path, id: &str) -> Material {
     let a = p.asset(id).expect("asset just added");
     Material {
         asset: id.to_string(),
@@ -1462,7 +1462,8 @@ fn material(p: &Project, id: &str) -> Material {
             past_opening(a.duration)
         },
         uses: 0,
-        light: None,
+        light: (a.kind == AssetKind::Image)
+            .then(|| light_at(&p.asset_path(dir, a), 0.0, 0.95).unwrap_or(1.0)),
     }
 }
 
@@ -1474,7 +1475,14 @@ pub(super) fn past_opening(duration: f64) -> f64 {
 
 fn least_used(materials: &[Material]) -> usize {
     (0..materials.len())
-        .min_by_key(|&i| (materials[i].uses, materials[i].is_image))
+        // The dark ones come again last.
+        .min_by_key(|&i| {
+            let one = &materials[i];
+            (
+                one.uses + 2 * usize::from(one.light.is_some_and(|light| light < NIGHT)),
+                one.is_image,
+            )
+        })
         .unwrap_or(0)
 }
 
@@ -1648,7 +1656,7 @@ fn find_material(
             let Some(id) = finder.bring(job.ws, dir, p, subject, &near, progress) else {
                 break;
             };
-            materials.push(material(p, &id));
+            materials.push(material(p, dir, &id));
             let files = by_run.entry(run).or_default();
             files.push(materials.len() - 1);
             if files.len() == 1 {

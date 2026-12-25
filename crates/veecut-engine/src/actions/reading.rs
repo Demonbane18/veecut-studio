@@ -254,16 +254,9 @@ pub(super) fn lay(edit: &mut Edit, reading: &Reading, spoken: &speak::Spoken) ->
     let file = speak::save_footage(ws, spoken)?;
     let asset = ws.asset_for(&mut edit.p, dir, &file, AssetRole::Voice)?;
     let track = recipes::audio_track(&mut edit.p, "voice", "Voice")?;
-    let clip = recipes::place_audio(
-        &mut edit.p,
-        &track,
-        &asset,
-        at,
-        0.0,
-        spoken.seconds,
-        1.0,
-        false,
-    )?;
+    let long = edit.p.asset(&asset).map_or(0.0, |asset| asset.duration);
+    let long = long.min(spoken.seconds);
+    let clip = recipes::place_audio(&mut edit.p, &track, &asset, at, 0.0, long, 1.0, false)?;
     ops::apply(
         &mut edit.p,
         &Op::Patch {

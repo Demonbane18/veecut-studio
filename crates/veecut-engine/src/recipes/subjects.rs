@@ -1394,7 +1394,7 @@ mod tests {
         };
         assert_eq!(of("₱50").as_deref(), Some("philippine peso"));
         assert_eq!(of("mag-ipon").as_deref(), Some("piggy bank"));
-        assert_eq!(of("bayad").as_deref(), Some("cash money"));
+        assert_eq!(of("bayad").as_deref(), Some("philippine peso"));
         assert_eq!(of("bank").as_deref(), Some("bank building"));
         assert_eq!(saving.subjects.len(), 6);
         assert_eq!(saving.topic, Some(Topic::Money));

@@ -483,8 +483,10 @@ impl<'a> Finder<'a> {
         wanted.sort();
         wanted.dedup();
         if !wanted.is_empty() {
+            // The first picture of a country is its flag.
+            let fit = |c: &Candidate| !split(&c.title).iter().any(|word| listed(UNFIT, word));
             self.pictures = (self.look(|web| web.pictures(&wanted)).into_iter())
-                .filter(|(_, c)| usable(c))
+                .filter(|(_, c)| usable(c) && fit(c))
                 .collect();
         }
         (self.wide, self.archives) = (story.wide(), story.archives);

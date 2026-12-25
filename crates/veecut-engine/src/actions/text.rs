@@ -8,7 +8,8 @@ use super::{Edit, Report, Scene, cameras, captions, nothing, quote};
 use crate::graphics::{Graphics, safe_area};
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, Item, ItemBody, Point, Project, Text, TextPreset, TextStyle, TrackKind,
+    Anim, Canvas, Item, ItemBody, Point, Project, Rect, Text, TextPreset, TextStyle, TrackKind,
+    VideoKind,
 };
 use crate::{recipes, stickers};
 
@@ -16,7 +17,7 @@ use crate::{recipes, stickers};
 fn put(
     edit: &mut Edit,
     text: &str,
-    preset: TextPreset,
+    (preset, style): (TextPreset, Option<TextStyle>),
     (start, duration): (f64, f64),
     anims: (Anim, Anim),
     prefer: Point,
@@ -32,14 +33,14 @@ fn put(
             duration,
             preset,
             position: Some(prefer),
-            style: None,
+            style,
             anim_in: Some(anims.0),
             anim_out: Some(anims.1),
             track: None,
         },
     )?;
     let id = done.items[0].clone();
-    edit.place_text(&id, prefer)?;
+    edit.place_text(&id, prefer, false)?;
     edit.changed.push(id.clone());
     edit.look_at = Some(start + (duration / 2.0).min(1.0));
     Ok(id)
@@ -79,15 +80,15 @@ fn style_all(edit: &mut Edit, styles: Vec<(String, TextStyle)>, clear: bool) -> 
         let middle = item.start + (item.duration / 2.0).min(1.0);
         edit.look_at.get_or_insert(middle);
         if clear {
-            settle(edit, &id)?;
+            settle(edit, &id, false)?;
         }
         edit.changed.push(id);
     }
     Ok(())
 }
 
-/// Moves a text that may reach a face now off it, to the nearest free place.
-pub(super) fn settle(edit: &mut Edit, id: &str) -> Result<()> {
+/// Moves a text that may reach a face now off it, to the nearest free place. `stays`: only a little.
+pub(super) fn settle(edit: &mut Edit, id: &str, stays: bool) -> Result<()> {
     edit.find_faces()?;
     let Some(item) = edit.p.item(id) else {
         return Ok(());
@@ -98,7 +99,7 @@ pub(super) fn settle(edit: &mut Edit, id: &str) -> Result<()> {
     let now = edit.graphics().text_box(&edit.p.canvas, item, size);
     if let Some(now) = now.filter(|_| !points) {
         let middle = Point::new(now.x + now.w / 2.0, now.y + now.h / 2.0);
-        edit.place_text(id, middle)?;
+        edit.place_text(id, middle, stays)?;
     }
     Ok(())
 }
@@ -175,6 +176,54 @@ fn replace(edit: &mut Edit, old: Vec<String>) -> Result<()> {
     Ok(())
 }
 
+/// The largest letters for the lines of a promo, a share of the height: about two words on a line in
+/// a tall video, and nearly all of a line in a wide one.
+fn promo_letters(canvas: &Canvas) -> f32 {
+    match canvas.width as f32 / canvas.height.max(1) as f32 {
+        ..0.7 => 0.062,
+        ..1.2 => 0.075,
+        _ => 0.085,
+    }
+}
+
+/// The one size for all lines of a promo on this canvas.
+pub(crate) fn promo_size(lines: &[String], canvas: &Canvas) -> f32 {
+    let texts: Vec<Text> = (lines.iter())
+        .map(|line| Text {
+            text: line.clone(),
+            preset: TextPreset::Title,
+            ..Text::default()
+        })
+        .collect();
+    crate::graphics::one_size(&texts, canvas, promo_letters(canvas))
+}
+
+/// Gives the lines of a promo, which have one size, the one for the new shape of the video.
+pub(super) fn in_new_shape(edit: &mut Edit) -> Result<()> {
+    if edit.p.kind != VideoKind::Promo {
+        return Ok(());
+    }
+    let lines: Vec<(String, String, Option<f32>)> = written(&edit.p)
+        .filter(|(_, text)| matches!(text.preset, TextPreset::Title | TextPreset::Cta))
+        .map(|(item, text)| (item.id.clone(), text.text.clone(), text.style.size))
+        .collect();
+    let same = lines.windows(2).all(|pair| pair[0].2 == pair[1].2);
+    if lines.len() < 2 || !same || lines[0].2.is_none() {
+        return Ok(());
+    }
+    let texts: Vec<String> = lines.iter().map(|line| line.1.clone()).collect();
+    let size = promo_size(&texts, &edit.p.canvas);
+    let ops: Vec<Op> = lines
+        .into_iter()
+        .map(|(item, ..)| Op::Patch {
+            item,
+            patch: json!({ "style": { "size": size } }),
+        })
+        .collect();
+    ops::apply_all(&mut edit.p, &ops)?;
+    Ok(())
+}
+
 /// The line `add_hook` uses when nobody typed one.
 pub(super) fn best_hook(said: &Said) -> Option<String> {
     recipes::hook_from(&said.words).map(|(text, _)| text)
@@ -210,7 +259,7 @@ pub(super) fn hook(edit: &mut Edit) -> Result<Report> {
     put(
         edit,
         &text,
-        TextPreset::Hook,
+        (TextPreset::Hook, None),
         (0.0, 3.0),
         (Anim::Pop, Anim::Fade),
         Point::new(safe.x + safe.w / 2.0, safe.y + safe.h * 0.25),
@@ -229,18 +278,12 @@ pub(super) fn title(edit: &mut Edit) -> Result<Report> {
     };
     let at = edit.values.seconds("at").unwrap_or(edit.scene.at);
     let lasts = edit.values.seconds("seconds").unwrap_or(3.0);
-    if at > edit.length() - 0.3 {
-        anyhow::bail!(
-            "{} is past the end of the video, which is {} long.",
-            super::clock(at),
-            super::clock(edit.length())
-        );
-    }
+    let (at, lasts) = edit.time_for(at, lasts)?;
     let safe = safe_area(&edit.p.canvas);
     let id = put(
         edit,
         &text,
-        TextPreset::Title,
+        (TextPreset::Title, None),
         (at, lasts),
         (Anim::Pop, Anim::Fade),
         Point::new(safe.x + safe.w / 2.0, safe.y + safe.h * 0.3),
@@ -347,7 +390,7 @@ pub(super) fn name_tag(edit: &mut Edit) -> Result<Report> {
     put(
         edit,
         &text,
-        TextPreset::LowerThird,
+        (TextPreset::LowerThird, None),
         (at, lasts),
         (Anim::SlideRight, Anim::Fade),
         Point::new(safe.x + safe.w * side, safe.y + safe.h * 0.83),
@@ -373,17 +416,54 @@ pub(super) fn end_card(edit: &mut Edit) -> Result<Report> {
         return nothing("That end card is already there.");
     }
     replace(edit, old)?;
+    edit.find_faces()?;
+    let mut start = (end - lasts).max(0.0);
+    // After the caption that is there, when that is soon over.
+    let pages = crate::captions::current(&edit.p).iter();
+    let mut there = pages.filter(|page| page.start < start && page.end() > start + 0.1);
+    if let Some(page) = there
+        .next()
+        .filter(|page| page.end() < start + 0.35 * lasts)
+    {
+        start = page.end();
+    }
+    let lasts = end - start;
+    let mut graphics = edit.graphics();
+    let mut said = |p: &Project| -> Vec<Rect> {
+        let pages = graphics.caption_placements(p).into_iter();
+        let pages = pages.filter(|page| page.end > start + 0.2);
+        pages.map(|page| page.bounds).collect()
+    };
+    let before = said(&edit.p);
+    // Letters of its own, larger than those of the captions, or it reads as one more line of them.
+    let captions = match captions::shown(&edit.p) {
+        true => crate::graphics::asked_size(&edit.p.captions),
+        false => 0.0,
+    };
+    let style = TextStyle {
+        font: Some("Anton".into()),
+        size: Some((captions * 1.4).max(0.075)),
+        ..TextStyle::unboxed()
+    };
     let safe = safe_area(&edit.p.canvas);
     put(
         edit,
         &text,
-        TextPreset::Cta,
-        ((end - lasts).max(0.0), lasts),
+        (TextPreset::Cta, Some(style)),
+        (start, lasts),
         (Anim::Pop, Anim::None),
-        Point::new(safe.x + safe.w / 2.0, safe.y + safe.h * 0.53),
+        Point::new(safe.x + safe.w / 2.0, safe.y + safe.h * 0.3),
     )?;
+    let mut detail = format!("last {}", super::seconds(lasts));
+    if said(&edit.p) != before {
+        // There is no room for both, and the card has the last word.
+        crate::captions::rework(&mut edit.p, |from, _| {
+            (from >= start - 0.05).then_some(None)
+        });
+        detail.push_str(", without captions");
+    }
     Ok((
         format!("Added the end card {}", quote(&text, 40)),
-        Some(format!("last {}", super::seconds(lasts))),
+        Some(detail),
     ))
 }

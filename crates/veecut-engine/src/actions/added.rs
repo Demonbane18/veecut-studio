@@ -366,7 +366,7 @@ pub(super) fn change(edit: &mut Edit) -> Result<Report> {
         };
         ops::apply(&mut edit.p, &op)?;
         if longer {
-            text::settle(edit, &id)?;
+            text::settle(edit, &id, true)?;
         }
         let start = edit.p.item(&id).map(|item| item.start);
         edit.look_at = edit.look_at.or(start.map(|start| start + 0.5));
@@ -417,7 +417,7 @@ pub(super) fn shift(edit: &mut Edit) -> Result<Report> {
         let item = edit.p.item(&id).expect("just found");
         let look_at = item.start + (item.duration / 2.0).min(1.0);
         if to == "clear" && matches!(item.body, ItemBody::Text(_)) {
-            text::settle(edit, &id)?;
+            text::settle(edit, &id, false)?;
         } else if !put_at(edit, &mut graphics, &id, &label, to)? {
             return nothing(format!("The {label} is there already."));
         }

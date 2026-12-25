@@ -12,11 +12,12 @@ use crate::analyze;
 use crate::captions;
 use crate::fix::Fix;
 use crate::generate::{PictureLine, Stop};
+use crate::graphics::Graphics;
 use crate::media;
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, AssetKind, AssetRole, Item, KenBurns, Point, Project, TextPreset, TrackKind, Transition,
-    TransitionKind, VideoKind,
+    Anim, AssetKind, AssetRole, Color, Item, KenBurns, Point, Project, TextPreset, TextStyle,
+    TrackKind, Transition, TransitionKind, VideoKind, Word,
 };
 use crate::sfx::{self, Bed};
 use crate::workspace::Workspace;
@@ -199,9 +200,21 @@ fn lyric_captions(p: &mut Project, lines: &[(f64, String)], length: f64) -> Resu
         return Ok(0);
     }
     let ends = lines.iter().skip(1).map(|line| line.0).chain([length]);
-    let lines: Vec<(f64, f64, &str)> = (lines.iter().zip(ends))
+    let lines: Vec<captions::Line> = (lines.iter().zip(ends))
         .map(|((from, text), end)| (*from, end.min(from + 6.0).min(length), text.trim()))
         .filter(|(from, to, text)| !text.is_empty() && to - from >= 0.3)
+        .map(|(from, to, text)| {
+            let step = (to - from) / text.split_whitespace().count() as f64;
+            let words = text.split_whitespace().enumerate();
+            let words = words.map(|(i, text)| Word {
+                text: text.into(),
+                start: from + i as f64 * step,
+                end: from + (i as f64 + 0.9) * step,
+                emphasis: false,
+            });
+            let words = words.collect();
+            captions::Line { to, words }
+        })
         .collect();
     let (size, pages) = captions::settle(p, |p, rows| Ok(captions::lyrics(p, &lines, rows)))?;
     let mut changes = captions::replacement_ops(p, pages)?;
@@ -575,14 +588,18 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
                 let pictures = job.pictures(&dir, &mut p, &picture_lines, topic, progress)?;
                 lay_pictures(&mut p, &picture_lines, &pictures)?;
             }
+            // One writing and one size for all of them. The last stands there as the end card.
+            let size = crate::actions::promo_size(&lines, &p.canvas);
             for (n, (line, &(start, duration))) in lines.iter().zip(&spans).enumerate() {
                 let last = n + 1 == lines.len();
-                let preset = if last {
-                    TextPreset::Cta
-                } else if line.split_whitespace().count() <= 3 {
-                    TextPreset::Kinetic
-                } else {
-                    TextPreset::Title
+                let (preset, own) = match last {
+                    true => (TextPreset::Cta, Graphics::preset_style(TextPreset::Title)),
+                    false => (TextPreset::Title, TextStyle::default()),
+                };
+                let style = TextStyle {
+                    size: Some(size),
+                    background: last.then_some(Color::BLACK.with_alpha(0)),
+                    ..own
                 };
                 let anim = if n % 2 == 0 { Anim::Pop } else { Anim::SlideUp };
                 ops::apply(
@@ -593,7 +610,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
                         duration,
                         preset,
                         position: None,
-                        style: None,
+                        style: Some(style),
                         anim_in: Some(anim),
                         anim_out: Some(Anim::Fade),
                         track: None,

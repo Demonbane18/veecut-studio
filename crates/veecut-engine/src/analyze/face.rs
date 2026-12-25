@@ -18,6 +18,8 @@ static MODEL: &[u8] = include_bytes!("../../assets/models/face_detection_yunet_2
 
 /// Pictures are scaled down to this long side before anybody looks for faces in them.
 pub(super) const LONG_SIDE: u32 = 640;
+/// The same for a picture, where somebody is often small and further away.
+const STILL: u32 = 1280;
 
 /// How sure the network has to be. Holes and lamps get up to 0.68, people from the side 0.85.
 const SURE: f32 = 0.7;
@@ -176,9 +178,7 @@ pub fn face_track(path: &Path, range: (f64, f64)) -> Result<Vec<FaceSample>> {
 
 fn still(path: &Path) -> Result<Vec<FaceSample>> {
     let picture = image::ImageReader::open(path)?.with_guessed_format()?;
-    let gray = (picture.decode()?)
-        .thumbnail(LONG_SIDE, LONG_SIDE)
-        .to_luma8();
+    let gray = (picture.decode()?).thumbnail(STILL, STILL).to_luma8();
     let faces = looker(gray.width(), gray.height())?(&gray)?;
     Ok(faces.iter().map(|face| face.sample(0.0)).collect())
 }

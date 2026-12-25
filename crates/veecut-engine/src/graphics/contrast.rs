@@ -3,9 +3,10 @@
 
 use std::sync::LazyLock;
 
-use tiny_skia::PixmapMut;
+use image::RgbaImage;
+use tiny_skia::{Pixmap, PixmapMut, Transform};
 
-use super::raster::{CLEAR_OUTLINE, LIGHT_OUTLINE, OUTLINE};
+use super::raster::{CLEAR_OUTLINE, LIGHT_OUTLINE, OUTLINE, blurred};
 use crate::project::{Color, Rect};
 
 /// What unboxed letters wear on the picture that is behind them.
@@ -18,10 +19,15 @@ pub(super) enum Dress {
     Ink,
     /// An outline that separates them from anything.
     Outlined,
+    /// Their own outline with a soft dark glow under it, on a white page.
+    Glowing,
 }
 
 /// Contrast below which letters are hard to read.
 const READABLE: f32 = 3.0;
+/// The light of a page or a screen with small dark letters on it, on which white ones are hard to
+/// find.
+const PAPER: f32 = 0.72;
 /// Of the 64 samples behind a text, as many may be too close to its letters.
 const SPOTS: usize = 6;
 
@@ -35,10 +41,13 @@ pub(super) fn dress(
     ink: bool,
 ) -> Dress {
     let clear = |fill: &Color| fill.a == 0 || stands_out(*fill, OUTLINE);
-    if !ink && stroke >= CLEAR_OUTLINE && fills.iter().all(clear) {
-        return Dress::Own;
-    }
     let behind = samples(target, region);
+    if !ink && stroke >= CLEAR_OUTLINE && fills.iter().all(clear) {
+        return match page(&behind) {
+            true => Dress::Glowing,
+            false => Dress::Own,
+        };
+    }
     let light = behind.iter().sum::<f32>() / behind.len() as f32;
     let lost = |fill: f32| {
         let hard = behind.iter().filter(|&&b| ratio(fill, b) < READABLE);
@@ -53,6 +62,56 @@ pub(super) fn dress(
         Dress::Outlined
     } else {
         Dress::Own
+    }
+}
+
+/// Whether nearly all of it is as light as paper.
+fn page(behind: &[f32]) -> bool {
+    let white = behind.iter().filter(|&&light| light > PAPER).count();
+    white * 4 >= behind.len() * 3
+}
+
+/// Darkens a bright picture softly behind `letters`, a layer over the whole picture with light ones that
+/// glow.
+pub(crate) fn shade_behind(target: &mut Pixmap, letters: &RgbaImage) {
+    let (w, h) = letters.dimensions();
+    let seen = |x: u32, y: u32| letters.get_pixel(x, y)[3] > 8;
+    let rows = || (0..h).filter(|&y| (0..w).any(|x| seen(x, y)));
+    let (Some(top), Some(bottom)) = (rows().next(), rows().next_back()) else {
+        return;
+    };
+    let columns = || (0..w).filter(|&x| (top..=bottom).any(|y| seen(x, y)));
+    let (Some(left), Some(right)) = (columns().next(), columns().next_back()) else {
+        return;
+    };
+    let region = Rect {
+        x: left as f32,
+        y: top as f32,
+        w: (right - left + 1) as f32,
+        h: (bottom - top + 1) as f32,
+    };
+    let soft = (h as f32 * 0.006).max(1.0);
+    let edge = (3.0 * soft).ceil() as u32;
+    let size = (right - left + 1 + 2 * edge, bottom - top + 1 + 2 * edge);
+    let behind = samples(&target.as_mut(), region);
+    if behind.iter().filter(|&&light| light > 0.5).count() * 2 < behind.len() {
+        return;
+    }
+    let Some(mut shade) = Pixmap::new(size.0, size.1) else {
+        return;
+    };
+    let row = size.0 as usize;
+    for y in top..=bottom {
+        for x in left..=right {
+            let alpha = u16::from(letters.get_pixel(x, y)[3]);
+            let at = ((y - top + edge) as usize * row + (x - left + edge) as usize) * 4;
+            shade.data_mut()[at + 3] = (alpha * 5 / 2).min(215) as u8;
+        }
+    }
+    if let Some(shade) = blurred(&shade, soft) {
+        let (x, y) = (left as i32 - edge as i32, top as i32 - edge as i32);
+        let plain = tiny_skia::PixmapPaint::default();
+        target.draw_pixmap(x, y, shade.as_ref(), &plain, Transform::identity(), None);
     }
 }
 
@@ -121,7 +180,6 @@ fn samples(target: &PixmapMut<'_>, region: Rect) -> [f32; 64] {
 mod tests {
     use super::*;
     use crate::graphics::raster::paint;
-    use tiny_skia::{Pixmap, Transform};
 
     /// A picture of 64 x 64 that is `right` from column `edge` on.
     fn picture(left: Color, right: Color, edge: f32) -> Pixmap {
@@ -158,11 +216,24 @@ mod tests {
             (black, white, 48.0, white, 0.0, true, Dress::Outlined),
             // An outline of its own is enough, unless it is as dark as the letters.
             (white, black, 32.0, white, 0.09, false, Dress::Own),
+            (white, white, 32.0, white, 0.09, false, Dress::Glowing),
             (black, black, 32.0, black, 0.09, false, Dress::Outlined),
         ] {
             let name = format!("{fill} on {left} and {right}, outline {stroke}, ink {ink}");
             let picture = picture(left, right, edge);
             assert_eq!(worn(picture, fill, stroke, ink), wanted, "{name}");
+        }
+        // Neon letters: the page gets darker behind them, and a dark room stays as it is.
+        let mut letters = RgbaImage::new(64, 64);
+        for (x, y) in (20..44).flat_map(|x| (28..36).map(move |y| (x, y))) {
+            letters.put_pixel(x, y, image::Rgba([250, 180, 240, 255]));
+        }
+        for (color, darker) in [(white, true), (black, false)] {
+            let mut room = picture(color, color, 32.0);
+            let before = room.clone();
+            shade_behind(&mut room, &letters);
+            assert_eq!(room != before, darker);
+            assert_eq!(room.pixel(2, 2), before.pixel(2, 2));
         }
         assert_eq!(outline([white, Color::YELLOW].into_iter()), OUTLINE);
         assert_eq!(outline([black].into_iter()), LIGHT_OUTLINE);

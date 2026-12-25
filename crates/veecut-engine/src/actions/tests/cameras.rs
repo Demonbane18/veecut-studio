@@ -1,7 +1,7 @@
 //! Switching between cameras that recorded the same talk.
 
 use super::*;
-use crate::project::{Camera, ItemBody, TextPreset, Turn};
+use crate::project::{Camera, Item, ItemBody, TextPreset, Turn};
 
 /// Camera 1 is the sample recording and camera 2 a picture that began 1.3 s later. The edit shows
 /// camera 1 in three clips, with a pause cut out before the second, over one voice.

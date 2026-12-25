@@ -2856,14 +2856,27 @@ impl Project {
         Ok(serde_json::to_string_pretty(self)? + "\n")
     }
 
-    /// End of the last item on any track.
+    /// End of the last item on any track. Captions go with what people see and hear, so a page that
+    /// runs past all of that does not make the video longer.
     pub fn duration(&self) -> f64 {
-        self.tracks
-            .iter()
-            .filter(|t| t.id != SCENERY)
-            .flat_map(|t| t.items.iter())
-            .map(Item::end)
-            .fold(0.0, f64::max)
+        let end = |captions: bool| {
+            let tracks = self.tracks.iter().filter(|t| t.id != SCENERY);
+            tracks
+                .filter(|t| (t.kind == TrackKind::Captions) == captions)
+                .flat_map(|t| t.items.iter())
+                .map(Item::end)
+                .fold(0.0, f64::max)
+        };
+        match end(false) {
+            0.0 => end(true),
+            end => end,
+        }
+    }
+
+    /// Where the picture ends. A voice without one yet is as long as it lasts.
+    pub fn picture_end(&self) -> f64 {
+        let picture = self.main().items.last().map(Item::end);
+        picture.unwrap_or_else(|| self.duration())
     }
 
     pub fn main(&self) -> &Track {

@@ -6,7 +6,7 @@ use anyhow::Result;
 use serde_json::json;
 
 use super::Edit;
-use crate::graphics::{self, Graphics};
+use crate::graphics::{self, Covers, Graphics};
 use crate::ops::{self, Op};
 use crate::project::{AssetKind, Item, ItemBody, Point, Project, Rect, TrackKind, VideoKind};
 use crate::recipes::{self, speaker};
@@ -110,8 +110,9 @@ impl Edit<'_> {
 
     /// Moves text item `id` from `prefer` (canvas fractions) to the nearest place that covers no
     /// face and no other text and leaves the captions where they are; makes it smaller before
-    /// giving up. False when it still covers a face.
-    pub(super) fn place_text(&mut self, id: &str, prefer: Point) -> Result<bool> {
+    /// giving up. `stays`: it was there already, and goes no further than it has to. False when it
+    /// still covers a face.
+    pub(super) fn place_text(&mut self, id: &str, prefer: Point, stays: bool) -> Result<bool> {
         let mut rest = self.p.clone();
         let (track, index) = rest.find(id).expect("just added");
         let item = rest.tracks[track].items.remove(index);
@@ -120,7 +121,8 @@ impl Edit<'_> {
             return Ok(true);
         };
         text.position = Some(prefer);
-        let clear = graphics::clear_text(&rest, &mut text, span, true);
+        let writing = recipes::writing::between(&rest, self.scene.dir(), span);
+        let covers = graphics::clear_of(&rest, &mut text, span, &writing, stays);
         ops::apply(
             &mut self.p,
             &Op::Patch {
@@ -128,11 +130,16 @@ impl Edit<'_> {
                 patch: json!({ "position": text.position, "style": text.style }),
             },
         )?;
-        if !clear {
-            self.warnings
-                .push("The face fills the picture, so the text covers part of it.".into());
+        match covers {
+            Covers::Nothing => {}
+            Covers::Face => self
+                .warnings
+                .push("The face fills the picture, so the text covers part of it.".into()),
+            Covers::Writing => self
+                .warnings
+                .push("The screen is full of words there, so the text covers some of them.".into()),
         }
-        Ok(clear)
+        Ok(covers != Covers::Face)
     }
 }
 

@@ -10,8 +10,8 @@ use tiny_skia::{Color, Pixmap, Transform};
 
 use crate::graphics::{self, Animated, Graphics, transformed_region};
 use crate::project::{
-    Animate, Asset, AssetRole, Backdrop, Blend, Clip, Filter, Fit, Item, ItemBody, Look, Mask,
-    Point, Project, Rect, SCENERY, Text, TextPreset, TrackKind, TransitionKind,
+    Animate, Asset, AssetRole, Backdrop, Blend, Clip, Effect, Filter, Fit, Fx, Item, ItemBody,
+    Look, Mask, Point, Project, Rect, SCENERY, Text, TextPreset, TrackKind, TransitionKind,
 };
 use crate::stickers;
 
@@ -430,6 +430,11 @@ fn draw_overlay_text(
     rgba.fill(0);
     gfx.draw_text_item(rgba, f.project, item, text, f.t, pose);
     layer::effects_on_premultiplied(rgba, item, f.h, f.t, f.project.canvas.fps.max(1.0));
+    let glows = |effect: &Effect| effect.fx == Fx::Glow && effect.amount > 0.0;
+    if item.effects.iter().any(glows) {
+        // Light letters and their light are lost on a white page.
+        graphics::shade_behind(target, rgba);
+    }
     layer::composite(
         target,
         rgba,

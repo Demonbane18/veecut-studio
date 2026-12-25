@@ -201,7 +201,21 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Making room for captions no longer zooms in until the mouth is off the picture.
 - A new title goes over the head, not on the neck.
 - A long line of a song becomes two captions, one after the other, not eight rows.
-- Captions of a tutorial are larger, with a wider outline, and stay at the bottom. In a tall video they go under the picture.
+- Captions of a tutorial are as large as in other videos and get a soft dark glow on a white page. In a tall video they go under the picture.
+- A video ends with its picture. After bigger captions, another look or another shape the last caption could go on for some frames over black.
+- Captions of a tutorial no longer lie on the words of a slide or on captions that are part of the recording. They go where nothing is written, or the screen gets a little smaller and they stand under it. A title looks for a free place on the screen, too.
+- Lyrics keep their lines when you change their size, their look or the shape of the video. Without a lyrics file each caption is a sung line, and no word shows seconds before it is sung.
+- "Move the captions to the bottom" goes under the chin of a close face, not on the mouth.
+- "Never cover my mouth" works in an edit whose faces VeeCut had not looked for yet.
+- Captions stay at one height while a title is there, with a clear gap to it, and a name tag on a close face no longer hides one.
+- A title is always larger than the captions. With other words it stays where it is.
+- An end card has letters of its own and never stands on a caption. When a face leaves no room for both, the captions pause while it shows. With black bars it stands in the picture.
+- Stickers and corner pictures keep off the captions for as long as they are there.
+- Words behind a person fill the picture from side to side and look out over the head, so they can be read.
+- The lines of a promo have one look and one size.
+- The opening title of a Tagalog video is a whole line that says something. In other languages than English and Tagalog VeeCut leaves it out.
+- The job under a name is large enough for a phone, a quote no longer looks crowded, and the **Neon** title shows on a white page.
+- A title, picture or sticker you add at the very end starts a little earlier in place of an error.
 - Stop ends everything the AI agent started. A first cut it had left running in the background could go on for minutes and still change the project.
 - A clip that shows another part of its recording gets captions for it.
 - `veecut ops` says when a text lies over another text, and how to move it off. `veecut status` names pictures that hide other pictures.

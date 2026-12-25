@@ -59,8 +59,12 @@ use crate::project::{
 use crate::render::layer::affine;
 use crate::render::math::{Pose, pose_at};
 pub use clear::{CoveredFace, clear_frame, clear_text, covered_faces, text_frame};
-pub(crate) use clear::{Taken, faces, pieces, place_picture, placed_captions};
+pub(crate) use clear::{
+    Covers, Taken, below_forehead, clear_of, faces, one_size, pieces, place_picture,
+    placed_captions,
+};
 use contrast::Dress;
+pub(crate) use contrast::shade_behind;
 pub use over::{CoveredText, covered_texts};
 use placement::CaptionPlan;
 pub use placement::{CaptionPlacement, CaptionReport, FaceFit, Slot, caption_news, caption_report};
@@ -457,10 +461,11 @@ impl Graphics {
             let spec = &mut unit.spec;
             let reveal = style.mode == CaptionMode::Reveal;
             spec.ink = dress == Dress::Ink;
+            spec.glow = dress == Dress::Glowing;
             spec.shadow = style.shadow || reveal || spec.ink;
             spec.stroke = match dress {
                 Dress::Own if reveal => 0.0,
-                Dress::Own => style.stroke,
+                Dress::Own | Dress::Glowing => style.stroke,
                 Dress::Ink => 0.0,
                 Dress::Outlined => style.stroke.max(CLEAR_OUTLINE),
             };
@@ -546,6 +551,7 @@ impl Graphics {
             tracking: None,
             reveal,
             ink: false,
+            glow: false,
             outline: OUTLINE,
         }
     }
@@ -626,7 +632,7 @@ impl Graphics {
                         && text.style.color.is_none()
                         && !accented;
                     if text.preset == TextPreset::LowerThird && line > 0 {
-                        span.scale = 0.57;
+                        span.scale = 0.64;
                     }
                     spans.push(span);
                     if s.ends_with('\n') {
@@ -651,10 +657,23 @@ impl Graphics {
                         | TextPreset::Kinetic
                 );
             let own = if slim { 0.025 } else { stroke };
-            let margin = wrap::MARGIN + if bare { 0.0 } else { own.clamp(0.0, 0.5) };
+            let margin = match text.preset {
+                // Hardly more than its shadow, as it goes from side to side.
+                TextPreset::Mega => 0.12,
+                _ => wrap::MARGIN + if bare { 0.0 } else { own.clamp(0.0, 0.5) },
+            };
             let weight = text.style.weight.unwrap_or(defaults.weight);
-            let width = layout_bounds.w * w as f32 / 1.08;
+            let mut width = layout_bounds.w * w as f32 / 1.08;
+            let mut size = size;
             let spaced = text.style.tracking.unwrap_or_default();
+            if text.preset == TextPreset::Mega && !text.text.contains('\n') {
+                // A head hides part of them, so they are as wide as the picture.
+                let words: String = spans.iter().map(|span| span.text.as_str()).collect();
+                let whole = (words.trim().to_owned(), false);
+                let wide = raster::widths(&mut self.fonts, &font, weight, &[&whole])[0];
+                size = size.min(clear::BEHIND * w as f32 / wide.max(0.1));
+                width = (wide * 1.02 + 2.0 * margin) * size;
+            }
             self.keep_whole(
                 &mut spans,
                 (&font, weight, spaced),
@@ -676,11 +695,12 @@ impl Graphics {
                 height: layout_bounds.h * h as f32 / 1.08,
                 max_lines: defaults.lines.max(content.lines().count()),
                 align: text.style.align.unwrap_or(defaults.align),
+                glow: dress == Dress::Glowing,
                 stroke: match dress {
                     Dress::Ink => 0.0,
                     _ if bare => 0.0,
                     Dress::Outlined => stroke.max(CLEAR_OUTLINE),
-                    Dress::Own => stroke,
+                    Dress::Own | Dress::Glowing => stroke,
                 },
                 margin,
                 shadow: text.style.shadow.unwrap_or(!matches!(
@@ -854,7 +874,11 @@ impl Graphics {
             let ink = project.captions.ink_on_light
                 && raster::near_white(text.style.color.unwrap_or(defaults.color));
             let fills = text_fills(text, &defaults);
-            let stroke = text.style.stroke.unwrap_or(defaults.stroke);
+            let stroke = match (text.preset, text.style.stroke) {
+                // It looks the same in front of every shot, like the others.
+                (TextPreset::Quote, None) => CLEAR_OUTLINE,
+                (_, own) => own.unwrap_or(defaults.stroke),
+            };
             let dress = contrast::dress(target, region, &fills, stroke, ink);
             if dress != Dress::Own
                 && let Some(dressed) =
@@ -1331,7 +1355,8 @@ impl Preset {
                 p.size = 0.052;
                 p.align = Align::Left;
                 p.lines = 5;
-                p.stroke = STANDS_ALONE;
+                // Its thin strokes close up in a wide one.
+                p.stroke = 0.05;
             }
             TextPreset::List => {
                 p.font = "Poppins";

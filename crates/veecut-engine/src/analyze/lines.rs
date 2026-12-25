@@ -83,7 +83,17 @@ const LEANS: &[&str] = &[
 /// These lean in Tagalog only: "At our plant in Utah" begins something in English.
 const LEANS_IN_TAGALOG: &[&str] = &["at", "o"];
 const TAGALOG: &[&str] = &[
-    "ang", "ng", "mga", "sa", "ay", "na", "yung", "ko", "mo", "namin", "natin",
+    "ang", "ng", "mga", "sa", "ay", "na", "yung", "ko", "mo", "namin", "natin", "pa", "lang",
+    "din", "rin", "naman", "ba", "po", "ako", "ka", "wala", "walang", "ni",
+];
+/// Who or what a Tagalog line is about, or that it asks. "Pilipino pa lang" has none of these.
+const TAGALOG_ABOUT: &[&str] = &[
+    "ang", "ay", "si", "sina", "ako", "ikaw", "ka", "tayo", "kami", "kayo", "ko", "mo", "natin",
+    "namin", "may", "yung", "mga", "paano", "bakit", "ano", "sino", "kailan", "saan",
+];
+/// It speaks of somebody or something from before, further in too.
+const TAGALOG_POINTS: &[&str] = &[
+    "nito", "niyan", "niyon", "noon", "nila", "niya", "sila", "siya",
 ];
 /// Nothing is lost when a line starts after these.
 const MILD: &[&[&str]] = &[
@@ -292,6 +302,15 @@ pub fn stands_alone(text: &str) -> f64 {
         ["as", "you" | "i" | "we", "said" | "mentioned", ..]
     ) {
         return 0.0;
+    }
+    if tagalog() && !asks(text) {
+        let has = |words: &[&str]| rest.iter().any(|word| words.contains(word));
+        if !has(TAGALOG_ABOUT) {
+            return 0.0;
+        }
+        if has(TAGALOG_POINTS) {
+            worth -= 0.45;
+        }
     }
     // An example is one of something.
     let example = |pair: &[&str]| matches!(pair, ["for", "example" | "instance"]);

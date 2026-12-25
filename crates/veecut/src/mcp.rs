@@ -340,7 +340,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "skills_search",
-                description: "Search the skills catalog synced from awesome-claude-video-skills (refreshes itself when stale). Installing one is the user's step: Settings > Skills in Studio, or `veecut skills install REPO` in their terminal.",
+                description: "Search the skills catalog synced from awesome-claude-video-skills (refreshes itself when stale). Installing one is the user's step: Settings > Styles in Studio, or `veecut skills install REPO` in their terminal.",
                 schema: input_schema::<SkillsSearchArgs>(),
             },
             Tool {
@@ -844,7 +844,7 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
             let next = if Config::load()?.higgsfield.agents_may_spend {
                 "Tell the human the price and get approval before calling generate with these credits and the same inputs."
             } else {
-                "Agents may not spend credits here: tell the human the price and ask them to generate it in Studio's Generate tab or with `veecut generate`."
+                "Agents may not spend credits here: tell the human the price and ask them to generate it in Studio's Media > Generate or with `veecut generate`."
             };
             Ok(Out::new(
                 format!(

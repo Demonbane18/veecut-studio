@@ -750,7 +750,7 @@ fn frame_output_path(ws: &Workspace, path: &Path) -> Result<PathBuf> {
 /// Seconds under which a sound without a role is taken for an effect, not for music.
 const SHORT_SOUND: f64 = 3.0;
 
-pub(crate) const APPROVAL_IS_HUMAN: &str = "Approving or unflagging footage is your decision: use Studio's Sources tab or run `veecut sources --approve` in a terminal.";
+pub(crate) const APPROVAL_IS_HUMAN: &str = "Approving or unflagging footage is your decision: use Studio's Media > Credits or run `veecut sources --approve` in a terminal.";
 
 /// Every asset's id and resolved file; asset paths are relative to the project folder or absolute.
 fn asset_files(dir: &Path, p: &Project) -> Result<Vec<(String, PathBuf)>> {

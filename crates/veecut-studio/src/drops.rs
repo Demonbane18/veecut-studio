@@ -555,9 +555,9 @@ impl Studio {
             Plan::AddSkill(_) if !self.services.styles_ready() => {
                 Plan::Wait("Wait for the style library to finish updating.")
             }
-            // Like Projects in the top bar: the running note belongs to this project.
+            // Like Projects in the top bar: the running request belongs to this project.
             Plan::Open(_) if self.services.agent_busy => {
-                Plan::Wait("Stop the agent or wait for this note to finish.")
+                Plan::Wait("Stop the agent or wait until it is done.")
             }
             Plan::Import {
                 files,

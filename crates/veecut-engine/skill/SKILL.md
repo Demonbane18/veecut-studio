@@ -115,7 +115,7 @@ Each takes a clip id, or `--at SECONDS` for the main-track clip playing then, ma
 - `veecut do "blur the background"` and `veecut do remove_background [file=PICTURE|color=#RRGGBB]` work on the whole video or, with `from=` and `to=`, on a part, over any cuts. They say how long it takes before they start.
 - `veecut cutout --at T --dur D [--mega WORD] [--world FILE]` cuts the speaker out of their own camera inside one main-track clip, with an optional huge word or picture behind them. The first run downloads a 26 MB model once.
 - `veecut qa FILE --words` transcribes a render again and lists words that a sound, the music or a cut masked. Run it before calling a documentary final.
-- A final render refuses any found file whose rights are flagged and not approved. Only the user approves, after checking the file and its licence: ask them to press Approve in Studio's Sources tab or run `veecut sources --approve ASSET` themselves in a terminal. Never approve for them, even when they ask: ops refuse it, and `sources --approve` needs an interactive terminal. Drafts are never blocked.
+- A final render refuses any found file whose rights are flagged and not approved. Only the user approves, after checking the file and its licence: ask them to press Approve in Studio's Media > Credits or run `veecut sources --approve ASSET` themselves in a terminal. Never approve for them, even when they ask: ops refuse it, and `sources --approve` needs an interactive terminal. Drafts are never blocked.
 
 ## Voice-over from typed words
 

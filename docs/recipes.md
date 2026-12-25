@@ -102,7 +102,7 @@ VeeCut searches for the things a line names: keys, a phone, a place, a person's 
 
 ## Found footage and rights
 
-`veecut find "IDEA"` searches the NASA Image and Video Library, Wikimedia Commons, the Internet Archive and Openverse, plus Pexels when you have connected it or `PEXELS_API_KEY` is set. It numbers the results and saves a contact sheet to `.veecut/find/last.png`. Studio has the same search in **Media > Find footage**.
+`veecut find "IDEA"` searches the NASA Image and Video Library, Wikimedia Commons, the Internet Archive and Openverse, plus Pexels when you have connected it or `PEXELS_API_KEY` is set. It numbers the results and saves a contact sheet to `.veecut/find/last.png`. Studio has the same search in **Media > Stock**.
 
 `veecut find "calm piano" --music` and `veecut find "door slam" --sounds` search Openverse and Wikimedia Commons for songs and sound effects. They list only what a published video may use, with the page where you can listen. Share-alike music is left out: a video that plays it would have to go out under the same licence.
 
@@ -121,7 +121,7 @@ Each file keeps its own licence, recorded in the project. `veecut sources` shows
 | Fair use, non-free, unknown or missing | Flagged: a person must decide |
 | NASA files whose credit names someone else or that mention copyright | Flagged: only NASA's own media is public domain |
 
-A final render refuses flagged files you have not approved; drafts still render. Check the file's page and licence, then press **Approve rights** in Studio's **Media > Rights**, or run `veecut sources --approve ASSET` yourself in a terminal. Approval is yours alone: `--approve` needs an interactive terminal, agent `ops` cannot approve or unflag a source, and the MCP `sources` tool has no approve option.
+A final render refuses flagged files you have not approved; drafts still render. Check the file's page and licence, then press **Approve** in Studio's **Media > Credits**, or run `veecut sources --approve ASSET` yourself in a terminal. Approval is yours alone: `--approve` needs an interactive terminal, agent `ops` cannot approve or unflag a source, and the MCP `sources` tool has no approve option.
 
 To make missing pictures instead of finding them, see [Pictures and video with Higgsfield](generate.md).
 

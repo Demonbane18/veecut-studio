@@ -208,6 +208,7 @@ impl super::Edit<'_> {
                 .with_context(|| {
                     format!("{name} was not found. Add it to your media, or give its full path.")
                 })?;
+                self.scene.ws.check_agent_file(&path)?;
                 let dir = self.scene.dir();
                 let real = std::fs::canonicalize(&path).ok();
                 let known = self.p.assets.iter().find(|asset| {

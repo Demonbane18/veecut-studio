@@ -111,6 +111,14 @@ impl Files {
         }
     }
 
+    /// Reads the files again that could not be opened: what opens them is here now.
+    pub fn look_again(&mut self) {
+        let closed = |file: &File| matches!(file.seen, Some(Err(_)));
+        let again = self.list.extract_if(.., |file| closed(file));
+        let again = again.map(|file| file.path).collect();
+        self.give(again);
+    }
+
     /// Something given is still being read.
     pub fn reading(&self) -> bool {
         self.asked > 0

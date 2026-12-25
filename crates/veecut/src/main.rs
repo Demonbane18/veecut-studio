@@ -61,7 +61,11 @@ enum Command {
         dir: Option<PathBuf>,
     },
     /// Check ffmpeg, transcription, agents, Higgsfield and the skills catalog.
-    Doctor,
+    Doctor {
+        /// Fetch an ffmpeg that only VeeCut uses, when this computer has none or an old one.
+        #[arg(long)]
+        ffmpeg: bool,
+    },
     /// Let VeeCut use an agent or Higgsfield, signing in from this terminal when needed. Without a
     /// name, the status of what is connected.
     Connect(connect_cmd::ConnectArgs),
@@ -207,7 +211,11 @@ fn main() -> ExitCode {
     };
     let result = match cli.command {
         Command::Init { dir } => init(dir.as_deref().or(ws)),
-        Command::Doctor => connect_cmd::doctor(ws),
+        Command::Doctor { ffmpeg } => match ffmpeg {
+            true => commands::fetch_ffmpeg(&mut progress),
+            false => Ok(()),
+        }
+        .and_then(|()| connect_cmd::doctor(ws)),
         Command::Connect(args) => connect_cmd::connect(args, cli.json, ws),
         Command::Disconnect { agent } => connect_cmd::disconnect(&agent),
         Command::Sample => Ctx::open(ws).and_then(|c| c.sample(&mut progress)),

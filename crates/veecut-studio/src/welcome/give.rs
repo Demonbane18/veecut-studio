@@ -17,11 +17,12 @@ struct Trouble {
     words: String,
     /// The whole reason, in a tooltip.
     detail: String,
-    fix: Option<(&'static str, Fix)>,
+    fix: Option<(String, Fix)>,
 }
 
 #[derive(Clone)]
 enum Fix {
+    GetFfmpeg,
     CopyInstall,
     Speech,
     Remove(PathBuf),
@@ -98,6 +99,8 @@ impl Studio {
         let trouble = self.trouble(kind);
         if let Some(error) = self.start.error.clone() {
             self.error_line(ui, &error);
+        } else if let Some(getting) = &self.start.ffmpeg {
+            getting.show(ui, "Getting ffmpeg");
         } else if let Some(trouble) = &trouble {
             self.trouble_line(ui, trouble);
         } else if let Some(kind) = kind.filter(|_| needs.is_empty()) {
@@ -366,8 +369,12 @@ impl Studio {
                         if self.start.sample.is_some() {
                             theme::busy(ui);
                             ui.weak("Making the sample");
-                        } else if ui.add(kit::quiet((Icon::PLAY, "Try the sample"))).clicked() {
-                            self.use_sample();
+                        } else {
+                            let sample = kit::quiet((Icon::PLAY, "Try the sample"));
+                            let able = self.missing_tool().is_none();
+                            if ui.add_enabled(able, sample).clicked() {
+                                self.use_sample();
+                            }
                         }
                     }
                 });
@@ -756,13 +763,16 @@ impl Studio {
                 words.on_hover_text(&trouble.detail);
             }
             if let Some((label, act)) = &trouble.fix
-                && ui.button(*label).clicked()
+                && ui.button(label).clicked()
             {
                 fix = Some(act.clone());
             }
         });
         match fix {
             None => {}
+            Some(Fix::GetFfmpeg) => {
+                self.start.ffmpeg = Some(Job::spawn_cancellable(veecut_engine::ffmpeg::fetch));
+            }
             Some(Fix::CopyInstall) => {
                 ui.ctx().copy_text(INSTALL.into());
                 self.post_status(
@@ -784,14 +794,30 @@ impl Studio {
         }
     }
 
+    /// Why this computer cannot open or save video, in the engine's words.
+    fn missing_tool(&self) -> Option<&String> {
+        let ready = self.readiness.result.as_ref()?.as_ref().ok()?;
+        ready.tools.first()
+    }
+
     /// The first thing that keeps a first cut of `kind` from starting, besides what is missing.
     fn trouble(&self, kind: Option<VideoKind>) -> Option<Trouble> {
         let ready = self.readiness.result.as_ref()?.as_ref().ok();
-        if let Some(tool) = ready.and_then(|ready| ready.tools.first()) {
+        if let Some(tool) = self.missing_tool() {
+            let words = match tool.contains(" is version ") {
+                true => "This computer has an old ffmpeg. VeeCut opens and saves video with it.",
+                false => "One thing is missing: ffmpeg, the free tool that opens and saves video.",
+            };
             return Some(Trouble {
-                words: "VeeCut needs ffmpeg to open videos.".into(),
+                words: words.into(),
                 detail: tool.clone(),
-                fix: Some(("Copy the command", Fix::CopyInstall)),
+                fix: Some(match veecut_engine::ffmpeg::download_size() {
+                    Some(size) => {
+                        let label = format!("Get it, {} MB", size.div_ceil(1_000_000));
+                        (label, Fix::GetFfmpeg)
+                    }
+                    None => ("Copy the command".into(), Fix::CopyInstall),
+                }),
             });
         }
         let files = &self.start.files.list;
@@ -800,7 +826,7 @@ impl Studio {
                 return Some(Trouble {
                     words: format!("{} cannot be opened.", filename(&file.path)),
                     detail: error.clone(),
-                    fix: Some(("Remove", Fix::Remove(file.path.clone()))),
+                    fix: Some(("Remove".into(), Fix::Remove(file.path.clone()))),
                 });
             }
         }
@@ -810,7 +836,7 @@ impl Studio {
             return Some(Trouble {
                 words: "Best moments come from one video at a time.".into(),
                 detail: String::new(),
-                fix: Some(("Keep the first", Fix::KeepFirstVideo)),
+                fix: Some(("Keep the first".into(), Fix::KeepFirstVideo)),
             });
         }
         let microphone = kind == VideoKind::Podcast && self.start.has(InboxKind::Audio) > 0;
@@ -825,7 +851,7 @@ impl Studio {
             return Some(Trouble {
                 words: "Nobody can be heard in this video.".into(),
                 detail: "It has no sound.".into(),
-                fix: Some(("Make a vlog", Fix::Kind(VideoKind::Vlog))),
+                fix: Some(("Make a vlog".into(), Fix::Kind(VideoKind::Vlog))),
             });
         }
         let speech = ready.and_then(|ready| ready.speech.as_ref());
@@ -833,7 +859,7 @@ impl Studio {
             return Some(Trouble {
                 words: "VeeCut cannot listen to speech yet.".into(),
                 detail: speech.clone(),
-                fix: Some(("Set it up", Fix::Speech)),
+                fix: Some(("Set it up".into(), Fix::Speech)),
             });
         }
         None

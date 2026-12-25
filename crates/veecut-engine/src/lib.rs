@@ -8,6 +8,7 @@ pub mod captions;
 pub mod config;
 pub mod derive;
 mod download;
+pub mod ffmpeg;
 pub mod fix;
 pub mod footage;
 pub mod fsutil;

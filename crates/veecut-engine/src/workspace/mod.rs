@@ -325,8 +325,19 @@ impl Workspace {
     /// agent reads and at the company whose voice says them. [`read_words`] has the rules for
     /// everybody; an agent's file also has to be in this workspace.
     pub fn check_words(&self, path: &Path) -> Result<()> {
-        let real = words_file(path)?;
-        if in_agent_run() && !real.starts_with(self.root.canonicalize()?) {
+        words_file(path)?;
+        self.check_agent_file(path)
+    }
+
+    /// Refuses a file outside this workspace, links followed, that an agent wants to use. A
+    /// person may use any.
+    pub(crate) fn check_agent_file(&self, path: &Path) -> Result<()> {
+        if in_agent_run()
+            && !path
+                .canonicalize()
+                .with_context(|| format!("reading {}", path.display()))?
+                .starts_with(self.root.canonicalize()?)
+        {
             bail!(
                 "{} is outside this workspace; agents can only use files inside it",
                 path.display()

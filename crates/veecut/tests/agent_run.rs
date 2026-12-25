@@ -203,6 +203,7 @@ fn check_frames_are_png_and_agents_name_files_inside_the_workspace() {
     let asset = format!(
         r#"{{"op":"set","path":"/assets","value":[{{"id":"asset-1","path":{photo:?},"kind":"image","role":"broll"}}]}}"#
     );
+    let named = format!("file={photo}");
 
     for command in ["frame", "frames"] {
         refused(
@@ -220,6 +221,7 @@ fn check_frames_are_png_and_agents_name_files_inside_the_workspace() {
         &["add", &photo],
         &["captions", "--import", &words],
         &["ops", &asset],
+        &["do", "corner_picture", &named],
     ] {
         refused(&veecut(&root, true, args), "outside this workspace");
     }

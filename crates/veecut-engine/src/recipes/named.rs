@@ -3,21 +3,30 @@
 use std::path::Path;
 
 use super::sample;
-use crate::project::VideoKind;
+use crate::media;
+use crate::project::{AssetKind, VideoKind};
 
 /// The longest name taken from a file.
 const LONGEST: usize = 48;
 
-/// What a video made from the file or folder at `path` is called: the name somebody gave that, or
-/// the kind and the day, such as "Short video, Dec 25".
-pub fn video_name(path: Option<&Path>, kind: VideoKind) -> String {
-    path.and_then(chosen_name).unwrap_or_else(|| {
+/// What a video made from `files` is called: the name somebody gave the first of them, or the kind
+/// and the day, such as "Short video, Dec 25". One of several clips does not give the whole its name.
+pub fn video_name<'a>(files: impl IntoIterator<Item = &'a Path>, kind: VideoKind) -> String {
+    let mut files = files.into_iter().peekable();
+    let first = files.peek().copied();
+    let shows = |file: &&Path| {
+        let kind = media::kind_by_name(file);
+        matches!(kind, Some(AssetKind::Video | AssetKind::Image))
+    };
+    let several = files.filter(shows).nth(1).is_some();
+    let first = first.filter(|_| !several);
+    first.and_then(chosen_name).unwrap_or_else(|| {
         let kind = match kind {
             VideoKind::TalkingHeadShort => "Short video",
             VideoKind::TalkingHeadLong => "Long video",
             VideoKind::Tutorial => "Tutorial",
             VideoKind::Podcast => "Podcast",
-            VideoKind::Clips => "Clips",
+            VideoKind::Clips => "Best moments",
             VideoKind::Vlog => "Vlog",
             VideoKind::Explainer => "Faceless video",
             VideoKind::Promo => "Promo",
@@ -48,6 +57,20 @@ pub fn chosen_name(path: &Path) -> Option<String> {
     if words.is_empty() || made_up(&words) {
         return None;
     }
+    Some(short(words))
+}
+
+/// The name of a video that shows this line first: "Built piece by piece." is "Built piece by
+/// piece".
+pub(super) fn from_line(line: &str) -> String {
+    let end = |c: char| c.is_ascii_punctuation() && !matches!(c, '!' | '?' | ')');
+    let name = short(line.split_whitespace());
+    let name = name.trim_matches(end);
+    if name.is_empty() { line } else { name }.to_owned()
+}
+
+/// As many of `words` as fit a name.
+fn short<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
     let mut short = String::new();
     for word in words {
         if !short.is_empty() && short.chars().count() + 1 + word.chars().count() > LONGEST {
@@ -58,7 +81,7 @@ pub fn chosen_name(path: &Path) -> Option<String> {
         }
         short.push_str(word);
     }
-    Some(short)
+    short
 }
 
 fn made_up(words: &[&str]) -> bool {
@@ -140,7 +163,16 @@ mod tests {
         }
         let today = chrono::Local::now().format("%b %-d").to_string();
         let file = Path::new("IMG_0130.MOV");
-        let made = video_name(Some(file), VideoKind::TalkingHeadShort);
+        let made = video_name([file], VideoKind::TalkingHeadShort);
         assert_eq!(made, format!("Short video, {today}"));
+        let cameras = ["cam a left.mp4", "cam b right.mp4"].map(Path::new);
+        let one = video_name([cameras[0], Path::new("lines.txt")], VideoKind::Podcast);
+        assert_eq!(one, "cam a left");
+        assert_eq!(
+            video_name(cameras, VideoKind::Podcast),
+            format!("Podcast, {today}")
+        );
+        assert_eq!(from_line("Built piece by piece."), "Built piece by piece");
+        assert_eq!(from_line("Ready?"), "Ready?");
     }
 }

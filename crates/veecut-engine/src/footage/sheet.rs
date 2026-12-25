@@ -140,9 +140,11 @@ pub fn contact_sheet(candidates: &[Candidate], out: &Path) -> Result<()> {
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
+    let mut png = std::io::Cursor::new(Vec::new());
     sheet
-        .save_with_format(out, image::ImageFormat::Png)
-        .with_context(|| format!("writing {}", out.display()))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .with_context(|| format!("writing {}", out.display()))?;
+    crate::fsutil::write_atomic(out, &png.into_inner())
 }
 
 fn thumbnail(url: &str) -> Option<RgbaImage> {

@@ -33,6 +33,11 @@ pub(in crate::app) struct Looks {
 }
 
 impl Looks {
+    /// For another project: the filters are shown on its own picture.
+    pub fn reopen(&mut self) {
+        self.previews = Previews::default();
+    }
+
     /// Every filter picture asked for has arrived.
     pub fn ready(&self) -> bool {
         self.previews.job.is_none()
@@ -432,11 +437,11 @@ impl Studio {
                 ui.ctx().request_repaint();
             }
             Some(StyleAction::Apply(name, dir)) => {
-                self.apply(inspector::take_draft(ui.ctx()));
+                self.finish_typing();
                 self.configure_style(name, dir);
             }
             Some(StyleAction::Try(title, dir, only)) => {
-                self.apply(inspector::take_draft(ui.ctx()));
+                self.finish_typing();
                 self.try_style(&title, &dir, only);
             }
             Some(StyleAction::Section(name, dir, section)) => {

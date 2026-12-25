@@ -70,7 +70,7 @@ Replace the example asset IDs with image IDs from `veecut status --json`. Remove
 
 You can add a video skill from a folder, a `.zip` or `.tar.gz`, GitHub, a Google Drive file or public folder link, or an https link.
 
-In Studio, open **Settings > Styles**. Paste a link and press Enter, choose a file with the folder icon, or drop a folder or archive on the window. A new style is chosen when it is there. A skill without a look goes to your agent, and **Show it** opens it in Connections.
+In Studio, open **Settings > Styles** and drop a folder or archive on the window. Or press **Find more**, then paste a link and press Enter, or choose a file with the folder icon. A new style is chosen when it is there. A skill without a look goes to your agent, and **Show it** opens it in Connections.
 
 - **Yours** shows your styles on your own edit. Choose one to see what it is for, and press **Apply** to use it. **Settings > Connections** ends with the skills only your agent uses. Its menu opens the folder, checks it, brings the newest version and removes it. **Details** has the licence, where it is from and its scripts. A warning sign means it has no licence, cannot be read or needs a newer VeeCut.
 - **Find more** starts with what is good for this video, then the whole [catalog](#skills-catalog). A skill that is not marked safe, or that no list knows, is added only after you press **Add anyway**.

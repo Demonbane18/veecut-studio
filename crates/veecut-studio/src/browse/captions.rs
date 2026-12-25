@@ -58,6 +58,7 @@ impl Captions {
     pub fn go_to(&mut self, place: &str, typed: String) {
         self.part = match place {
             "words" => Part::Words,
+            "styles" => Part::Styles,
             _ => Part::Lines,
         };
         self.words.find(typed);
@@ -148,18 +149,31 @@ impl Studio {
         self.poll_words(ctx);
     }
 
-    /// Puts `next` in place of the edit, as one step to undo.
+    /// Puts `next` in place of the edit, as one step to undo. Its words can stand in other captions,
+    /// so the one at the time of a selected caption is selected after it.
     fn replace_edit(&mut self, next: Result<Project>) -> bool {
-        match next {
-            Ok(next) => self.apply(vec![Op::Set {
-                path: "/".into(),
-                value: json!(next),
-            }]),
+        let next = match next {
+            Ok(next) => next,
             Err(error) => {
                 self.refused(&error);
-                false
+                return false;
             }
+        };
+        let old = self.document.as_ref().map(|doc| &doc.project);
+        let mut old = old.map_or(&[][..], pages::current).iter();
+        let selected = old.find(|page| self.selection.contains(&page.id));
+        let selected = selected.map(|page| page.start + page.duration / 2.0);
+        let there = |page: &&Item| selected.is_some_and(|at| page.start <= at && at < page.end());
+        let page = pages::current(&next).iter().find(there);
+        let page = page.map(|page| page.id.clone());
+        let done = self.apply(vec![Op::Set {
+            path: "/".into(),
+            value: json!(next),
+        }]);
+        if done && self.selection.is_empty() {
+            self.selection.extend(page);
         }
+        done
     }
 
     /// The other things to do with captions, under a button at the right of a part's first row.
@@ -208,7 +222,7 @@ impl Studio {
             row(ui, has, Icon::TRASH, "Remove captions", files::Act::Remove);
         });
         if let Some(act) = act {
-            self.captions_act(act, ui.ctx());
+            self.captions_act(act);
         }
     }
 }
@@ -429,6 +443,158 @@ mod tests {
         assert_eq!(lines(&rig), two);
     }
 
+    /// Opens the first caption of more than one word, with the cursor behind the last.
+    fn open_line(rig: &mut Rig) -> usize {
+        let all = lines(rig);
+        let index = all.iter().position(|line| line.contains(' ')).unwrap();
+        rig.click(&all[index], false);
+        rig.frame(vec![]);
+        index
+    }
+
+    #[test]
+    fn what_is_still_being_typed_is_saved_and_exported() {
+        let name = "what_is_still_being_typed_is_saved_and_exported";
+        if !testing::with_ffmpeg(module_path!(), name, &[]) {
+            return;
+        }
+        let mut rig = captioned();
+        rig.studio.browse.captions.part = Part::Lines;
+        rig.frame(vec![]);
+        let line = open_line(&mut rig);
+        let first = lines(&rig)[line].clone();
+        let path = rig.studio.document.as_ref().unwrap().path.clone();
+        let saved = || Project::load(&path).unwrap();
+
+        rig.frame(vec![egui::Event::Text(" na".into())]);
+        assert_eq!(lines(&rig)[line], first, "it is a draft while it is typed");
+        rig.frame(vec![testing::key(Key::S, egui::Modifiers::COMMAND)]);
+        assert_eq!(lines(&rig)[line], format!("{first} na"));
+        assert_eq!(saved(), *rig.project());
+
+        rig.frame(vec![]);
+        rig.frame(vec![egui::Event::Text(" po".into())]);
+        rig.studio.menus.rename = Some("Sa palengke".into());
+        rig.click("Export", false);
+        assert!(rig.studio.export.open);
+        assert_eq!(lines(&rig)[line], format!("{first} na po"));
+        assert_eq!(rig.project().name, "Sa palengke");
+        rig.studio.export.open = false;
+
+        // Another tab hides the line. What the inspector says after that is not put back.
+        rig.frame(vec![]);
+        rig.key(Key::Escape);
+        rig.frame(vec![]);
+        open_line(&mut rig);
+        rig.frame(vec![egui::Event::Text(" ba".into())]);
+        rig.studio.browse.tab = Tab::Media;
+        rig.frame(vec![]);
+        assert_eq!(lines(&rig)[line], format!("{first} na po ba"));
+
+        // Words on the picture, when the window closes.
+        let id = pages::current(rig.project())[line].id.clone();
+        let project = rig.project().clone();
+        rig.studio.picture.type_in(&project, &id);
+        rig.frame(vec![]);
+        rig.frame(vec![]);
+        rig.frame(vec![egui::Event::Text("Salamat".into())]);
+        let ctx = rig.ctx.clone();
+        rig.studio.close_requested(&ctx);
+        assert_eq!(rig.studio.closing, None);
+        assert_eq!(lines(&rig)[line], "Salamat");
+        assert_eq!(saved(), *rig.project());
+    }
+
+    #[test]
+    fn keys_belong_to_the_question_over_the_edit() {
+        let name = "keys_belong_to_the_question_over_the_edit";
+        if !testing::with_ffmpeg(module_path!(), name, &[]) {
+            return;
+        }
+        let mut rig = captioned();
+        let clip = rig.project().main().items[0].id.clone();
+        rig.studio.selection = HashSet::from([clip]);
+        let before = rig.project().clone();
+        rig.studio.captions_act(files::Act::Translate);
+        rig.frame(vec![]);
+        rig.frame(vec![]);
+        assert!(rig.sees("Translate captions"));
+        for key in [Key::Delete, Key::Space, Key::S] {
+            rig.key(key);
+            assert_eq!(*rig.project(), before, "{key:?}");
+            assert!(!rig.studio.playback.playing, "{key:?}");
+        }
+        rig.key(Key::Escape);
+        rig.frame(vec![]);
+        assert!(!rig.sees("Translate captions"));
+        assert_eq!(rig.studio.selection.len(), 1, "Escape did one thing");
+        rig.key(Key::Delete);
+        assert_ne!(*rig.project(), before);
+    }
+
+    #[test]
+    fn a_colour_that_is_dragged_is_one_step() {
+        let name = "a_colour_that_is_dragged_is_one_step";
+        if !testing::with_ffmpeg(module_path!(), name, &[]) {
+            return;
+        }
+        let mut rig = captioned();
+        rig.studio.browse.captions.part = Part::Lines;
+        let marked = Op::Set {
+            path: "/captions/mode".into(),
+            value: json!(CaptionMode::Highlight),
+        };
+        rig.studio.apply(vec![marked]);
+        rig.frame(vec![]);
+        let (was, before) = (rig.project().captions.highlight, steps(&rig));
+        rig.click("Marked word", false);
+        rig.frame(vec![]);
+        rig.frame(vec![]);
+        // The square of the picker, in the one popup there is.
+        let popup = rig.ctx.memory(|memory| {
+            let layers = memory.layer_ids();
+            let popup = layers.filter(|layer| layer.order == egui::Order::Foreground);
+            memory.area_rect(popup.last()?.id)
+        });
+        let popup = popup.expect("the picker");
+        let from = popup.lerp_inside(egui::vec2(0.3, 0.75));
+        rig.pointer(from, Some(true));
+        for step in 1..12 {
+            rig.pointer(from + egui::vec2(6.0 * step as f32, 0.0), None);
+        }
+        assert_eq!(steps(&rig), before, "nothing yet");
+        rig.pointer(from + egui::vec2(66.0, 0.0), Some(false));
+        rig.frame(vec![]);
+        assert_eq!(steps(&rig), before + 1);
+        assert_ne!(rig.project().captions.highlight, was);
+    }
+
+    #[test]
+    fn a_look_chosen_at_the_right_groups_the_words_too() {
+        let name = "a_look_chosen_at_the_right_groups_the_words_too";
+        if !testing::with_ffmpeg(module_path!(), name, &[]) {
+            return;
+        }
+        let mut rig = captioned();
+        let before = rig.project().clone();
+        let looks = actions::caption_looks();
+        let (_, look) = looks.iter().find(|(name, _)| *name == "Subtitle").unwrap();
+        let page = pages::current(&before)[0].id.clone();
+        rig.studio.browse.tab = Tab::Media;
+        rig.studio.selection = HashSet::from([page]);
+        rig.frame(vec![]);
+        rig.click("Style", false);
+        rig.frame(vec![]);
+        rig.click("Subtitle", false);
+        rig.frame(vec![]);
+        let wanted = actions::restyle_captions(&before, look).unwrap();
+        assert_eq!(rig.project().captions, wanted.captions);
+        assert_eq!(pages::to_srt(rig.project()), pages::to_srt(&wanted));
+        assert!(lines(&rig).len() < pages::current(&before).len());
+        assert!(rig.sees("Style"), "the settings of the caption stay open");
+        assert_eq!(rig.studio.selection.len(), 1);
+    }
+
     #[test]
     fn subtitles_come_back_the_same_and_another_language_goes_under_them() {
         let name = "subtitles_come_back_the_same_and_another_language_goes_under_them";
@@ -445,8 +611,7 @@ mod tests {
             let file = home.join(format!("talk.{ending}"));
             std::fs::write(&file, words).unwrap();
             // Into an edit without captions they go right away.
-            rig.studio
-                .captions_act(files::Act::Remove, &rig.ctx.clone());
+            rig.studio.captions_act(files::Act::Remove);
             assert!(!rig.studio.has_captions());
             rig.studio.import_subtitles(&file);
             assert_eq!(

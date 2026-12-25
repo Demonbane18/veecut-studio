@@ -54,8 +54,8 @@ fn request(into: &str, under: bool) -> String {
 }
 
 impl Studio {
-    pub(super) fn captions_act(&mut self, act: Act, ctx: &egui::Context) {
-        self.apply(inspector::take_draft(ctx));
+    pub(super) fn captions_act(&mut self, act: Act) {
+        self.finish_typing();
         match act {
             Act::Translate => {
                 self.browse.captions.translate = Some(Translate {
@@ -115,8 +115,7 @@ impl Studio {
         let Some(doc) = &self.document else { return };
         let name = filename(file);
         let read = || -> Result<Import> {
-            let bytes = std::fs::read(file).with_context(|| format!("reading {name}"))?;
-            let text = subtitles::decode(&bytes)?;
+            let text = subtitles::open(file)?;
             let count = subtitles::import(&doc.project, &text)?.pages.len();
             Ok(Import {
                 name: name.clone(),

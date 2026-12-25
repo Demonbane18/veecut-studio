@@ -4,7 +4,7 @@ VeeCut is tested on Macs with Apple silicon. Windows (x64) is early. There is no
 
 VeeCut opens and saves video with FFmpeg 5.1 or newer. If your computer has none, or an old one, the app offers to get one that only VeeCut uses. `veecut doctor --ffmpeg` does the same in a terminal.
 
-These pages describe the newest code. The [changelog](../CHANGELOG.md) lists under Unreleased what is not in a download yet.
+These pages describe the newest version. The [changelog](../CHANGELOG.md) says what changed in it.
 
 ## Download for Apple silicon
 
@@ -23,7 +23,8 @@ The `veecut` file beside the app is the command for the terminal. Run `./veecut 
 <details>
 <summary>Which release has what, and how each one was tested</summary>
 
-- [v0.3.1](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.1) is the release to use. It is v0.3.0 with one fix: Higgsfield no longer fails after one lost connection. Before the release, the whole first edit (sample, Auto-edit, play, export) ran in the app on an Apple Silicon Mac mini. Dragging on the picture with a real mouse is not tried yet.
+- [v0.4.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.4.0) is the release to use. It makes VeeCut a full editor, gets ffmpeg by itself and adds voices, music and edits by typing. The [README](../README.md#any-kind-of-video) says how far each kind of video is. Not tested yet: a real microphone, Gemini and ElevenLabs voices, a Pexels search, and footage in 4K, at 60 frames a second or from an iPhone.
+- [v0.3.1](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.1) is v0.3.0 with one fix: Higgsfield no longer fails after one lost connection. Before the release, the whole first edit (sample, first cut, play, export) ran in the app on an Apple Silicon Mac mini.
 - [v0.3.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.0) made agents and services opt-in, added editing on the picture itself, and made long, HDR and Taglish recordings work.
 - The [v0.2.0 pre-release](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.2.0) added the guided first edit, styles you can mix part by part, drag and drop, Higgsfield and faster export.
 - [v0.1.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.1.0) is the first release. Please don't use it: a workspace from someone else could run programs on your computer. v0.2.0 fixed that.
@@ -47,7 +48,7 @@ CI builds VeeCut and runs every test on macOS, Ubuntu and Windows (x64).
 
 `veecut.exe` is not signed, so SmartScreen may warn the first time. `.\veecut.exe doctor` shows what is ready and what is missing.
 
-v0.3.1 passes every test on Windows in CI, but nobody has tried its ZIP by hand on a Windows PC yet. The last one tried by hand was v0.1.0 on Windows 10: playback, a trim with Undo and Redo, and a 720p export worked. Agents, speech to text, AI voices and recording are untried there.
+CI runs every test on Windows, but nobody has tried v0.4.0 by hand on a Windows PC yet. The last version tried by hand was v0.1.0 on Windows 10: playback, a trim with Undo and Redo, and a 720p export worked. Agents, speech to text, AI voices and recording are untried there.
 
 <details>
 <summary>Development builds and building on Windows</summary>
@@ -82,8 +83,8 @@ Install VeeCut Studio (https://github.com/Demonbane18/veecut-studio) on this Mac
 1. CHECK. Confirm this is an Apple Silicon Mac (uname -m says arm64). If it isn't, stop and tell me
    the prebuilt app won't run here; offer the source build in step 3 instead.
 2. FFMPEG. Run `ffmpeg -version` and `ffprobe -version`. VeeCut needs 5.1 or newer. If either is
-   missing, install it with `brew install ffmpeg`; if it is older, use `brew upgrade ffmpeg`. If
-   Homebrew isn't installed, tell me how to install it and wait for me.
+   missing or older, run `veecut doctor --ffmpeg` after step 4. It downloads 58 MB and gets one that
+   only VeeCut uses.
 3. GET THE APP, first option that works:
    a. If a release includes veecut-macos-arm64.zip, download the newest one from
       https://github.com/Demonbane18/veecut-studio/releases
@@ -108,8 +109,8 @@ Install VeeCut Studio (https://github.com/Demonbane18/veecut-studio) on this Mac
    first launch. Tell me to press "Try the sample" first, or to drop a video of myself
    into the window, and then "Make a first cut".
 
-Rules: change nothing outside ~/Applications, ~/.local/bin, ~/Movies/VeeCut, the temporary folder
-and the tools above. Never run scripts that come inside skills or style packs; VeeCut doesn't need
+Rules: change nothing outside ~/Applications, ~/.local/bin, ~/Movies/VeeCut, ~/.veecut, the temporary
+folder and the tools above. Never run scripts that come inside skills or style packs; VeeCut doesn't need
 them. Don't connect any agent or service to VeeCut; I do that myself. Don't post, publish or upload
 anything.
 ```

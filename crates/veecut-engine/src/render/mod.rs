@@ -207,8 +207,8 @@ pub fn export_shown(
         None => (None, Duration::ZERO),
     };
     let loudness = match &wav {
-        Some(wav) => audio::fit_true_peak(&tmp, project.audio.true_peak_db, |limit| {
-            audio::remux_limited(&tmp, wav.path(), limit)
+        Some(wav) => audio::fit_true_peak(&tmp, project.audio.true_peak_db, |limit, lift| {
+            audio::remux_limited(&tmp, wav.path(), limit, lift)
         })
         .context("bringing the exported audio under its true-peak ceiling")?,
         None => None,

@@ -121,6 +121,14 @@ impl Desk {
             .try_at(0.0, ask)
             .unwrap_or_else(|e| panic!("{ask}: {e:#}"));
         done.project.validate().unwrap();
+        // Only a voice may go on over black, and VeeCut says so.
+        let over = |p: &Project| p.duration() - length(p);
+        if !ask.starts_with("voice_over") && over(&self.p) < 0.001 {
+            assert!(over(&done.project) < 0.001, "{ask} ends on black");
+            let pages = crate::captions::current(&done.project).last();
+            let last = pages.map_or(0.0, |page| page.end() - length(&done.project));
+            assert!(last < 0.001, "{ask}: the last caption goes on for {last} s");
+        }
         done
     }
 

@@ -8,6 +8,8 @@ use super::*;
 use veecut_engine::{actions::Spoken, generate::Stop, transcript::Transcript};
 
 pub(in crate::app) const SEARCH: &str = "speech_search";
+/// The edit has just changed, and a cut would be in the wrong place.
+const STALE: &str = "Reading the words again. Cut once more in a moment.";
 
 /// The room for the times at the left, the height of a line, and the gap between paragraphs.
 const GUTTER: f32 = 42.0;
@@ -25,7 +27,7 @@ pub(in crate::app) struct Words {
     /// What is said, once it was read, and for which state of the project.
     said: Option<Said>,
     of: Option<Of>,
-    reading: Option<(Of, mpsc::Receiver<Option<Said>>)>,
+    reading: Option<Reading>,
     /// When the transcripts were last looked at, and what they were then.
     looked: Option<(Instant, u64)>,
     page: Option<Page>,
@@ -43,6 +45,20 @@ pub(in crate::app) struct Words {
 
 /// A state of the project: which one, which edit of it, and its transcripts.
 type Of = (u64, u64, u64);
+
+/// The words of one state on their way: at once, and again with the pauses measured.
+struct Reading {
+    of: Of,
+    rx: mpsc::Receiver<Option<Said>>,
+    stop: Stop,
+}
+
+/// Listening for pauses in an edit that has changed since is of no use.
+impl Drop for Reading {
+    fn drop(&mut self) {
+        self.stop.stop();
+    }
+}
 
 struct Said {
     spoken: Spoken,
@@ -350,17 +366,18 @@ impl Studio {
         }
         let transcripts = words.looked.map_or(0, |looked| looked.1);
         let of = (self.epoch, doc.revision, transcripts);
-        while let Some((state, reading)) = words.reading.take() {
-            match reading.try_recv() {
+        while let Some(reading) = words.reading.take() {
+            match reading.rx.try_recv() {
                 Ok(said) => {
-                    words.take(said, state);
-                    words.reading = Some((state, reading));
+                    words.take(said, reading.of);
+                    words.reading = Some(reading);
                 }
-                Err(mpsc::TryRecvError::Empty) => {
-                    words.reading = Some((state, reading));
+                // A long talk takes a while to measure. Nobody waits for that of an older edit.
+                Err(mpsc::TryRecvError::Empty) if reading.of == of => {
+                    words.reading = Some(reading);
                     return;
                 }
-                Err(mpsc::TryRecvError::Disconnected) => {}
+                Err(_) => {}
             }
         }
         if words.of == Some(of) {
@@ -369,7 +386,12 @@ impl Studio {
         let (ws, project) = (self.workspace.clone(), doc.project.clone());
         let file = doc.path.clone();
         let (tx, rx) = mpsc::channel();
-        words.reading = Some((of, rx));
+        let stop = Stop::default();
+        words.reading = Some(Reading {
+            of,
+            rx,
+            stop: stop.clone(),
+        });
         thread::spawn(move || {
             static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
             let scene = actions::Scene {
@@ -390,7 +412,7 @@ impl Studio {
             if tx.send(said).is_ok() && any {
                 crate::wake();
                 // The real pauses, which take listening to the sound once.
-                if actions::measure(&scene, &Stop::default()).is_ok() {
+                if actions::measure(&scene, &stop).is_ok() {
                     let _ = tx.send(read());
                 }
             }
@@ -775,6 +797,7 @@ impl Studio {
             return;
         };
         if self.words_are_stale() {
+            self.post_status(StatusKind::Status, STALE);
             return;
         }
         let text = short(&words.text(), 40);
@@ -795,6 +818,7 @@ impl Studio {
             return;
         };
         if self.words_are_stale() {
+            self.post_status(StatusKind::Status, STALE);
             return;
         }
         let pauses = &said.spoken.pauses;

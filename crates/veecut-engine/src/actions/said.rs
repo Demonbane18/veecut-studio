@@ -329,7 +329,7 @@ pub(super) fn clocks(times: &[(f64, f64)]) -> String {
 
 /// Words corrected in the captions replace the misheard ones, so a search, a hook and a cut see
 /// what the person sees.
-fn correct(project: &Project, words: &mut [TranscriptWord]) {
+pub(crate) fn correct(project: &Project, words: &mut [TranscriptWord]) {
     let mut shown = captions::current(project)
         .iter()
         .filter_map(|item| match &item.body {

@@ -136,6 +136,9 @@ pub struct Row {
     /// Input plus cache tokens of the run's first model request, when the CLI reports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_request_input_tokens: Option<u64>,
+    /// The model that answered, when the agent says so. `model` is the one that was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_by: Option<String>,
     pub claimed_success: bool,
     pub claim_evidence: String,
     pub failure_class: Option<String>,
@@ -663,6 +666,7 @@ pub fn synthetic_row() -> Row {
         cost_usd: Some(0.0),
         turns: Some(1),
         first_request_input_tokens: None,
+        answered_by: None,
         claimed_success: true,
         claim_evidence: "Done".into(),
         failure_class: None,

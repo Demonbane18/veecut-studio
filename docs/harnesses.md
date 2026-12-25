@@ -1,8 +1,10 @@
 # Coding agents in a VeeCut workspace
 
-Two things are separate. **Connecting** an agent lets Studio and `veecut agent` start it: nothing is connected until you choose it in Studio's Connections window or run `veecut connect NAME`, and `veecut disconnect NAME` takes it back. **The files below** let an agent you start yourself find VeeCut in this folder. To use VeeCut from that agent in any folder, open its card in Connections and choose Use VeeCut in any folder. It shows the entry first and adds it with the agent's own command.
+Two things are separate. **Connecting** an agent lets Studio and `veecut agent` start it: nothing is connected until you choose it in Studio's Connections window or run `veecut connect NAME`, and `veecut disconnect NAME` takes it back. **The files below** let an agent you start yourself find VeeCut in this folder. To use VeeCut from that agent in any folder, open the menu of its card in Connections and choose **Use in any folder**. It shows the entry first and adds it with the agent's own command.
 
 `veecut init` installs workspace instructions, the built-in skills and the MCP configuration listed below. Run it again after upgrading VeeCut. `veecut connect` reports agent readiness and the state of these files; `--json` includes the same file checks under `wiring`. Outside a workspace, `connect` still reports agents and sets `wiring` to `null`.
+
+Whatever the harness allows by itself, VeeCut's MCP tools use only files inside the workspace, links included. Media, subtitles and texts from elsewhere are refused, and the person puts them in `inbox/`. [What an agent may do](agents.md#what-an-agent-gets-and-may-do) has the whole list.
 
 A current file means its VeeCut entry matches this build. It does not mean the harness has approved the server, trusted the folder or signed in. These checks read files; they do not start agents or approve anything.
 
@@ -53,13 +55,13 @@ Built-in skills are different: the embedded `veecut`, `veecut-arcade`, `veecut-e
 
 Every harness connected to `veecut mcp` receives these tools through `tools/list`; no extra
 server or token is needed. The user installs the official Higgsfield CLI and connects through
-Studio's Generate tab or `veecut connect higgsfield`. VeeCut never reads the CLI's credentials.
+Studio's Media > Generate or `veecut connect higgsfield`. VeeCut never reads the CLI's credentials.
 The built-in `reference/higgsfield.md` is embedded in both workspace skill copies by `veecut init`.
 
 | Tool | Inputs and result |
 | --- | --- |
 | `higgsfield_status` | No arguments. Returns tagged readiness: `ready` with `plan` and `credits`, or `not_installed`, `signed_out`, `no_workspace`, `check_failed`; `agents_may_spend` says whether `generate` may create paid jobs. No account identity or tokens. |
-| `generate_models` | Required `media`: `image` or `video`. Returns `models` with `id` and `name`. Optional `model` also returns its `params` schema. |
+| `generate_models` | Required `media`: `image`, `video`, `song` or `sound`. Returns `models` with `id` and `name`. Optional `model` also returns its `params` schema. |
 | `generate_quote` | Required `media`, `prompt`; optional `model`, `params`, `start_image`, `project`. Returns `credits`, resolved `model`/`params`, `media`, `project`, `start_image` and `start_image_uploaded`. Creates no job. |
 | `generate` | Same job inputs, plus required accepted `credits`; optional `add_to_project`, `at`, `wait_seconds`. Refuses unless the human set `agents_may_spend = true`. Checks a fresh quote and limits before creation. Returns `status: done` with `path`, `job_id`, `credits`, `media`, `ai_generated`, `asset`, `project`, `at`; or `status: running` with `job_id`, `project`, `add_to_project`, `at`. |
 | `generate_wait` | Required `job_id`; optional `project`, `add_to_project`, `at`, `wait_seconds`. Resumes a job recorded in this workspace; no new job or charge. Same done/running result as `generate`. |
@@ -80,9 +82,13 @@ No project is needed to generate media. When projects exist, omission of `projec
 project for shape; explicit selectors stay inside this server's workspace.
 
 `add_to_project=true` imports the finished result into the project's Files. Optional `at`
-also places it on B-roll; it requires `add_to_project=true` and finite, non-negative seconds.
+also places it: a picture or video on B-roll, a sound on its own track, a song under the whole edit.
+It requires `add_to_project=true` and finite, non-negative seconds.
 Without `at`, import does not change the timeline. Imports save through the same guarded ops
 and undo path as other MCP media tools. Generated files keep their AI provenance and sidecar.
+
+`voices` also names the voices of a connected Higgsfield account. `say` and `edit` stop with the price
+of such a voice and go on only with that number as `credits`, where agents may spend.
 
 The CLI also supports `edit --generate-pictures [--picture-style TEXT]` for explainer, promo,
 music-video and documentary. It quotes the missing-line batch before creating jobs and asks
@@ -91,7 +97,6 @@ inputs. Through MCP, quote each required picture with `generate_quote`, tell the
 combined price, then, if agents may spend, call `generate` with their accepted credits.
 Generation failures must keep the recipe's fallback and be named in review, not replaced by
 another paid attempt.
-
 
 `wait_seconds` must be an integer from 1 to 600, default 120. Out-of-range or fractional values
 are errors, not clamped waits. A timeout returns `running`; the server job is still active.

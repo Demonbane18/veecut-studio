@@ -19,7 +19,7 @@ use crate::fsutil::write_atomic;
 use crate::graphics::{self, Taken, safe_area};
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, Animate, Asset, AssetKind, AssetRole, Clip, Fit, Item, ItemBody, LoopAnim, Point,
+    Anim, Animate, Asset, AssetKind, AssetRole, Canvas, Clip, Fit, Item, ItemBody, LoopAnim, Point,
     Project, Rect, TrackKind,
 };
 
@@ -289,11 +289,7 @@ fn add_picture(
             id
         }
     };
-    let canvas = &next.canvas;
-    let short = canvas.width.min(canvas.height) as f32;
-    let long = width.max(height).max(1) as f32;
-    let share = |side: u32, whole: u32| SIZE * short * side as f32 / long / whole as f32;
-    let size = (share(width, canvas.width), share(height, canvas.height));
+    let size = landing_size(&next.canvas, width, height);
     let id = place(&mut next, put, size, |frame| {
         let mut clip = Clip::new(asset, 0.0);
         clip.frame = Some(frame);
@@ -308,6 +304,29 @@ fn add_picture(
     })?;
     *project = next;
     Ok(id)
+}
+
+/// How much of the canvas a picture of `width` x `height` pixels takes when it lands.
+fn landing_size(canvas: &Canvas, width: u32, height: u32) -> (f32, f32) {
+    let short = canvas.width.min(canvas.height) as f32;
+    let long = width.max(height).max(1) as f32;
+    let share = |side: u32, whole: u32| SIZE * short * side as f32 / long / whole as f32;
+    (share(width, canvas.width), share(height, canvas.height))
+}
+
+/// The frame of a sticker that is a picture as large as it landed, about where its middle is.
+pub fn usual_frame(project: &Project, clip: &Clip) -> Option<Rect> {
+    let asset = project.asset(&clip.asset)?;
+    let (w, h) = landing_size(&project.canvas, asset.width, asset.height);
+    let middle = (clip.frame).map_or(Point::CENTER, |now| {
+        Point::new(now.x + now.w / 2.0, now.y + now.h / 2.0)
+    });
+    Some(Rect {
+        x: middle.x - w / 2.0,
+        y: middle.y - h / 2.0,
+        w,
+        h,
+    })
 }
 
 /// Writes the picture into the project's `stickers/` folder once and returns its path there. A
@@ -456,6 +475,42 @@ pub fn repeat(item: &Item) -> LoopAnim {
         ItemBody::Text(text) => text.anim_loop,
         _ => LoopAnim::None,
     }
+}
+
+/// The name of the sticker that `item` shows.
+pub fn name(project: &Project, item: &Item) -> Option<&'static str> {
+    if let Some(clip) = item.clip() {
+        let asset = project
+            .asset(&clip.asset)
+            .filter(|asset| is_picture(asset))?;
+        let file = asset.path.file_stem()?.to_str()?;
+        // A second file of that name ends in "-2".
+        let numbered = |rest: &str| rest.is_empty() || rest[1..].parse::<u32>().is_ok();
+        let own = |s: &&Sticker| {
+            let rest = file.strip_prefix(s.name);
+            rest.is_some_and(|rest| numbered(rest) && !rest.starts_with(char::is_alphanumeric))
+        };
+        return all().find(own).map(|sticker| sticker.name);
+    }
+    let turn = |motion: Option<&crate::project::Motion>| {
+        let first = motion.and_then(|motion| motion.keys.first());
+        first.map_or(0.0, |key| key.rotate)
+    };
+    let drawn = |s: &&Sticker| match &s.art {
+        Art::Drawn(draw) => {
+            let (_, body, motion) = draw(&project.canvas);
+            match (&body, &item.body) {
+                (ItemBody::Text(own), ItemBody::Text(there)) => own.text == there.text,
+                (ItemBody::Shape(own), ItemBody::Shape(there)) => {
+                    own.kind == there.kind && turn(motion.as_ref()) == turn(item.motion.as_ref())
+                }
+                _ => false,
+            }
+        }
+        Art::Picture(_) => false,
+    };
+    let found = is_sticker(project, item).then(|| all().find(drawn));
+    found.flatten().map(|sticker| sticker.name)
 }
 
 /// The op that makes a sticker keep doing `repeat`.

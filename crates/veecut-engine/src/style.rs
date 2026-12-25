@@ -1,6 +1,5 @@
 //! The user's style (my-style.toml) and lasting rules learned from notes (my-rules.md).
 
-use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -313,21 +312,15 @@ pub fn add_rule(path: &Path, rule: &str, user_words: &str) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .with_context(|| format!("opening {}", path.display()))?;
-    let mut text = String::new();
-    if existing.is_empty() {
+    let mut text = existing;
+    if text.is_empty() {
         text.push_str(RULES_HEADER);
-    } else if !existing.ends_with('\n') {
+    } else if !text.ends_with('\n') {
         text.push('\n');
     }
     let date = chrono::Local::now().format("%Y-%m-%d");
     text.push_str(&format!("- {rule} (\"{words}\", {date})\n"));
-    file.write_all(text.as_bytes())
-        .with_context(|| format!("writing {}", path.display()))
+    crate::fsutil::write_atomic(path, text.as_bytes())
 }
 
 /// The bullet lines of `my-rules.md` without their `- ` marker. Empty when the file is missing.

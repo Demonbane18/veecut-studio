@@ -109,6 +109,16 @@ fn said(dir: &Path, before: &Project) -> Vec<Said> {
     pages.iter().flat_map(words).collect()
 }
 
+/// When a change of `item` shows. A new zoom has a time of its own on the clip.
+fn shows_at(item: &Item, was: Option<&Item>) -> f64 {
+    let zooms = |item: &'_ Item| item.clip().map_or(Vec::new(), |clip| clip.zooms.clone());
+    let old = was.map(zooms).unwrap_or_default();
+    let fresh = zooms(item).into_iter().find(|zoom| !old.contains(zoom));
+    fresh.map_or(item.start, |zoom| {
+        (item.start + zoom.at).clamp(item.start, item.end())
+    })
+}
+
 /// What turned `before` into `after`. `dir` is the project's folder, where the words are that tell
 /// a pause from a sentence.
 pub(crate) fn between(before: &Project, after: &Project, dir: &Path) -> Changes {
@@ -132,6 +142,11 @@ pub(crate) fn between(before: &Project, after: &Project, dir: &Path) -> Changes 
     whole_lines(before, after, &mut lines);
     let mut seen: Vec<f64> = Vec::new();
     caption_lines(before, after, &old, &mut lines, &mut seen);
+    if before.captions != after.captions {
+        // Another look of all captions can move words to other pages, which is nowhere to look.
+        seen.clear();
+    }
+    let mut clips: Vec<f64> = Vec::new();
     let mut news = News::default();
     for track in &after.tracks {
         for item in &track.items {
@@ -142,10 +157,20 @@ pub(crate) fn between(before: &Project, after: &Project, dir: &Path) -> Changes 
             if was.is_some() && reshaped(before, after) {
                 continue;
             }
-            if news.note(after, track, item, was) {
-                seen.push(item.start);
+            // Black bars and backgrounds are there from the start to the end.
+            let whole = track.kind != TrackKind::Audio
+                && item.start < SAME
+                && item.end() + SAME > length(after);
+            if news.note(after, track, item, was) && !whole {
+                let main = track.kind == TrackKind::Main;
+                let to = if main { &mut clips } else { &mut seen };
+                to.push(shows_at(item, was));
             }
         }
+    }
+    // A change of every clip is one of the whole video, and has no places of its own.
+    if clips.len() == 1 || clips.len() < after.main().items.len() {
+        seen.extend(clips);
     }
     for track in &before.tracks {
         for item in &track.items {
@@ -790,6 +815,33 @@ mod tests {
             note: "look".into(),
         };
         assert_eq!(says(&[marker]), "", "a note is no change to the video");
+    }
+
+    #[test]
+    fn a_place_to_look_at_is_where_the_change_shows() {
+        let edit = edit();
+        let patch = |item: &str, patch: serde_json::Value| Op::Patch {
+            item: item.into(),
+            patch,
+        };
+        let zoom = json!({ "zooms": [{ "at": 2.0, "duration": 1.0, "scale": 1.2 }] });
+        assert_eq!(line(&edit, &[patch("clip-0", zoom)]).1, [2.0]);
+        // All of the video changed, so there is no place to go to.
+        let every = edit.main().items.iter();
+        let every: Vec<Op> = every
+            .map(|item| patch(&item.id, json!({ "volume": 0.5 })))
+            .collect();
+        assert!(every.len() > 1);
+        assert!(line(&edit, &every).1.is_empty());
+        let bars = Op::AddItem {
+            track: edit.tracks[edit.track_of_kind(TrackKind::Overlay).unwrap()]
+                .id
+                .clone(),
+            item: Item::new("bars", 0.0, 12.0, ItemBody::Adjust(Default::default())),
+        };
+        assert!(line(&edit, &[bars]).1.is_empty());
+        let bigger = [set("/captions/size", json!(0.06))];
+        assert!(line(&edit, &bigger).1.is_empty());
     }
 
     #[test]

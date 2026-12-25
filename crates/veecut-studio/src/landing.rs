@@ -518,9 +518,12 @@ mod tests {
             patch("clip-0", serde_json::json!({ "duration": 4.5 })),
             patch(
                 "clip-1",
-                serde_json::json!({ "duration": 4.5, "transition": fade }),
+                serde_json::json!({ "duration": 4.5, "transition": fade, "over_still": false }),
             ),
-            patch("clip-2", serde_json::json!({ "transition": fade })),
+            patch(
+                "clip-2",
+                serde_json::json!({ "transition": fade, "over_still": false }),
+            ),
         ];
         let (old, diff) = after(&edit(), &both);
         assert_eq!(

@@ -1,6 +1,8 @@
-# Higgsfield pictures and video
+# Higgsfield pictures, video, songs, sounds and voices
 
 Use Higgsfield when an edit needs missing visuals, B-roll or an explainer's pictures. Check the user's own media and free, licensed footage first. Prefer a generated picture with VeeCut's Rust-rendered Push/Glide or keyed motion when it can tell the story. The default picture model has quoted 0.75 credits per image; the default draft video has quoted 15 credits for 5 seconds. Prices change: always get a current quote. CLI generations spend plan credits even on an unlimited plan.
+
+Songs and sounds: `veecut do "add calm music"`, `music`, the sound kit and `find_footage` are free, so offer a generated one only when the user wants something about their own topic, or nothing free fits. A song quoted 2.9 credits for 20 seconds and 8.7 for a minute, a sound about 0.5 a second. You cannot hear the result: ask the user to listen.
 
 ## Permission and sign-in
 
@@ -12,11 +14,11 @@ MCP holds a private snapshot of the approved file during each request, so changi
 ## Quote, approve, generate
 
 1. Call `higgsfield_status`. If it is not ready, tell the user how to connect; do not handle credentials. `agents_may_spend` says whether you may create paid jobs. It is false unless the user turned it on.
-2. Call `generate_models` with `{"media":"image"}` or `{"media":"video"}` when choosing a model. Add `model` to get its parameter schema. Use scalar parameter values as strings; never invent flags.
-3. Call `generate_quote` with `media`, `prompt`, optional `model`, `params`, `project` and an approved `start_image`. With no model, images use `gpt_image_2_6`; video uses `seedance_2_5` with `draft=true`, `duration=5` and `resolution=720p`. A start image selects `mode=omni_reference`. The selected/current project's canvas supplies the shape; generation also works before any project exists.
-4. Tell the human the exact quoted credits and what they buy. When `agents_may_spend` is false, stop here: they generate it in Studio's Generate tab or with `veecut generate` in their own terminal, and you go on with the imported file. Otherwise wait for their approval. A quote is not permission to spend. For several visuals, show the total and get approval for that scope.
+2. Call `generate_models` with `media` as `image`, `video`, `song` or `sound` when choosing a model. Add `model` to get its parameter schema. Use scalar parameter values as strings; never invent flags.
+3. Call `generate_quote` with `media`, `prompt`, optional `model`, `params`, `project` and an approved `start_image`. With no model, images use `gpt_image_2_6`; video uses `seedance_2_5` with `draft=true`, `duration=5` and `resolution=720p`. A start image selects `mode=omni_reference`. A song uses `elevenlabs_music_v2_5`, as long as the project and without singing (`params` `duration`, `force_instrumental=false`, `lyrics`); a sound uses `mirelo_text_to_sfx_2`, 3 seconds. The selected/current project's canvas supplies the shape; generation also works before any project exists.
+4. Tell the human the exact quoted credits and what they buy. When `agents_may_spend` is false, stop here: they generate it in Studio's Media > Generate or with `veecut generate` in their own terminal, and you go on with the imported file. Otherwise wait for their approval. A quote is not permission to spend. For several visuals, show the total and get approval for that scope.
 5. Call `generate` with the same inputs and the accepted `credits`. It checks a fresh quote before creating a job. A price change or spending-limit error requires a new decision; do not increase the accepted amount or change limits yourself.
-6. A `done` response gives `path`, `job_id`, `credits` and `media`. `add_to_project=true` also imports it into Files and returns `asset`; optional `at` places it on B-roll at those timeline seconds. Omit `at` for import only. Without `add_to_project`, the result stays in `footage/` for later import or an explainer's ordered `broll` inputs.
+6. A `done` response gives `path`, `job_id`, `credits` and `media`. `add_to_project=true` also imports it into Files and returns `asset`; optional `at` places a picture or video on B-roll and a sound on its own track at those timeline seconds, and lays a song under the whole edit in place of its music. Omit `at` for import only. Without `add_to_project`, the result stays in `footage/` for later import or an explainer's ordered `broll` inputs.
 7. A `running` response means the paid job already exists. Call `generate_wait` with its `job_id`, not `generate` again. Repeat `add_to_project` and `at` if you want the completed result imported or placed. `project` defaults to the job's recorded project when importing, or the current project if none was recorded. Waiting does not create another job or charge again.
 
 `wait_seconds` is an integer from 1 to 600, default 120, on both `generate` and `generate_wait`. A timeout stops waiting; the server job keeps running and stays resumable. Jobs and their history are saved in `.veecut/higgsfield-jobs.json`.

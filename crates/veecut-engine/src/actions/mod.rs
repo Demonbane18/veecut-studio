@@ -20,6 +20,7 @@ mod limits;
 mod list;
 mod loudness;
 mod near;
+mod paid;
 mod parts;
 mod picture;
 mod pictures;
@@ -44,7 +45,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 
 use crate::generate::Stop;
-use crate::project::{CaptionMode, Color, Item, Project, Track, TrackKind, VideoKind};
+use crate::project::{CaptionMode, Color, Project, Track, TrackKind, VideoKind};
 use crate::recipes::CANCELLED;
 use crate::transcript::Transcript;
 use crate::workspace::Workspace;
@@ -53,10 +54,15 @@ pub use captions::named_looks as caption_looks;
 pub use downloads::{Download, Model, agree, download_first};
 pub use inputs::{check, parse_seconds};
 pub use loudness::measure;
-pub use near::{Closest, closest};
+pub use near::{Closest, Open, closest, places};
+pub use paid::{Paid, paid};
+pub use picture::BARS as CINEMA_BARS;
 pub use pictures::without_pictures;
+pub(crate) use said::correct;
 pub use spoken::{Spoken, cut, regroup_captions, restyle_captions, spoken};
 pub use suggest::suggest;
+pub(crate) use text::promo_size;
+pub use text::title_line;
 pub use understand::{understand, understand_with};
 
 use inputs::Values;
@@ -283,6 +289,20 @@ impl Edit<'_> {
     fn length(&self) -> f64 {
         length(&self.p)
     }
+
+    /// The start and length of something `seconds` long added at `at`. At the very end, where the
+    /// playhead is after watching, it starts early enough to be seen.
+    fn time_for(&self, at: f64, seconds: f64) -> Result<(f64, f64)> {
+        let end = self.length();
+        if at > end + 0.05 {
+            bail!(
+                "{} is past the end of the video, which is {} long.",
+                clock(at),
+                clock(end)
+            );
+        }
+        Ok(crate::ops::time_for(&self.p, at, seconds))
+    }
 }
 
 /// Runs one action on a copy of the project. The caller saves [`Done::project`] as one undo step;
@@ -367,6 +387,7 @@ fn run_after(
         "hide_this" => picture::hide(&mut edit),
         "blur_background" => background::blur(&mut edit),
         "remove_background" => background::remove(&mut edit),
+        "background" => background::own(&mut edit),
         "cinematic" => picture::cinematic(&mut edit),
         "apply_style" => picture::apply_style(&mut edit),
         "filter" => colors::filter(&mut edit),
@@ -423,6 +444,7 @@ fn run_after(
         ..
     } = edit;
     p.normalize();
+    crate::recipes::retime(&mut p);
     p.validate()
         .with_context(|| format!("{} would leave the project invalid", action.name))?;
     changed.retain(|id| p.item(id).is_some());
@@ -536,10 +558,9 @@ fn unknown(id: &str) -> String {
     )
 }
 
-/// Where the picture ends. A voice with captions and no picture yet is as long as they are.
+/// Where the picture ends.
 fn length(p: &Project) -> f64 {
-    let picture = p.main().items.last().map(Item::end);
-    picture.unwrap_or_else(|| p.duration())
+    p.picture_end()
 }
 
 /// "1:09"

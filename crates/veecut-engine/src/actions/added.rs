@@ -75,11 +75,51 @@ pub(super) fn named<'p>(p: &'p Project, what: &str) -> Vec<&'p Item> {
     items
 }
 
-/// Which of several is meant: those at `at`, the first, the last or all of them. Without a word on
-/// that the selected one, or the one on screen at the playhead.
-fn meant(edit: &Edit, what: &str) -> Result<Vec<String>> {
+/// Whether people would call `item` that: a sticker by its name, a text by its words.
+pub(super) fn is_called(p: &Project, item: &Item, name: &str) -> bool {
+    let letters = |text: &str| -> String {
+        let letters = text.chars().filter(|c| c.is_alphanumeric());
+        letters.flat_map(char::to_lowercase).collect()
+    };
+    let name = letters(name);
+    let says = matches!(&item.body, ItemBody::Text(text) if letters(&text.text) == name);
+    says || stickers::name(p, item).is_some_and(|known| letters(known) == name)
+}
+
+/// What people can call `items`, and when they come on: "“Day 1” at 0:03 and “Day 2” at 0:12".
+fn names(p: &Project, items: &[&Item]) -> String {
+    let name = |item: &&Item| {
+        let name = match &item.body {
+            ItemBody::Text(text) => text.text.replace(['*', '\n'], " "),
+            _ => stickers::name(p, item).unwrap_or("one").to_string(),
+        };
+        format!("{} at {}", quote(&name, 30), clock(item.start))
+    };
+    let names: Vec<String> = items.iter().take(4).map(name).collect();
+    match names.as_slice() {
+        [first @ .., last] if !first.is_empty() => format!("{} and {last}", first.join(", ")),
+        all => all.concat(),
+    }
+}
+
+/// Which of several is meant: the one called `name`, those at `at`, the first, the last or all of
+/// them. Without a word on that the selected one, or the one on screen at the playhead.
+pub(super) fn meant(edit: &Edit, what: &str) -> Result<Vec<String>> {
     let label = list::choice_label("remove", "what", what).to_lowercase();
-    let items = named(&edit.p, what);
+    let mut items = named(&edit.p, what);
+    if let Some(name) = edit.values.text("name")
+        && !items.is_empty()
+    {
+        let there = items.clone();
+        items.retain(|item| is_called(&edit.p, item, &name));
+        if items.is_empty() {
+            return nothing(format!(
+                "There is no {label} {} here. There is {}.",
+                quote(&name, 40),
+                names(&edit.p, &there)
+            ));
+        }
+    }
     let several = |items: &[&Item]| {
         let times: Vec<(f64, f64)> = items.iter().map(|i| (i.start, i.end())).collect();
         format!("There are {} of them, at {}.", items.len(), clocks(&times))
@@ -154,6 +194,10 @@ pub(super) fn remove(edit: &mut Edit) -> Result<Report> {
             }
             ItemBody::Clip(clip) if what == "picture" => {
                 format!("Removed {}", picture::file_name(&edit.p, &clip.asset))
+            }
+            _ if what == "sticker" && stickers::name(&edit.p, one).is_some() => {
+                let name = stickers::name(&edit.p, one).unwrap_or_default();
+                format!("Removed the {name} sticker")
             }
             _ => format!("Removed the {}", list::choice_label("remove", "what", what))
                 .to_lowercase()
@@ -322,16 +366,31 @@ pub(super) fn change(edit: &mut Edit) -> Result<Report> {
         };
         ops::apply(&mut edit.p, &op)?;
         if longer {
-            text::settle(edit, &id)?;
+            text::settle(edit, &id, true)?;
         }
         let start = edit.p.item(&id).map(|item| item.start);
         edit.look_at = edit.look_at.or(start.map(|start| start + 0.5));
         edit.changed.push(id);
     }
-    Ok((
-        format!("Changed {} to {}", quote(&old, 30), quote(&new, 30)),
-        Some(String::new()),
-    ))
+    let (old, new) = apart(&old, &new);
+    Ok((format!("Changed {old} to {new}"), Some(String::new())))
+}
+
+/// Two texts in quotes, short. Long ones begin where they differ, so that nobody reads the same
+/// words twice.
+fn apart(old: &str, new: &str) -> (String, String) {
+    const MOST: usize = 30;
+    let same = old.split(' ').zip(new.split(' '));
+    let same = same.take_while(|(a, b)| a == b).count();
+    let long = |text: &str| text.chars().count() > MOST;
+    let short = |text: &str| match same > 1 && (long(old) || long(new)) {
+        true => {
+            let rest: Vec<&str> = text.split(' ').skip(same - 1).collect();
+            quote(&format!("… {}", rest.join(" ")), MOST)
+        }
+        false => quote(text, MOST),
+    };
+    (short(old), short(new))
 }
 
 /// Moves something to another place on the picture.
@@ -358,7 +417,7 @@ pub(super) fn shift(edit: &mut Edit) -> Result<Report> {
         let item = edit.p.item(&id).expect("just found");
         let look_at = item.start + (item.duration / 2.0).min(1.0);
         if to == "clear" && matches!(item.body, ItemBody::Text(_)) {
-            text::settle(edit, &id)?;
+            text::settle(edit, &id, false)?;
         } else if !put_at(edit, &mut graphics, &id, &label, to)? {
             return nothing(format!("The {label} is there already."));
         }

@@ -2442,6 +2442,20 @@ pub struct Marker {
     /// Targets at capture time. IDs may no longer resolve after subsequent edits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<String>,
+    /// The words a note of the first cut is about. VeeCut keeps the times in the note right while
+    /// the edit changes, and takes the note away when none of them plays any more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<HeardWord>,
+}
+
+/// A word, or a few that belong together, at their time in a recording.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HeardWord {
+    /// Asset id of the recording.
+    pub asset: String,
+    /// Seconds into it.
+    pub at: f64,
+    pub text: String,
 }
 
 /// The largest face found in a source picture at one moment, as a box in fractions of the picture.
@@ -2786,6 +2800,7 @@ impl Project {
             || !self.cameras.is_empty()
             || self.captions.fixed
             || self.assets.iter().any(|a| a.kind == AssetKind::Lut)
+            || self.markers.iter().any(|note| !note.words.is_empty())
             || self.tracks.iter().any(|track| {
                 track.locked || track.items.iter().any(|item| item.needs_v5(track.kind))
             })
@@ -2841,14 +2856,27 @@ impl Project {
         Ok(serde_json::to_string_pretty(self)? + "\n")
     }
 
-    /// End of the last item on any track.
+    /// End of the last item on any track. Captions go with what people see and hear, so a page that
+    /// runs past all of that does not make the video longer.
     pub fn duration(&self) -> f64 {
-        self.tracks
-            .iter()
-            .filter(|t| t.id != SCENERY)
-            .flat_map(|t| t.items.iter())
-            .map(Item::end)
-            .fold(0.0, f64::max)
+        let end = |captions: bool| {
+            let tracks = self.tracks.iter().filter(|t| t.id != SCENERY);
+            tracks
+                .filter(|t| (t.kind == TrackKind::Captions) == captions)
+                .flat_map(|t| t.items.iter())
+                .map(Item::end)
+                .fold(0.0, f64::max)
+        };
+        match end(false) {
+            0.0 => end(true),
+            end => end,
+        }
+    }
+
+    /// Where the picture ends. A voice without one yet is as long as it lasts.
+    pub fn picture_end(&self) -> f64 {
+        let picture = self.main().items.last().map(Item::end);
+        picture.unwrap_or_else(|| self.duration())
     }
 
     pub fn main(&self) -> &Track {
@@ -3071,6 +3099,13 @@ impl Project {
             if !ids.insert(a.id.as_str()) {
                 bail!("at /assets/{n}/id: id {:?} is used twice", a.id);
             }
+            // Files are named after it, such as `transcript-asset-2.json`.
+            if a.id.contains(['/', '\\', ':']) {
+                bail!(
+                    "at /assets/{n}/id: id {:?} must not have / \\ or : in it",
+                    a.id
+                );
+            }
         }
         if let Some(id) = self.sources.keys().find(|id| self.asset(id).is_none()) {
             let mut at = String::from("/sources/");
@@ -3159,6 +3194,9 @@ impl Project {
                 .any(|id| id.trim().is_empty() || !unique.insert(id))
             {
                 bail!("at {at}/items: marker target ids must be nonempty and unique");
+            }
+            if marker.words.iter().any(|word| !word.at.is_finite()) {
+                bail!("at {at}/words: a word needs a finite time");
             }
         }
         Ok(())
@@ -3961,6 +3999,7 @@ mod tests {
                 done: false,
                 region: None,
                 items: Vec::new(),
+                words: Vec::new(),
             });
         }
         project.save(&path).unwrap();

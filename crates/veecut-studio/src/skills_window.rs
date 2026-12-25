@@ -17,7 +17,7 @@ use super::{
     styles_panel::{StyleShot, style_title},
 };
 use crate::{
-    app::{ago, filename},
+    app::{ago, export, filename},
     icons::{self, Icon},
     kit::{self, Tone},
     theme,
@@ -162,6 +162,14 @@ impl SkillsWindow {
 
     pub(super) fn forget_checks(&mut self) {
         self.checks.clear();
+    }
+
+    /// Something is being added or changed, or was, and there is a word to say about it.
+    fn adds(&self) -> bool {
+        let doing = self.doing.as_ref();
+        doing.is_some_and(|doing| doing.at != Place::List)
+            || self.added.is_some()
+            || self.problem.is_some()
     }
 
     fn doing_at(&self, place: &Place) -> bool {
@@ -414,10 +422,14 @@ impl Services {
         let shot = shot.as_ref();
         let mut act = None;
         let dialog = kit::dialog(ctx, "Styles", 780.0, |ui| {
-            self.add_row(ui, &mut act);
-            ui.add_space(4.0);
             self.tabs_row(ui, &mut act);
             ui.add_space(4.0);
+            // One's own styles come first. A link or a file is for who looks for more, or whoever
+            // dropped one here.
+            if self.skills_window.tab == Tab::Find || self.skills_window.adds() {
+                self.add_row(ui, &mut act);
+                ui.add_space(4.0);
+            }
             match self.skills_window.tab {
                 Tab::Yours => self.yours(ui, ws, shot, &mut act),
                 Tab::Find => self.find_more(ui, ws, shot, &mut act),
@@ -460,7 +472,7 @@ impl Services {
             Act::Choose(name) => self.skills_window.chosen = Some(name),
             Act::AskRemove(name) => self.skills_window.removing = Some(name),
             Act::OpenFolder(dir) => {
-                if let Err(error) = open::that(&dir) {
+                if let Err(error) = export::reveal(&dir) {
                     self.skills_window.problem = Some(Problem {
                         words: format!("Could not open that folder: {error}"),
                         trust: None,
@@ -579,11 +591,6 @@ impl Services {
                     .margin(egui::Margin::symmetric(8, 6))
                     .desired_width(f32::INFINITY);
                 let field = ui.add(field).accessible_name("Link or file to add");
-                // Nothing takes the keyboard in the first pass, which only measures.
-                if !window.focused && !ui.is_sizing_pass() {
-                    window.focused = true;
-                    field.request_focus();
-                }
                 if field.changed() {
                     window.problem = None;
                 }
@@ -743,6 +750,9 @@ impl Services {
         });
         let place = looks.iter().position(|&index| index == chosen);
         let reveal = place.filter(|_| self.skills_window.reveal);
+        // Nothing takes the keyboard in the first pass, which only measures.
+        let focus = !self.skills_window.focused && !ui.is_sizing_pass();
+        self.skills_window.focused |= focus;
         let busy = self.skills_busy;
         let titles: Vec<String> = looks
             .iter()
@@ -807,6 +817,9 @@ impl Services {
                         sign.paint(ui.painter(), center, theme::WARN);
                     }
                 });
+            if focus && at == chosen {
+                shown.card.request_focus();
+            }
             if shown.card.clicked() {
                 *act = Some(Act::Choose(skill.name.clone()));
             }
@@ -1387,7 +1400,7 @@ mod tests {
             }
         }
 
-        /// Types in the field, which has the keyboard, and presses Enter.
+        /// Types in the field that has the keyboard, and presses Enter.
         fn add(&mut self, source: &str) {
             self.frame(vec![Event::Paste(source.to_owned())]);
             self.press(Key::Enter);
@@ -1452,6 +1465,8 @@ mod tests {
             fs::create_dir_all(home.join(&path).parent().unwrap()).unwrap();
             fs::write(home.join(path), text).unwrap();
         }
+        assert!(!skills.sees("Link or file to add"), "one's own come first");
+        skills.click("Find more");
         skills.click("Link or file to add");
         skills.add(home.join("news-look").to_str().unwrap());
         assert!(skills.sees("News Look") && skills.sees("Big words for news-look."));
@@ -1489,6 +1504,8 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let about = "---\nname: reel-writer\ndescription: Writes hooks.\n---\nSteps\n";
         fs::write(dir.join("SKILL.md"), about).unwrap();
+        skills.click("Find more");
+        skills.click("Link or file to add");
         skills.add(dir.to_str().unwrap());
         assert!(!skills.sees("Reel Writer"));
         skills.click("Show it");
@@ -1513,6 +1530,8 @@ mod tests {
             return;
         }
         let mut skills = Skills::open();
+        skills.click("Find more");
+        skills.click("Link or file to add");
         skills.add("not a link");
         assert!(skills.sees("That is not a link, a folder or a .zip."));
         assert_eq!(skills.services.skills_window.source, "not a link");
@@ -1559,6 +1578,8 @@ mod tests {
             return;
         }
         let mut skills = Skills::open();
+        let first = focused(&skills.stage.ctx, &skills.stage.parts);
+        assert_eq!(first.as_deref(), Some("Arcade"), "a style has the keyboard");
         let pack = look::capture(&Project::new("", VideoKind::Vlog, Canvas::vertical()));
         let dir = skills::new_skill(&skills.ws, "mine", "Mine", Some(pack)).unwrap();
         skills.enter("Look again");

@@ -2,9 +2,11 @@
 //! word in it, and [`add_voice_over`] puts it on the timeline with captions that fit.
 //!
 //! Phonon (English) and ZONOS3-Mini (Filipino and more) run on this computer, for free and offline
-//! after one download. Gemini and ElevenLabs need the person's own key and get the script.
+//! after one download. Gemini and ElevenLabs need the person's own key and get the script, and so
+//! does Higgsfield, whose voices cost credits that somebody agrees to first.
 
 mod cloud;
+mod higgsfield;
 mod phonon;
 mod record;
 mod text;
@@ -25,13 +27,15 @@ use crate::analyze;
 use crate::captions;
 use crate::config;
 use crate::fsutil::write_atomic;
-use crate::generate::Stop;
+use crate::generate::{self, Stop};
 use crate::media;
 use crate::ops::{self, Op};
 use crate::project::{AssetRole, Item, Project, Source, TrackKind};
 use crate::recipes;
 use crate::transcript::{Transcript, TranscriptWord};
 use crate::workspace::{Workspace, slugify};
+pub(crate) use higgsfield::is_room as is_higgsfield_room;
+pub use higgsfield::{NeedsCredits, price, refresh_voices, voices_are_old};
 use record::{Booth, Studio, Take, record};
 pub use text::LANGUAGES;
 use text::{Cut, Line};
@@ -55,6 +59,9 @@ pub struct Speak {
     /// The person agreed to download what the voice needs. Without it a missing file is a
     /// [`NeedsDownload`] error.
     pub download: bool,
+    /// The credits the person agreed to spend on a voice of Higgsfield, as [`price`] says them.
+    /// Without it words that cost some are a [`NeedsCredits`] error.
+    pub credits: Option<f64>,
 }
 
 impl Speak {
@@ -65,7 +72,23 @@ impl Speak {
             language: None,
             speed: 1.0,
             download: false,
+            credits: None,
         }
+    }
+
+    /// Who reads it, in which language.
+    fn chosen(&self) -> Result<(Chosen, &'static str)> {
+        let language = self.language()?;
+        let choose = || voices::choose(self.voice.as_deref(), language);
+        let chosen = match choose() {
+            // It may be a voice VeeCut has not heard of yet.
+            Err(_) if self.voice.as_deref().is_some_and(higgsfield::is_meant) => {
+                refresh_voices()?;
+                choose()?
+            }
+            chosen => chosen?,
+        };
+        Ok((chosen, language))
     }
 
     fn language(&self) -> Result<&'static str> {
@@ -116,6 +139,11 @@ pub fn voices_in(language: &str) -> Vec<Voice> {
     able
 }
 
+/// The voice with this name or id.
+pub fn find_voice(name: &str) -> Option<Voice> {
+    voices::named(name)
+}
+
 /// What the voice that would say `request` still has to download. None when it is ready, or when
 /// there is no such voice, which [`speak`] says.
 pub fn needs_download(request: &Speak) -> Option<NeedsDownload> {
@@ -128,8 +156,9 @@ pub fn needs_download(request: &Speak) -> Option<NeedsDownload> {
 /// it came out silent, far too long or, as far as a speech model that is here already can tell,
 /// with other words.
 ///
-/// An agent gets a voice that costs money only with `[voices] agents_may_pay`, and one that VeeCut
-/// started cannot agree to a download: it has nobody to ask.
+/// An agent gets a voice that costs money only with `[voices] agents_may_pay`, one of Higgsfield
+/// only with `[higgsfield] agents_may_spend`, and one that VeeCut started cannot agree to a
+/// download: it has nobody to ask.
 pub fn speak(request: &Speak, progress: &mut dyn FnMut(&str), cancel: &Stop) -> Result<Spoken> {
     /// More than two hours of speech.
     const LONGEST: usize = 200_000;
@@ -142,18 +171,27 @@ pub fn speak(request: &Speak, progress: &mut dyn FnMut(&str), cancel: &Stop) -> 
         request.text.len() <= LONGEST,
         "this script is too long for one voice-over; split it"
     );
-    let language = request.language()?;
-    let chosen = voices::choose(request.voice.as_deref(), language)?;
-    if agent::in_agent_run() && !config::Config::load()?.voices.agents_may_pay {
-        voices::refuse_paid(&chosen.voice, language)?;
+    let (chosen, language) = request.chosen()?;
+    if agent::in_agent_run() {
+        let config = config::Config::load()?;
+        let may = match chosen.voice.engine {
+            // The price is free to ask, and without an answer to it nothing is spent.
+            Engine::Higgsfield => request.credits.is_none() || config.higgsfield.agents_may_spend,
+            _ => config.voices.agents_may_pay,
+        };
+        if !may {
+            voices::refuse_paid(&chosen.voice, language)?;
+        }
     }
     let agreed = request.download && !agent::started_by_veecut();
     let cache = Cache::open(&config::home().join("speech"), &chosen)?;
-    let mut booth = |progress: &mut dyn FnMut(&str)| -> Result<Box<dyn Booth + '_>> {
-        voices::install(&chosen.voice, agreed, progress, cancel)?;
-        progress(&format!("Preparing the voice of {}", chosen.voice.name));
-        Ok(Box::new(Studio::open(&chosen, language, cancel, progress)?))
-    };
+    let mut booth =
+        |lines: &[&Line], progress: &mut dyn FnMut(&str)| -> Result<Box<dyn Booth + '_>> {
+            voices::install(&chosen.voice, agreed, progress, cancel)?;
+            progress(&format!("Preparing the voice of {}", chosen.voice.name));
+            let studio = Studio::open(&chosen, language, lines, request, cancel, progress)?;
+            Ok(Box::new(studio))
+        };
     make(
         request,
         language,
@@ -164,8 +202,9 @@ pub fn speak(request: &Speak, progress: &mut dyn FnMut(&str), cancel: &Stop) -> 
     )
 }
 
-/// Gets an engine ready, which can take a while, and tells the person so.
-type OpenBooth<'f, 'a> = dyn FnMut(&mut dyn FnMut(&str)) -> Result<Box<dyn Booth + 'a>> + 'f;
+/// Gets an engine ready for some lines, which can take a while, and tells the person so.
+type OpenBooth<'f, 'a> =
+    dyn FnMut(&[&Line], &mut dyn FnMut(&str)) -> Result<Box<dyn Booth + 'a>> + 'f;
 
 /// Says the lines that are not in the cache, in a `booth` that opens when there are any, and joins
 /// all of them.
@@ -177,7 +216,7 @@ fn make<'a>(
     booth: &mut OpenBooth<'_, 'a>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Spoken> {
-    let paid = voice.engine.key().is_some();
+    let paid = !voice.engine.is_free();
     let cut = if paid {
         // Every request costs, and these voices sound best with the sentences around.
         Cut {
@@ -199,7 +238,7 @@ fn make<'a>(
     let open: Vec<usize> = (0..lines.len()).filter(|&i| takes[i].is_none()).collect();
     if !open.is_empty() {
         let new: Vec<&Line> = open.iter().map(|&i| &lines[i]).collect();
-        let said = record(&mut *booth(progress)?, &new, !paid, progress)?;
+        let said = record(&mut *booth(&new, progress)?, &new, !paid, progress)?;
         for (i, take) in open.into_iter().zip(said) {
             cache.keep(&lines[i], &take)?;
             takes[i] = Some(take);
@@ -593,12 +632,19 @@ pub(crate) fn save_footage(ws: &Workspace, spoken: &Spoken) -> Result<PathBuf> {
         std::fs::copy(&spoken.wav, &file).with_context(|| format!("saving {}", file.display()))?;
     }
     spoken.transcript.save(&words_file(&file))?;
+    let (provider, license, credit) = match spoken.voice.engine {
+        Engine::ElevenLabs => ("voice", "made with VeeCut", Some("Voice: elevenlabs.io")),
+        Engine::Higgsfield => {
+            let credit = "AI-generated voice, made with Higgsfield (Text to Speech V2, ElevenLabs)";
+            ("higgsfield", generate::LICENSE, Some(credit))
+        }
+        _ => ("voice", "made with VeeCut", None),
+    };
     let source = Source {
         title: format!("Voice-over by {}", spoken.voice.name),
-        license: "made with VeeCut".into(),
-        credit: (spoken.voice.engine == Engine::ElevenLabs)
-            .then(|| "Voice: elevenlabs.io".to_string()),
-        provider: "voice".into(),
+        license: license.into(),
+        credit: credit.map(str::to_string),
+        provider: provider.into(),
         retrieved: chrono::Local::now().format("%Y-%m-%d").to_string(),
         ..Source::default()
     };

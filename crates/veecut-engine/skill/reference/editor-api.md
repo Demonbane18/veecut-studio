@@ -20,7 +20,7 @@ This file is long. For one change, search it for the op's name, or for the user'
 - `veecut transcript` shows sentence `source_start`, `source_end`, `timeline_start` and `timeline_end` to millisecond precision. `--json` returns numeric seconds; a cut endpoint is `null` (`(cut)` in text). Repeated source words use their first placement in this sentence view. For quoted words and every occurrence, use `veecut transcript-search "PHRASE" --json`; do not infer phrase boundaries from a whole sentence.
 - Positions are fractions of the frame. `{"x":0,"y":0}` is the top-left corner, `{"x":1,"y":1}` the bottom-right, `{"x":0.5,"y":0.5}` the center.
 - Sizes of text are fractions of the frame height. `0.045` is a medium caption.
-- `veecut status --json` lists every track with its items. Each item has an `id`, a `start` and a `duration`. Clip ids look like `clip-3`, text ids like `text-1`, caption pages like `cap-12`. Assets have ids like `asset-1`.
+- `veecut status --json` lists every track with its items. Each item has an `id`, a `start` and a `duration`. Clip ids look like `clip-3`, text ids like `text-1`, caption pages like `cap-12`. Assets have ids like `asset-1`. Caption pages are listed only with `--captions` (MCP `captions: true`).
 - The standard tracks are `main` (the magnetic main track), `broll`, `text`, `captions`, `music` and `sfx`. Some recipes add a `voice` track. On the main track, clips play back to back and their starts are computed, so you change their order, not their start.
 - Edits on the main track keep every track in sync. `cut_range`, deleting a main clip and trimming one shorter cut that time from all tracks. Inserting a main clip before the end (`add_clip` with `index` or `start`, `duplicate`) or trimming one longer pushes later items on every track along; appending at the end moves nothing. Items that start at or after that point move; an item that runs across it stays where it is, so `split` that track there first if its second half should move too. A main clip that changes places with `move` takes along what belongs to it (see [move](#move)). When the voice is on its own track (podcasts with `--voice` or several cameras, explainers), new picture time has no voice under it; add the matching voice piece with `add_clip` on the `voice` track.
 
@@ -253,7 +253,7 @@ Plain text in `words` of a caption is spread over the time the caption has.
 
 Clip fields: `asset` and `src_in` (swap the file under a clip), `speed` (the clip covers `duration * speed` seconds of source), `volume`, `muted`, `opacity`, `fit` (`cover` fills and crops around `focus`, `contain` shows the whole picture), `focus` (`{"x":..,"y":..}`), `zooms`, `frame`, `radius`, `fade_in`, `fade_out` (seconds), `transition`, `ken_burns` (`{"from_scale":1.0,"to_scale":1.1}` plus optional `from_focus` and `to_focus`), `duck`, `grade`, `mask` and [the ones below](#more-clip-fields). `null` removes an optional field: `{"grade":null}`, `{"transition":null}`.
 
-`transition` is how a clip comes in: `{"kind":"negative","duration":0.133}`. On the main track it plays from the previous clip; on an overlay track it is how the clip enters over the picture below. Only `crossfade` overlaps two main clips; the other kinds are cut effects and `duration` is the effect's length. Lengths are frames divided by the fps. The cut-effect lengths below, down to `whip`, are NextPhase Editor V1's measurements at 30 fps. From `fade_white` on, the cut is in the middle of the length, and the clip that is not playing is held still there; between clips too short for it, the transition is shortened. `veecut list transitions` prints this list:
+`transition` is how a clip comes in: `{"kind":"negative","duration":0.133}`. On the main track it plays from the previous clip; on an overlay track it is how the clip enters over the picture below. Only `crossfade` overlaps two main clips: the one before goes on under the next with what its file holds after the cut, so no clip, caption or sound moves. The other kinds are cut effects and `duration` is the effect's length. Lengths are frames divided by the fps. The cut-effect lengths below, down to `whip`, are NextPhase Editor V1's measurements at 30 fps. From `fade_white` on, the cut is in the middle of the length, and the clip that is not playing is held still there; between clips too short for it, the transition is shortened. `veecut list transitions` prints this list:
 
 | Kind | What it does | Usual length |
 | --- | --- | --- |
@@ -305,7 +305,7 @@ Each is optional. `null` takes it off, and fields left out of an object keep the
 | `filter` | `{"look":"golden","amount":1}`. Looks: `clean`, `bright`, `golden`, `sunset`, `rosy`, `peach`, `mint`, `ocean`, `arctic`, `forest`, `film`, `faded`, `vintage`, `nineties`, `noir`, `silver`, `drama`, `cinema`, `night`, `pastel`, or `{"lut":{"asset":"asset-9"}}` for a `.cube` file. |
 | `shape` | Cuts the clip to a shape: `{"kind":"circle","center":{"x":0.5,"y":0.5},"width":0.8,"height":0.8,"rotate":0,"feather":0,"invert":false}`, in fractions of the clip's own box. Kinds: `circle`, `rect`, `band`, `half`, `heart`, `star`. |
 | `key` | Green screen: `{"color":"#00B140","similarity":0.4,"smooth":0.1,"spill":0.5}`, each 0 to 1. |
-| `over_still` | With `crossfade` on the main track: `true` when what the previous clip's file holds after the cut was cut out. That clip then stands still on its last picture while the two blend, and is silent. `veecut do` and Studio set it. |
+| `over_still` | With `crossfade` on the main track: `true` when what the previous clip's file holds after the cut was cut out. That clip then stands still on its last picture while the two blend, and is silent. VeeCut sets it when you patch `transition` alone. A patch that also has `over_still` is taken as it is written, and then you have to make the clip before it longer yourself. |
 | `heard` | `true` plays an overlay clip's own sound. Overlay tracks only; other clips always play theirs. |
 | `clean` | Voice clean-up for this clip, 0 (off) to 1; 0.7 suits most recordings. Stronger than `/audio/voice_cleanup`, which the clip follows without it. For speech only: it also takes music, applause and engines away. |
 | `voice` | Voice effect: `deep`, `high`, `robot`, `phone`, `megaphone`, `radio`, `echo`, `cave` or `underwater`. |
@@ -404,7 +404,7 @@ When `veecut status` marks an asset MISSING (the file was moved or renamed), run
 
 `/sources` holds the provenance of every found file, keyed by asset id: `url`, `title`, `author`, `license`, `license_url`, `credit`, `provider`, `flag`, `flag_reason`, `approved` and `retrieved`. `veecut fetch` and the documentary recipe fill it in; `veecut sources` lists it. A final render refuses any flagged source the edit uses that is not `approved`.
 
-Ops cannot approve: any op that sets `approved` to true, changes `flag` or `flag_reason`, deletes or replaces a source record, or replaces `/sources` or the whole project is refused. Approval is the user's decision. When they have checked a file's rights, ask them to press Approve in Studio's Sources tab or run `veecut sources --approve ASSET` themselves in a terminal. To flag a file, use `veecut sources --flag ASSET --reason TEXT`.
+Ops cannot approve: any op that sets `approved` to true, changes `flag` or `flag_reason`, deletes or replaces a source record, or replaces `/sources` or the whole project is refused. Approval is the user's decision. When they have checked a file's rights, ask them to press Approve in Studio's Media > Credits or run `veecut sources --approve ASSET` themselves in a terminal. To flag a file, use `veecut sources --flag ASSET --reason TEXT`.
 
 ## Notes and the ops that fix them
 
@@ -446,6 +446,6 @@ Look up ids with `veecut status --json` and times with `veecut transcript --json
 | "Move that word", "remove that word" | `move` or `delete` the text item, and do the same to its tick on the `sfx` track |
 | "Big red word behind me" | `veecut cutout --at T --dur D --mega WORD` inside one main-track clip |
 | "Keep the music under the punchline", "fewer clicks" | See Common notes in `workflows/documentary.md` |
-| "This file is fine, I checked it" | Ask them to approve that asset in Studio's Sources tab or run `veecut sources --approve ASSET` in their own terminal; you cannot approve it |
+| "This file is fine, I checked it" | Ask them to approve that asset in Studio's Media > Credits or run `veecut sources --approve ASSET` in their own terminal; you cannot approve it |
 
 After ops from Studio, check a frame if needed, answer briefly and stop. Render or open a video only when the note asks for one. Outside Studio, run `veecut render` for the next draft.

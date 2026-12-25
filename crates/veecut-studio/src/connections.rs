@@ -694,7 +694,7 @@ impl Services {
         let card = Card::Higgsfield;
         let used = self.uses(card);
         let state = match &self.generate.readiness {
-            _ if !used => ("Makes pictures and video, with credits you buy", TEXT_MUTED),
+            _ if !used => ("Pictures, video, voices and songs, for credits", TEXT_MUTED),
             _ if self.generate.checking => ("Checking", TEXT_MUTED),
             None => ("Checking", TEXT_MUTED),
             Some(Readiness::Ready { .. }) => ("Connected", OK),
@@ -710,11 +710,11 @@ impl Services {
                 let terms = [
                     (
                         "Gets",
-                        "Your prompt, and a start image if you add one, even to check its price.",
+                        "What you describe, the script a voice reads, and a start image if you add one, even to check a price.",
                     ),
                     (
                         "May",
-                        "Make pictures and video in your Higgsfield account, each time you ask for one.",
+                        "Make pictures, video, voices, songs and sounds in your Higgsfield account, each time you ask for one.",
                     ),
                     ("Cost", "Credits from your plan. You see the price first."),
                 ];

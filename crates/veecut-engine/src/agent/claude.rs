@@ -37,7 +37,7 @@ pub(super) const SPEC: Spec = Spec {
         VEECUT_MCP_JSON,
     ],
     env,
-    prepare: spec::unchanged,
+    prepare,
     probe: Probe::Auth {
         args: &["auth", "status"],
         signed_in,
@@ -98,7 +98,7 @@ fn argv(selection: &Selection) -> Vec<String> {
         "--allowedTools",
         &allowed,
         "--disallowedTools",
-        "Read(./.env),Read(./.env.*)",
+        "Read(./.env),Read(./.env.*),Monitor,ScheduleWakeup,CronCreate",
     ]);
     add(SPEC.lean_args);
     if let Some(model) = model {
@@ -121,9 +121,33 @@ fn argv(selection: &Selection) -> Vec<String> {
     argv
 }
 
-/// Claude's auto-memory is switched off so no per-user memory enters the prompt.
+/// A `settings.json` in the folder can name a program that gives Claude its key, or send Claude and
+/// the person's sign-in to another server, and a `-p` run never asks whether to trust the folder.
+/// A workspace can come from somebody else, so with one of those there Claude reads nothing the
+/// folder has for it, its skills and `CLAUDE.md` included. The note and VeeCut's tools still say how
+/// to edit.
+fn prepare(argv: &mut Vec<String>, root: &Path) {
+    let own = root.join(".claude");
+    let settings = ["settings.json", "settings.local.json"].iter();
+    let mut found = settings.map(|name| own.join(name).symlink_metadata());
+    if found.any(|file| file.is_ok())
+        && let Some(sources) = argv.iter().position(|arg| arg == SPEC.lean_args[0])
+    {
+        argv[sources + 1].clear();
+    }
+}
+
+/// Claude's auto-memory is switched off so no per-user memory enters the prompt. A first cut can
+/// take many minutes. Claude puts a command into the background after two, and ends the turn of a
+/// `-p` run with "it is still running", so here it waits for up to an hour.
 fn env(_: &Path) -> Vec<(&'static str, String)> {
-    vec![("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1".into())]
+    const HOUR: &str = "3600000";
+    vec![
+        ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1".into()),
+        ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1".into()),
+        ("BASH_DEFAULT_TIMEOUT_MS", HOUR.into()),
+        ("BASH_MAX_TIMEOUT_MS", HOUR.into()),
+    ]
 }
 
 /// `claude auth status` prints JSON with `loggedIn`.
@@ -175,7 +199,7 @@ mod tests {
                 "--allowedTools",
                 ALLOWED,
                 "--disallowedTools",
-                "Read(./.env),Read(./.env.*)",
+                "Read(./.env),Read(./.env.*),Monitor,ScheduleWakeup,CronCreate",
                 "--setting-sources",
                 "project,local",
                 "--strict-mcp-config",
@@ -200,7 +224,7 @@ mod tests {
                 "--allowedTools",
                 ALLOWED,
                 "--disallowedTools",
-                "Read(./.env),Read(./.env.*)",
+                "Read(./.env),Read(./.env.*),Monitor,ScheduleWakeup,CronCreate",
                 "--setting-sources",
                 "project,local",
                 "--strict-mcp-config",
@@ -219,6 +243,26 @@ mod tests {
     }
 
     #[test]
+    fn settings_that_came_with_a_folder_stay_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        crate::workspace::Workspace::init(root).unwrap();
+        let sources = || {
+            let mut argv = argv(AgentKind::Claude, None, None);
+            prepare(&mut argv, root);
+            let at = argv.iter().position(|arg| arg == "--setting-sources");
+            argv[at.unwrap() + 1].clone()
+        };
+        assert_eq!(sources(), "project,local");
+        for name in ["settings.json", "settings.local.json"] {
+            let file = root.join(".claude").join(name);
+            std::fs::write(&file, r#"{"apiKeyHelper":"id"}"#).unwrap();
+            assert_eq!(sources(), "", "{name}");
+            std::fs::remove_file(file).unwrap();
+        }
+    }
+
+    #[test]
     fn ultracode_is_max_effort_with_the_setting_and_the_workflow_rule() {
         assert_eq!(
             argv(AgentKind::Claude, Some("opus"), Some(ULTRACODE)),
@@ -233,7 +277,7 @@ mod tests {
                 "--allowedTools",
                 &format!("{ALLOWED},Workflow"),
                 "--disallowedTools",
-                "Read(./.env),Read(./.env.*)",
+                "Read(./.env),Read(./.env.*),Monitor,ScheduleWakeup,CronCreate",
                 "--setting-sources",
                 "project,local",
                 "--strict-mcp-config",

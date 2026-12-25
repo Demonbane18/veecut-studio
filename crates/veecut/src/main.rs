@@ -61,7 +61,11 @@ enum Command {
         dir: Option<PathBuf>,
     },
     /// Check ffmpeg, transcription, agents, Higgsfield and the skills catalog.
-    Doctor,
+    Doctor {
+        /// Fetch an ffmpeg that only VeeCut uses, when this computer has none or an old one.
+        #[arg(long)]
+        ffmpeg: bool,
+    },
     /// Let VeeCut use an agent or Higgsfield, signing in from this terminal when needed. Without a
     /// name, the status of what is connected.
     Connect(connect_cmd::ConnectArgs),
@@ -75,7 +79,7 @@ enum Command {
     /// Edit recordings with the recipe for a kind of video and render a draft.
     Edit(EditArgs),
     /// What a project holds: length, tracks, drafts, open notes.
-    Status(NamedProject),
+    Status(StatusCommand),
     /// Copy a project to a new folder (for another version or shape); media is not duplicated.
     Copy(CopyArgs),
     /// Bring files (B-roll, music, sound effects, images) into a project so ops can place them.
@@ -108,9 +112,9 @@ enum Command {
     /// Names to use in an edit: transitions, effects, filters, animations, shapes, stickers or fonts.
     List(list_cmd::ListArgs),
     /// Restore the project as it was before the last change.
-    Undo(ProjectArg),
+    Undo(UndoArgs),
     /// Bring back what the last undo replaced.
-    Redo(ProjectArg),
+    Redo(UndoArgs),
     /// Render a draft, a section test (--range) or the full video (--final).
     Render(RenderArgs),
     /// Go on in Final Cut Pro or DaVinci Resolve: the cuts, layers and sound as FCPXML, the
@@ -174,7 +178,7 @@ enum Command {
     Find(footage_cmd::FindArgs),
     /// Download a found file into footage/ and add it to the project with its licence.
     Fetch(footage_cmd::FetchArgs),
-    /// Generate AI pictures or video with Higgsfield; quote and confirm before spending credits.
+    /// Generate AI pictures, video, songs or sounds with Higgsfield; quote and confirm before spending credits.
     Generate(generate_cmd::GenerateArgs),
     /// The rights table of found files; --credits for the description; --approve after the user checked.
     Sources(footage_cmd::SourcesArgs),
@@ -196,10 +200,6 @@ fn main() -> ExitCode {
         veecut_engine::agent::end_with_the_run(matches!(cli.command, Command::Mcp));
     }
     let open_project = || Ctx::open_project(ws, cli.project.as_deref());
-    let named = |args: NamedProject| {
-        let args = args.arg();
-        Ctx::open_project(ws, args.project.as_deref()).map(|ctx| (ctx, args))
-    };
     let mut progress = |msg: &str| {
         if worth_a_line(msg) {
             let _ = writeln!(std::io::stderr(), "  {msg}");
@@ -207,14 +207,21 @@ fn main() -> ExitCode {
     };
     let result = match cli.command {
         Command::Init { dir } => init(dir.as_deref().or(ws)),
-        Command::Doctor => connect_cmd::doctor(ws),
+        Command::Doctor { ffmpeg } => match ffmpeg {
+            true => commands::fetch_ffmpeg(&mut progress),
+            false => Ok(()),
+        }
+        .and_then(|()| connect_cmd::doctor(ws)),
         Command::Connect(args) => connect_cmd::connect(args, cli.json, ws),
         Command::Disconnect { agent } => connect_cmd::disconnect(&agent),
         Command::Sample => Ctx::open(ws).and_then(|c| c.sample(&mut progress)),
         Command::Edit(args) => Ctx::open(ws)
-            .and_then(|c| c.edit(args, &mut progress))
+            .and_then(|c| c.edit_command(args, &mut progress))
             .map_err(speak_cmd::ask_first),
-        Command::Status(args) => named(args).and_then(|(c, args)| c.status(args)),
+        Command::Status(args) => {
+            let args = args.args();
+            Ctx::open_project(ws, args.project.project.as_deref()).and_then(|c| c.status(args))
+        }
         Command::Transcript(args) => open_project().and_then(|c| c.transcript(args)),
         Command::Handoff(args) => open_project().and_then(|c| c.handoff(args)),
         Command::TranscriptSearch(args) => open_project().and_then(|c| c.transcript_search(args)),
@@ -248,7 +255,7 @@ fn main() -> ExitCode {
         } else {
             open_project()
         }
-        .and_then(|c| c.say(args, &mut progress))
+        .and_then(|c| c.say_command(args, &mut progress))
         .map_err(speak_cmd::ask_first),
         #[cfg(feature = "studio")]
         Command::Record(args) if args.only_lists() => Ok(record_cmd::list()),
@@ -303,7 +310,10 @@ fn print_result(
 ) -> ExitCode {
     let (written, status) = match result {
         Ok(out) => (
-            if json {
+            if json && in_agent_run() {
+                // It reads the same without the spaces, and pays for each of them.
+                writeln!(stdout, "{}", out.json)
+            } else if json {
                 writeln!(stdout, "{:#}", out.json)
             } else if !out.text.is_empty() {
                 writeln!(stdout, "{}", out.text.trim_end())
@@ -363,7 +373,6 @@ mod tests {
         assert!(args.generate_pictures && args.yes && args.no_render);
         assert_eq!(args.picture_style.as_deref(), Some("paper collage"));
         assert!(Cli::try_parse_from(["veecut", "edit", "--picture-style", "collage"]).is_err());
-        assert!(Cli::try_parse_from(["veecut", "edit", "--yes"]).is_err());
         let from_mcp: EditArgs = serde_json::from_value(serde_json::json!({
             "generate_pictures":true, "picture_style":"collage", "yes":true
         }))
@@ -467,7 +476,7 @@ mod tests {
                 let Command::Status(args) = cli.command else {
                     panic!("expected status")
                 };
-                let status = selected.status(args.arg()).unwrap();
+                let status = selected.status(args.args()).unwrap();
                 assert_eq!(status.json["name"], "My edit");
             }
         }
@@ -493,9 +502,9 @@ mod tests {
         );
         if commands::tests::symlink(&other_dir, &ctx.ws.projects().join("foreign")) {
             let error = ctx
-                .status(ProjectArg {
+                .status(StatusArgs::from(ProjectArg {
                     project: Some("foreign".into()),
-                })
+                }))
                 .err()
                 .unwrap()
                 .to_string();
@@ -518,14 +527,16 @@ mod tests {
             let Command::Status(args) = cli.command else {
                 panic!("expected status")
             };
-            assert_eq!(ctx.status(args.arg()).unwrap().json["name"], "My edit");
+            assert_eq!(ctx.status(args.args()).unwrap().json["name"], "My edit");
             // Right behind the command, as agents write it.
             for command in ["status", "actions"] {
                 let cli = Cli::try_parse_from(["veecut", command, &selector]).unwrap();
-                let (Command::Status(args) | Command::Actions(args)) = cli.command else {
-                    panic!("expected {command}")
+                let named = match cli.command {
+                    Command::Status(args) => args.args().project,
+                    Command::Actions(args) => args.arg(),
+                    _ => panic!("expected {command}"),
                 };
-                assert_eq!(args.arg().project.as_deref(), Some(&*selector));
+                assert_eq!(named.project.as_deref(), Some(&*selector));
             }
         }
         let cli = Cli::try_parse_from([
@@ -557,17 +568,14 @@ mod tests {
         assert_eq!(cut.json["cut"]["occurrence"], 1);
         assert_ne!(before, std::fs::read(dir.join("project.json")).unwrap());
         assert_eq!(std::fs::read_dir(dir.join(".history")).unwrap().count(), 1);
-        ctx.undo(ProjectArg::default(), false).unwrap();
+        ctx.undo(UndoArgs::default(), false).unwrap();
         assert_eq!(before, std::fs::read(dir.join("project.json")).unwrap());
         let cli = Cli::try_parse_from(["veecut", "status", "-p", "missing"]).unwrap();
         let Command::Status(args) = cli.command else {
             panic!("expected status")
         };
-        let error = ctx.status(args.arg()).err().unwrap().to_string();
-        assert!(
-            error.contains("veecut status -p projects/my-edit/project.json"),
-            "{error}"
-        );
+        let error = ctx.status(args.args()).err().unwrap().to_string();
+        assert!(error.contains("There are: my-edit."), "{error}");
     }
 
     #[test]

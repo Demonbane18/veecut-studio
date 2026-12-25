@@ -7,12 +7,10 @@ use anyhow::Result;
 use crate::analyze;
 use crate::graphics::{self, FaceFit, MAX_ROWS, Piece, Room, Rows};
 use crate::ops::{self, Op};
-use crate::project::{Caption, CaptionMode, Item, ItemBody, Project, TrackKind, Word};
+use crate::project::{Caption, CaptionMode, Item, ItemBody, Project, TrackKind, VideoKind, Word};
 use crate::transcript::Transcript;
 use crate::voices;
 
-/// What is left of the size of captions over a recorded screen, where small things matter.
-pub(crate) const ON_A_SCREEN: f32 = 0.85;
 /// Prefer a page break after a pause longer than this.
 const PAUSE: f64 = 0.4;
 pub(crate) const MIN_PAGE: f64 = 0.6;
@@ -338,11 +336,16 @@ fn page_ends(
 /// A word is kept when its midpoint plays on the timeline. Prefer punctuation, pauses and
 /// clip boundaries, without bisecting names or quantities or stranding words.
 pub fn build(project: &Project, transcript: &Transcript) -> Vec<Item> {
-    build_in(project, transcript, ROWS)
+    build_in(project, transcript, ROWS, project.picture_end())
 }
 
-/// The same with pages of mostly `rows` lines.
-pub(crate) fn build_in(project: &Project, transcript: &Transcript, rows: usize) -> Vec<Item> {
+/// The same with pages of mostly `rows` lines, for a video that is over at `end`.
+pub(crate) fn build_in(
+    project: &Project,
+    transcript: &Transcript,
+    rows: usize,
+    end: f64,
+) -> Vec<Item> {
     let spans = voices::of(project, &transcript.asset);
     if spans.is_empty() {
         return Vec::new();
@@ -380,6 +383,9 @@ pub(crate) fn build_in(project: &Project, transcript: &Transcript, rows: usize) 
         });
     });
     placed.sort_by(|a, b| a.start.total_cmp(&b.start));
+    if project.kind == VideoKind::MusicVideo {
+        return lyrics(project, &sung(&placed), rows);
+    }
     let taste = Taste {
         words: usize::from(project.captions.max_words).max(2),
         letters: usize::from(project.captions.max_chars).max(1) * 2,
@@ -388,28 +394,93 @@ pub(crate) fn build_in(project: &Project, transcript: &Transcript, rows: usize) 
         // Fewer than usual only where there is no room for them.
         row: if rows < ROWS { 12 } else { 4 },
     };
-    grouped(project, &placed, taste)
+    grouped(project, &placed, taste, end)
 }
 
-/// Pages for the lines of a song: from, to and the words. A line stays on one page unless that
-/// would have more than [`MAX_ROWS`] lines; then the pages follow each other inside its time.
-pub(crate) fn lyrics(project: &Project, lines: &[(f64, f64, &str)], rows: usize) -> Vec<Item> {
+/// A sung line: its words with their times on the timeline, and until when it stands there.
+pub(crate) struct Line {
+    pub to: f64,
+    pub words: Vec<Word>,
+}
+
+/// The lines of a song that was listened to. Whisper leaves no pauses between sung words, but a
+/// singer holds the last word of a line and the next one mostly begins with a capital letter.
+fn sung(placed: &[Placed<'_>]) -> Vec<Line> {
+    /// Words a line has at the least when only a comma or a held word ends it.
+    const LEAST: usize = 3;
+    let letters = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).count() as f64;
+    let itself = |text: &str| matches!(text.split(['\'', '’']).next(), Some("I"));
+    // Whether a line ends before word `i` for sure, or can.
+    let ends: Vec<(bool, bool)> = (0..=placed.len())
+        .map(|i| {
+            let (Some(a), Some(b)) = (i.checked_sub(1).map(|a| &placed[a]), placed.get(i)) else {
+                return (true, true);
+            };
+            let leaning = leans(a.text) > 0;
+            let long = a.end - a.start;
+            let held = !leaning && long > 0.5 && long > 1.6 * (0.16 + 0.055 * letters(a.text));
+            let capital = |text: &str| text.starts_with(char::is_uppercase) && !itself(text);
+            let opens = capital(b.text) && !leaning && (held || !capital(a.text));
+            let stop = a.sentence != b.sentence || b.start - a.end > PAUSE;
+            let soft = held || breaks_after(a.text) || itself(b.text) && !leaning;
+            (stop || opens, soft)
+        })
+        .collect();
+    let mut lines: Vec<Line> = Vec::new();
+    let mut from = 0;
+    for i in 1..=placed.len() {
+        let more = ends[i..].iter().take_while(|end| !end.0).count();
+        if !(ends[i].0 || ends[i].1 && i - from >= LEAST && more >= LEAST) {
+            continue;
+        }
+        let mut words: Vec<Word> = (placed[from..i].iter())
+            .map(|w| Word {
+                text: w.text.to_owned(),
+                start: w.start,
+                end: w.end,
+                emphasis: w.emphasis,
+            })
+            .collect();
+        // Music before a line counts as its first word, which nobody sings yet.
+        let first = &mut words[0];
+        if first.end - first.start > 1.2 {
+            first.start = first.end - (0.4 + 0.06 * letters(&first.text)).min(1.2);
+        }
+        let last = placed[i - 1].end.min(placed[i - 1].start + 3.0);
+        lines.push(Line {
+            to: last + 1.0,
+            words,
+        });
+        from = i;
+    }
+    for i in 1..lines.len() {
+        let next = lines[i].words[0].start;
+        lines[i - 1].to = lines[i - 1].to.min(next);
+    }
+    lines
+}
+
+/// Pages for the lines of a song. A line stays on one page unless that would have more than
+/// [`MAX_ROWS`] lines; then the pages follow each other inside its time.
+pub(crate) fn lyrics(project: &Project, lines: &[Line], rows: usize) -> Vec<Item> {
+    let end = match project.picture_end() {
+        0.0 => f64::INFINITY,
+        end => end,
+    };
     let mut placed = Vec::new();
-    for (i, &(from, to, text)) in lines.iter().enumerate() {
-        let words: Vec<&str> = text.split_whitespace().collect();
-        let step = (to - from) / words.len().max(1) as f64;
-        for (k, text) in words.iter().enumerate() {
-            let start = from + k as f64 * step;
+    for (i, line) in lines.iter().enumerate() {
+        for (k, word) in line.words.iter().enumerate() {
+            let next = line.words.get(k + 1).map_or(line.to, |next| next.start);
             placed.push(Placed {
-                text,
-                start,
-                end: start + 0.9 * step,
+                text: &word.text,
+                start: word.start,
+                end: word.end.min(next),
                 // Every line is a take of its own, and no page has words of two.
                 span: i,
                 source_word: k,
                 sentence: i,
-                single_sentence_word: words.len() == 1,
-                emphasis: false,
+                single_sentence_word: line.words.len() == 1,
+                emphasis: word.emphasis,
             });
         }
     }
@@ -420,28 +491,25 @@ pub(crate) fn lyrics(project: &Project, lines: &[(f64, f64, &str)], rows: usize)
         pause: 0,
         row: 12,
     };
-    let mut pages = grouped(project, &placed, taste);
+    let mut pages = grouped(project, &placed, taste, end);
     let starts: Vec<f64> = pages.iter().skip(1).map(|page| page.start).collect();
+    let from = |line: &Line| line.words.first().map_or(line.to, |word| word.start);
     for (i, page) in pages.iter_mut().enumerate() {
         // Each stays until the next, or until its line is over.
-        let line = lines.iter().rev().find(|line| line.0 <= page.start + 1e-9);
-        let end = line.map_or(page.end(), |line| line.1);
-        page.duration = starts.get(i).map_or(end, |next| end.min(*next)) - page.start;
+        let line = (lines.iter().rev()).find(|line| from(line) <= page.start + 1e-9);
+        let to = line.map_or(page.end(), |line| line.to.min(end));
+        let to = starts.get(i).map_or(to, |next| to.min(*next));
+        page.duration = (to - page.start).max(f64::EPSILON);
     }
     pages
 }
 
-fn grouped(project: &Project, placed: &[Placed<'_>], taste: Taste) -> Vec<Item> {
-    if placed.is_empty() {
+fn grouped(project: &Project, placed: &[Placed<'_>], taste: Taste, end: f64) -> Vec<Item> {
+    let Some(last) = placed.last() else {
         return Vec::new();
-    }
-    let timeline_end = project
-        .tracks
-        .iter()
-        .filter(|t| t.kind != TrackKind::Captions)
-        .flat_map(|t| &t.items)
-        .map(Item::end)
-        .fold(placed[placed.len() - 1].end, f64::max);
+    };
+    // No page stands there once the picture is gone, however short its last word is.
+    let timeline_end = if last.start < end { end } else { last.end };
     let style = &project.captions;
     let words = placed.iter().map(|w| (w.text, w.emphasis));
     let (pieces, space) = graphics::pieces(words, style);
@@ -494,11 +562,11 @@ pub fn build_all(project: &Project, transcripts: &[Transcript]) -> Vec<Item> {
 
 fn build_all_in(project: &Project, transcripts: &[Transcript], rows: usize) -> Vec<Item> {
     if let [transcript] = transcripts {
-        return build_in(project, transcript, rows);
+        return build_in(project, transcript, rows, project.picture_end());
     }
     let mut pages: Vec<Item> = transcripts
         .iter()
-        .flat_map(|transcript| build_in(project, transcript, rows))
+        .flat_map(|transcript| build_in(project, transcript, rows, project.picture_end()))
         .collect();
     pages.sort_by(|a, b| a.start.total_cmp(&b.start));
     let starts: Vec<f64> = pages.iter().skip(1).map(|page| page.start).collect();
@@ -1220,10 +1288,21 @@ mod tests {
         let mut p = talk(20.0);
         p.captions.size = 0.05;
         let long = "And if you care to hear the Swanee River played in ragtime";
+        let line = |from: f64, to: f64, text: &str| {
+            let step = (to - from) / text.split(' ').count() as f64;
+            let words = text.split(' ').enumerate().map(|(i, text)| Word {
+                text: text.into(),
+                start: from + i as f64 * step,
+                end: from + (i as f64 + 0.9) * step,
+                emphasis: false,
+            });
+            let words = words.collect();
+            Line { to, words }
+        };
         let lines = [
-            (1.0, 3.0, "Come on along"),
-            (3.0, 8.0, long),
-            (9.0, 11.0, "Honey"),
+            line(1.0, 3.0, "Come on along"),
+            line(3.0, 8.0, long),
+            line(9.0, 11.0, "Honey"),
         ];
         let (size, items) = settle(&p, |p, rows| Ok(lyrics(p, &lines, rows))).unwrap();
         p.captions.size = size;
@@ -1239,6 +1318,63 @@ mod tests {
         let track = p.track_of_kind(TrackKind::Captions).unwrap();
         p.tracks[track].items = items;
         assert!(most_rows(&p) < 3.1);
+    }
+
+    #[test]
+    fn a_heard_song_breaks_where_the_singer_does() {
+        // As whisper gives it: no pauses, and the music at the start counts as the first word.
+        let mut at = 0.0;
+        let words: Vec<(&str, f64, f64)> = [
+            ("I", 3.1),
+            ("do", 0.3),
+            ("not", 0.3),
+            ("have", 0.2),
+            ("a", 0.4),
+            ("mention", 0.5),
+            ("on", 0.2),
+            ("Wikipedia", 1.8),
+            ("Therefore", 0.6),
+            ("sometimes", 0.3),
+            ("I", 0.3),
+            ("ask", 0.4),
+            ("myself", 0.4),
+            ("and", 0.3),
+            ("suffer", 0.4),
+            ("so", 0.3),
+            ("much", 0.3),
+            ("more", 0.7),
+            ("I", 0.2),
+            ("don't", 0.3),
+            ("even", 0.3),
+            ("have", 0.3),
+            ("one", 0.3),
+            ("There", 0.3),
+            ("are", 0.2),
+            ("billions", 0.6),
+        ]
+        .into_iter()
+        .map(|(text, lasts)| {
+            at += lasts;
+            (text, at - lasts, at)
+        })
+        .collect();
+        let mut p = talk(20.0);
+        p.kind = VideoKind::MusicVideo;
+        p.captions.size = 0.03;
+        apply(&mut p, &[transcript(&words)]).unwrap();
+        let mut said = String::new();
+        for page in pages(current(&p)) {
+            said += &format!("{page} / ");
+        }
+        for line in [
+            "on Wikipedia / Therefore",
+            "so much more / I don't even have",
+            "one / There are billions / ",
+        ] {
+            assert!(said.contains(line), "{line:?} in {said}");
+        }
+        let first = &current(&p)[0];
+        assert!((2.5..3.0).contains(&first.start), "{}", first.start);
     }
 
     #[test]

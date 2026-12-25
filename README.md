@@ -25,6 +25,7 @@ Type it in the box under the picture. VeeCut does these by itself, free:
 - "blur the background"
 - "gawing 15 seconds"
 - "lagyan ng music tapos big yellow captions"
+- "split here", "undo", "export it"
 
 For bigger ideas, connect an AI agent you already use, such as Claude Code, Codex or OpenCode:
 
@@ -90,11 +91,12 @@ Agents you open in that folder find VeeCut by themselves. [Work with an agent](d
 - We test on Macs with Apple silicon. Windows is early, and nobody has tried the newest version there by hand.
 - The app is not notarized by Apple, and the Windows file is not signed.
 - Some tools download a model once: 574 MB to hear speech, 68 MB for English voices, 2.0 GB for Filipino and other voices, 26 MB to find people in the picture.
+- Not tested yet: recording with a real microphone, and footage in 4K, at 60 frames a second or from an iPhone.
 - Watch a first cut before you post it. It can miss a pause or cut a word.
 
 ## More
 
-[Install](docs/install.md) · [Using the app](docs/studio.md) · [Kinds of video](docs/recipes.md) · [Styles and skills](docs/styles.md) · [AI pictures and video](docs/generate.md) · [How it compares](docs/why.md) · [What is new](CHANGELOG.md) · [How it is built](docs/architecture.md)
+[Install](docs/install.md) · [Using the app](docs/studio.md) · [Kinds of video](docs/recipes.md) · [Styles and skills](docs/styles.md) · [Paid AI pictures, video, voices and songs](docs/generate.md) · [How it compares](docs/why.md) · [What is new](CHANGELOG.md) · [How it is built](docs/architecture.md)
 
 Something wrong? Choose **Report a problem** in the app's help menu, or [open an issue](https://github.com/Demonbane18/veecut-studio/issues/new/choose). For a security problem, read [SECURITY.md](SECURITY.md). To help, start with [CONTRIBUTING.md](CONTRIBUTING.md). You don't need to know Rust.
 

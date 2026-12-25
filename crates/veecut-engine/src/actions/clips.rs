@@ -124,10 +124,10 @@ impl Edit<'_> {
         let (from, to) = (self.p.canvas.snap(from), self.p.canvas.snap(to));
         for at in [from, to] {
             let items = &self.p.track(track).context("the track is gone")?.items;
-            if items
-                .iter()
-                .any(|item| item.start < at - frame && item.end() > at + frame)
-            {
+            // What a clip lends to a crossfade after its cut is not there to be split.
+            let ends = items.iter().skip(1).map(|next| next.start);
+            let mut on = items.iter().zip(ends.chain([f64::INFINITY]));
+            if on.any(|(item, next)| item.start < at - frame && item.end().min(next) > at + frame) {
                 let track = Some(track.to_string());
                 ops::apply(&mut self.p, &Op::Split { at, track })?;
             }
@@ -371,6 +371,8 @@ pub(super) fn follow(edit: &mut Edit) -> Result<Report> {
     }
     let doing = "Finding you in the picture";
     let tally = each(edit, doing, &ids, derive::follow)?;
+    let stills = derive::stills(&edit.p, edit.scene.dir(), &edit.changed);
+    ops::apply_all(&mut edit.p, &stills)?;
     title(edit, tally, |n| format!("Followed you in {n}"))
 }
 

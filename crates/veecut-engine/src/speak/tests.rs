@@ -95,6 +95,7 @@ fn cache(dir: &Path, name: &str) -> Cache {
         voice: voice(name),
         inner: "",
         sample: None,
+        theirs: None,
     };
     Cache::open(dir, &chosen).unwrap()
 }
@@ -107,7 +108,7 @@ fn say(dir: &Path, name: &str, request: &Speak, fake: Fake) -> Result<Spoken> {
         text::language(&request.text),
         &voice(name),
         &cache(dir, name),
-        &mut |_| Ok(Box::new(fake.take().expect("one booth is enough"))),
+        &mut |_, _| Ok(Box::new(fake.take().expect("one booth is enough"))),
         &mut |_| {},
     )
 }
@@ -444,7 +445,7 @@ fn a_voice_over_is_one_step_on_the_timeline_that_undo_takes_back() {
 /// The person hears a voice before anything is downloaded.
 #[test]
 fn every_voice_on_this_computer_has_a_sample_to_choose_it_by() {
-    let local = |voice: &Voice| voice.engine.key().is_none() && voice.name != "My voice";
+    let local = |voice: &Voice| voice.engine.is_free() && voice.name != "My voice";
     let voices = voices();
     assert!(voices.iter().any(local));
     for voice in voices.iter().filter(|voice| local(voice)) {

@@ -4,7 +4,9 @@ use super::*;
 use crate::{
     icons::{self, Icon},
     kit,
+    notes::Step,
 };
+use veecut_engine::actions;
 
 /// The row under the picture.
 pub(super) const CONTROLS: f32 = 40.0;
@@ -160,7 +162,7 @@ impl Studio {
                     );
                     if over && ui.input(|i| i.pointer.any_released()) {
                         egui::DragAndDrop::take_payload::<crate::services::StyleDrop>(&ctx);
-                        self.apply(inspector::take_draft(&ctx));
+                        self.finish_typing();
                         if let Err(error) = self.reload_external(false) {
                             self.notice(format!("Could not check the current edit: {error:#}"));
                         } else if !self.services.same_card(&style.dir, &style.pack) {
@@ -221,7 +223,7 @@ impl Studio {
         });
         ui.add_space(6.0);
         if apply {
-            self.apply(inspector::take_draft(ui.ctx()));
+            self.finish_typing();
         }
         if apply || cancel {
             self.finish_style_trial(apply);
@@ -315,15 +317,34 @@ impl Studio {
                 self.safe_guide = !on;
             }
         });
-        if let Some(aspect) = chosen {
-            let mut canvas = Canvas::from_aspect(aspect).expect("listed aspect");
-            canvas.fps = doc.project.canvas.fps;
-            canvas.background = doc.project.canvas.background;
-            self.apply(vec![Op::Set {
-                path: "/canvas".into(),
-                value: json!(canvas),
-            }]);
+        if let Some(shape) = chosen {
+            self.change_shape(shape);
         }
+    }
+
+    /// Like asking for it: a screen stays whole, faces and captions keep their place.
+    fn change_shape(&mut self, shape: &str) {
+        let Some(doc) = &self.document else { return };
+        if doc.project.duration() > 0.0 {
+            self.finish_typing();
+            self.run_step(Step {
+                action: "change_shape".into(),
+                inputs: actions::Inputs::from([("shape".into(), shape.into())]),
+                text: crate::shapes::request(shape),
+            });
+            return;
+        }
+        // There is nothing to fit in yet.
+        let shape = Canvas::from_aspect(shape).expect("listed aspect");
+        let canvas = Canvas {
+            width: shape.width,
+            height: shape.height,
+            ..doc.project.canvas.clone()
+        };
+        self.apply(vec![Op::Set {
+            path: "/canvas".into(),
+            value: json!(canvas),
+        }]);
     }
 
     /// Turns circling a spot to ask about on and off. It goes off by itself after one circle.

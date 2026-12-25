@@ -10,8 +10,8 @@ use tiny_skia::{Color, Pixmap, Transform};
 
 use crate::graphics::{self, Animated, Graphics, transformed_region};
 use crate::project::{
-    Animate, Asset, AssetRole, Backdrop, Blend, Clip, Filter, Fit, Item, ItemBody, Look, Mask,
-    Point, Project, Rect, SCENERY, Text, TextPreset, TrackKind, TransitionKind,
+    Animate, Asset, AssetRole, Backdrop, Blend, Clip, Effect, Filter, Fit, Fx, Item, ItemBody,
+    Look, Mask, Point, Project, Rect, SCENERY, Text, TextPreset, TrackKind, TransitionKind,
 };
 use crate::stickers;
 
@@ -131,9 +131,7 @@ impl<'a> Frame<'a> {
         }
     }
 
-    /// The last frame that shows `item` when it ends at `end`: there it stands still. Half a frame
-    /// before the end would not do, as the decoder takes the nearest picture, which can be the
-    /// first one after the cut.
+    /// The last frame that shows `item` when it ends at `end`: there it stands still.
     fn last_of(&self, item: &Item, end: f64) -> Frame<'a> {
         let last = ((end / self.step - 1e-3).ceil() - 1.0) * self.step;
         self.at(last.max(item.start) + fx::EPS)
@@ -432,6 +430,11 @@ fn draw_overlay_text(
     rgba.fill(0);
     gfx.draw_text_item(rgba, f.project, item, text, f.t, pose);
     layer::effects_on_premultiplied(rgba, item, f.h, f.t, f.project.canvas.fps.max(1.0));
+    let glows = |effect: &Effect| effect.fx == Fx::Glow && effect.amount > 0.0;
+    if item.effects.iter().any(glows) {
+        // Light letters and their light are lost on a white page.
+        graphics::shade_behind(target, rgba);
+    }
     layer::composite(
         target,
         rgba,
@@ -1154,6 +1157,13 @@ fn clip_req(
     let (scale, focus) = math::view_at(clip, local, item.duration);
     let (dec_w, dec_h) = math::decode_size(clip, w, h);
     let bg = f.project.canvas.background;
+    // What it lends a crossfade after its cut may be what was cut out: no picture of that, not
+    // even the one nearest to its last moment.
+    let main = f.project.main().items.windows(2);
+    let cut = main
+        .filter(|pair| std::ptr::eq(&pair[0], item))
+        .find_map(|pair| pair[1].clip()?.over_still.then_some(pair[1].start));
+    let shown = cut.map_or(item.duration, |cut| item.duration.min(cut - item.start));
     let req = FrameReq {
         id: item.id.clone(),
         path,
@@ -1162,7 +1172,7 @@ fn clip_req(
         src_h,
         crop: clip.crop.map(|r| decode::source_crop(r, src_w, src_h)),
         src_t: clip.src_in + local * clip.speed,
-        src_out: clip.src_out(item.duration),
+        src_out: clip.src_out(shown),
         speed: clip.speed.max(0.01),
         fps: f.project.canvas.fps.max(1.0),
         fit: clip.fit,
@@ -2663,47 +2673,93 @@ mod tests {
     }
 
     /// Two seconds of a grey person, one of a red slip that was cut out, two of a blue person.
+    fn slip(dir: &Path, rate: &str, more: &str) -> Project {
+        let file = dir.join(format!("talk-{rate}{}.mp4", more.len()));
+        let mut cmd = media::ffmpeg_command().unwrap();
+        for (color, seconds) in [("gray", 2), ("red", 1), ("blue", 2)] {
+            let picture = format!("color=c={color}:s=64x64:r={rate}:d={seconds}");
+            cmd.args(["-f", "lavfi", "-i", &picture]);
+        }
+        cmd.args(["-filter_complex", &format!("concat=n=3{more}")]);
+        cmd.args(["-fps_mode", "vfr", "-pix_fmt", "yuv420p"]);
+        media::run(cmd.arg(&file)).unwrap();
+        let mut p = still(dir, (64, 64), &RgbaImage::new(64, 64));
+        (p.assets[0].path, p.assets[0].kind) = (file, AssetKind::Video);
+        (p.assets[0].duration, p.assets[0].fps) = (5.0, rate.parse().unwrap());
+        p
+    }
+
+    /// Puts `kind` on the cut of `p` and looks for red in the pictures around it.
+    fn shows_no_red(p: &Project, dir: &Path, kind: TransitionKind, what: &str) {
+        let mut p = p.clone();
+        let (cut, end) = (p.main().items[1].start, p.duration());
+        let duration = kind.usual_length(30.0);
+        let every = crate::ops::every_cut(&p, Some(&Transition { kind, duration }));
+        crate::ops::apply_all(&mut p, &every.ops).unwrap();
+        assert_eq!((every.cuts, p.duration()), (1, end), "{what}: {kind:?}");
+        let frames = crate::render::FrameStream::new(&p, dir, cut - 0.5, 64, 64).unwrap();
+        for frame in frames.take(36) {
+            let (t, frame) = frame.unwrap();
+            for px in frame.pixels() {
+                let (red, blue) = (px.red(), px.blue());
+                assert!(
+                    red <= blue.saturating_add(8),
+                    "{what}: {kind:?} at {t}: {px:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn no_transition_shows_what_was_cut_out() {
         if media::ffmpeg().is_err() {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("talk.mp4");
-        let mut cmd = media::ffmpeg_command().unwrap();
-        for (color, seconds) in [("gray", 2), ("red", 1), ("blue", 2)] {
-            let picture = format!("color=c={color}:s=64x64:r=30:d={seconds}");
-            cmd.args(["-f", "lavfi", "-i", &picture]);
-        }
-        cmd.args(["-filter_complex", "concat=n=3", "-pix_fmt", "yuv420p"]);
-        media::run(cmd.arg(&file)).unwrap();
-        let mut p = still(dir.path(), (64, 64), &RgbaImage::new(64, 64));
-        (p.assets[0].path, p.assets[0].kind) = (file, AssetKind::Video);
-        (p.assets[0].duration, p.assets[0].fps) = (5.0, 30.0);
-        let asset = p.assets[0].id.clone();
-        let clip = |id: &str, from: f64| {
-            Item::new(id, 0.0, 2.0, ItemBody::Clip(Clip::new(asset.clone(), from)))
+        // White, light and turned colours have red in them.
+        let kinds = || TransitionKind::ALL.iter().filter(|kind| !kind.flashes());
+        let clip = |p: &Project, id: &str, from: f64, speed: f64, length: f64| {
+            let mut clip = Clip::new(p.assets[0].id.clone(), from);
+            clip.speed = speed;
+            Item::new(id, 0.0, length, ItemBody::Clip(clip))
         };
-        p.main_mut().items = vec![clip("a", 0.0), clip("b", 3.0)];
+        let mut p = slip(dir.path(), "30", "");
+        p.main_mut().items = vec![clip(&p, "a", 0.0, 1.0, 2.0), clip(&p, "b", 3.0, 1.0, 2.0)];
         p.normalize();
-        for &kind in TransitionKind::ALL {
-            let mut p = p.clone();
-            let duration = kind.usual_length(30.0);
-            let cut = crate::ops::every_cut(&p, Some(&Transition { kind, duration }));
-            crate::ops::apply_all(&mut p, &cut.ops).unwrap();
-            assert_eq!((cut.cuts, p.duration()), (1, 4.0), "{kind:?}");
-            // White, light and turned colours have red in them.
-            if kind.flashes() {
-                continue;
-            }
-            for frame in crate::render::FrameStream::new(&p, dir.path(), 1.5, 64, 64)
-                .unwrap()
-                .take(36)
+        for &kind in kinds() {
+            shows_no_red(&p, dir.path(), kind, "a cut on a frame");
+        }
+        // Cuts a few milliseconds before the first red picture, in every rate footage has. The last
+        // picture of the video there is nearer to the red one than to the one it shows.
+        let some = [
+            TransitionKind::Crossfade,
+            TransitionKind::SlideLeft,
+            TransitionKind::Tiles,
+            TransitionKind::Whip,
+        ];
+        let sources = [
+            ("24", ""),
+            ("25", ""),
+            ("30", ""),
+            ("60", ""),
+            // Every third picture is not there.
+            ("25", ",select=not(eq(mod(n\\,3)\\,1))"),
+        ];
+        for (rate, more) in sources {
+            let mut p = slip(dir.path(), rate, more);
+            for (speed, steps, before) in
+                [(1.0, 45.0, 0.004), (1.5, 30.0, 0.001), (0.5, 60.0, 0.012)]
             {
-                let (t, frame) = frame.unwrap();
-                for px in frame.pixels() {
-                    let (red, blue) = (px.red(), px.blue());
-                    assert!(red <= blue.saturating_add(8), "{kind:?} at {t}: {px:?}");
+                let length = steps / 30.0 + 0.002;
+                let from = 2.0 - before - length * speed;
+                p.main_mut().items = vec![
+                    clip(&p, "a", from, speed, length),
+                    clip(&p, "b", 3.0, 1.0, 1.5),
+                ];
+                p.normalize();
+                for kind in some {
+                    let what = format!("{rate} a second{more}, {speed}x");
+                    shows_no_red(&p, dir.path(), kind, &what);
                 }
             }
         }

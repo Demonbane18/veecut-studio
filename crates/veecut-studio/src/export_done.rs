@@ -438,10 +438,9 @@ fn findings(report: &QaReport) -> Vec<Finding> {
             ("It has no sound".into(), None)
         } else if problem.starts_with("true peak") {
             ("The loudest parts may crackle".into(), None)
-        } else if problem.starts_with("integrated loudness") {
-            quiet = report.integrated_lufs.filter(|loud| *loud < USUAL);
-            let than = if quiet.is_some() { "quieter" } else { "louder" };
-            (format!("It is {than} than most videos"), None)
+        } else if problem == qa::TOO_QUIET {
+            quiet = report.integrated_lufs;
+            (sentence(problem), None)
         } else if problem.starts_with("black from")
             && let Some(dark) = black.next()
         {
@@ -493,7 +492,7 @@ mod tests {
             black_segments: vec![dark(0.0, 0.1), dark(2.0, 3.5)],
             problems: vec![
                 "true peak is -0.4 dB, above -1 dBTP".into(),
-                "integrated loudness is -20.0 LUFS, more than 1 LU from -14".into(),
+                qa::TOO_QUIET.into(),
                 "black from 2.00s to 3.50s (1.50s)".into(),
                 "size is 1081x1920, and H.264 needs an even width and height".into(),
             ],
@@ -504,7 +503,7 @@ mod tests {
             words,
             [
                 "The loudest parts may crackle",
-                "It is quieter than most videos",
+                "The video is a little quiet",
                 "The picture is black at 0:02.00 for 1.5 s",
                 "Size is 1081x1920, and H.264 needs an even width and height",
             ]

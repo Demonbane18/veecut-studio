@@ -300,9 +300,7 @@ impl Studio {
             self.post_status(StatusKind::Warning, message);
             return;
         }
-        if let Some(ctx) = self.context.clone() {
-            self.apply(inspector::take_draft(&ctx));
-        }
+        self.finish_typing();
         self.start_making(task, id, self.playhead);
     }
 

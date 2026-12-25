@@ -86,7 +86,10 @@ pub(super) fn form(
     ops: &mut Vec<Op>,
 ) {
     let mut canvas = project.canvas.clone();
-    let seen = Behind::of(&canvas) != Behind::Nothing
+    // Titles and pictures over an empty main row stand right on it.
+    let bare = project.main().items.is_empty() && project.duration() > 0.0;
+    let seen = bare
+        || Behind::of(&canvas) != Behind::Nothing
         || project.main().items.iter().any(|item| {
             let clip = item.clip();
             !covers(project, item)

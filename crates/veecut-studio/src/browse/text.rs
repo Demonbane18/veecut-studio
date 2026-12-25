@@ -18,10 +18,17 @@ pub(in crate::app) enum Part {
 
 #[derive(Default)]
 pub(in crate::app) struct Texts {
-    part: Part,
+    pub part: Part,
     query: String,
     /// The person's own styles, once somebody looked.
     mine: Option<Vec<Style>>,
+}
+
+impl Texts {
+    /// Shows the cards with these words, whatever part they are in.
+    pub fn find(&mut self, words: &str) {
+        self.query = words.into();
+    }
 }
 
 /// A text with its look, how it moves and its effects, under a name.

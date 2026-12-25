@@ -1,9 +1,14 @@
 //! What the lines of a talk are to somebody who hears them for the first time: which make sense
 //! alone, which answer or only react, where something new begins, and what is told twice.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use super::apart::{apart, opens, written};
 use super::clean_token;
 use crate::transcript::{Sentence, Transcript};
 
@@ -32,6 +37,8 @@ const LEANS: &[&str] = &[
     "therefore",
     "otherwise",
     "anyway",
+    "except",
+    "unless",
     "it",
     "its",
     "it's",
@@ -76,7 +83,17 @@ const LEANS: &[&str] = &[
 /// These lean in Tagalog only: "At our plant in Utah" begins something in English.
 const LEANS_IN_TAGALOG: &[&str] = &["at", "o"];
 const TAGALOG: &[&str] = &[
-    "ang", "ng", "mga", "sa", "ay", "na", "yung", "ko", "mo", "namin", "natin",
+    "ang", "ng", "mga", "sa", "ay", "na", "yung", "ko", "mo", "namin", "natin", "pa", "lang",
+    "din", "rin", "naman", "ba", "po", "ako", "ka", "wala", "walang", "ni",
+];
+/// Who or what a Tagalog line is about, or that it asks. "Pilipino pa lang" has none of these.
+const TAGALOG_ABOUT: &[&str] = &[
+    "ang", "ay", "si", "sina", "ako", "ikaw", "ka", "tayo", "kami", "kayo", "ko", "mo", "natin",
+    "namin", "may", "yung", "mga", "paano", "bakit", "ano", "sino", "kailan", "saan",
+];
+/// It speaks of somebody or something from before, further in too.
+const TAGALOG_POINTS: &[&str] = &[
+    "nito", "niyan", "niyon", "noon", "nila", "niya", "sila", "siya",
 ];
 /// Nothing is lost when a line starts after these.
 const MILD: &[&[&str]] = &[
@@ -167,6 +184,8 @@ const TURNS: &[&str] = &[
     "thank",
     "thanks",
 ];
+/// They tie a line to the one before it, and it often makes sense without them.
+const JOINS: &[&str] = &["and", "but", "or", "at", "pero", "tapos", "kaya", "saka"];
 const GOES_ON: &[&str] = &["and", "but", "because", "or", "which", "also", "then"];
 /// Words that say nothing about what a line is about.
 const PLAIN: &[&str] = &[
@@ -184,14 +203,20 @@ const PLAIN: &[&str] = &[
 ];
 
 /// Whole sentences. The end marks of a speech model say where one ends, so a breath in the middle
-/// ends nothing. Without such marks the pauses have to do.
+/// ends nothing. Without such marks the pauses and the words have to do.
 pub fn whole_sentences(transcript: &Transcript) -> Vec<Sentence> {
     /// Nobody breathes this long inside a sentence.
     const BREAK: f64 = 2.5;
     let parts = transcript.sentences();
     let marked = parts.iter().filter(|part| ended(&part.text)).count();
-    if marked * 60 < transcript.words.len() {
-        return parts;
+    let words = &transcript.words;
+    if marked * 60 < words.len() {
+        let pieces = parts.into_iter().flat_map(|part| apart(words, part));
+        let named = pieces.map(|piece| Sentence {
+            text: written(&piece.text, true, true),
+            ..piece
+        });
+        return named.collect();
     }
     let mut out: Vec<Sentence> = Vec::with_capacity(parts.len());
     for part in parts {
@@ -204,11 +229,13 @@ pub fn whole_sentences(transcript: &Transcript) -> Vec<Sentence> {
             _ => out.push(part),
         }
     }
-    out
+    let pieces = out.into_iter().flat_map(|sentence| apart(words, sentence));
+    pieces.collect()
 }
 
-/// A quote mark or an emoji can follow the end mark.
-fn ended(text: &str) -> bool {
+/// Whether the speech model ended a sentence with `text`. A quote mark or an emoji can follow the
+/// end mark.
+pub fn ended(text: &str) -> bool {
     text.trim_end_matches(|c: char| !c.is_alphanumeric() && !END.contains(&c))
         .ends_with(END)
 }
@@ -276,6 +303,15 @@ pub fn stands_alone(text: &str) -> f64 {
     ) {
         return 0.0;
     }
+    if tagalog() && !asks(text) {
+        let has = |words: &[&str]| rest.iter().any(|word| words.contains(word));
+        if !has(TAGALOG_ABOUT) {
+            return 0.0;
+        }
+        if has(TAGALOG_POINTS) {
+            worth -= 0.45;
+        }
+    }
     // An example is one of something.
     let example = |pair: &[&str]| matches!(pair, ["for", "example" | "instance"]);
     if rest.windows(2).take(3).any(example) || rest.iter().take(3).any(|word| *word == "halimbawa")
@@ -283,10 +319,8 @@ pub fn stands_alone(text: &str) -> f64 {
         return 0.0;
     }
     if asks(text) {
-        let points = ["it", "that", "this", "them", "those", "they"];
-        let at = rest.iter().position(|word| points.contains(word));
         let topics = rest.iter().filter(|word| about(word)).count();
-        if at.is_some_and(|at| at < 3) || topics < 2 || next == "about" {
+        if asks_about_that(&rest) || topics < 2 || next == "about" {
             return 0.0;
         }
     }
@@ -299,8 +333,19 @@ pub fn stands_alone(text: &str) -> f64 {
     if rest.iter().take(4).any(|word| *word == "also") {
         worth -= 0.3;
     }
+    // "Pilipino pa lang" adds to something, and does not say to what.
+    let adds = ["pa", "lang", "din", "rin", "naman", "nga", "daw", "raw"];
+    let whole = ["ang", "si", "ay", "may", "ako", "tayo", "kayo", "ka"];
+    let any = |list: &[&str]| rest.iter().any(|word| list.contains(word));
+    if rest.len() < 5 && any(&adds) && !any(&whole) {
+        return 0.0;
+    }
     if word == next {
         worth -= 0.45;
+    }
+    // "How much sample we might pick up" is the end of a sentence, or a question.
+    if word == "how" && ["much", "many", "far", "long", "often"].contains(&next) && !asks(text) {
+        return 0.0;
     }
     // "I wonder if they are going to shake": nobody knows who they are.
     let opens = [
@@ -321,6 +366,111 @@ pub fn stands_alone(text: &str) -> f64 {
         worth -= 0.3;
     }
     worth.max(0.0)
+}
+
+/// Tells somebody what to do on a screen or with their hands.
+const DOES: &[&str] = &[
+    "click",
+    "tap",
+    "cut",
+    "highlight",
+    "scroll",
+    "type",
+    "paste",
+    "select",
+    "save",
+    "open",
+    "drag",
+    "add",
+    "put",
+    "choose",
+    "copy",
+    "press",
+    "enter",
+    "delete",
+    "pindutin",
+    "ilagay",
+    "buksan",
+    "piliin",
+    "i-click",
+    "i-save",
+    "i-type",
+    "right-click",
+    "double-click",
+    "lagyan",
+    "ihalo",
+];
+
+/// Promises what comes next: "They fall into two categories." "The analogy I use is an ice skater."
+static ANNOUNCES: LazyLock<Regex> = LazyLock::new(|| {
+    signs(
+        r"\b(two|three|four|five|six|seven|several|[2-9]|dalawang|tatlong|apat na|limang|ilang)( \S+){0,3} (things|ways|reasons|categories|kinds|types|steps|parts|tips|options|points|problems|challenges|mistakes|questions|bagay|dahilan|paraan|klase|parte|hakbang|tanong)\b
+        |\b(analogy|trick|secret|sikreto)\b.{0,40} (is|ay)\b
+        |\b(an|this|one) example\b
+        |\b(for example|halimbawa)$
+        |\b(let me|i'll) (show|explain|tell|give)\b
+        |\bif you think about\b
+        |\bhere's (how|why|what)\b
+        |\b(is|are) called\b|\btinatawag na\b
+        |\bthe following\b|\bas follows\b
+        |\bwhat (i|we)('ve)? (found|learned|noticed)\b
+        |\b(ganito|heto|eto) (ang|yung|lang)\b",
+    )
+});
+/// Tries the line, before anybody says something: "How do you hear me?"
+static CALLS: LazyLock<Regex> = LazyLock::new(|| {
+    signs(
+        r"\b(how do you (hear|read)|can you hear) (me|us)\b
+        |\bloud and clear\b|\bdo you copy\b|\bstand ?by for\b
+        |\b(voice|mic|sound) check\b|\btesting testing\b
+        |\bare we (live|rolling|recording)\b
+        |\bnaririnig (niyo|nyo|mo) (ba )?ako\b",
+    )
+});
+/// Shows what a step led to: "You'll notice that it's now blue."
+static SHOWS: LazyLock<Regex> = LazyLock::new(|| {
+    signs(
+        r"\byou'll (now )?(notice|see|get|have)\b|\byou (can|should) now see\b
+        |\b(it|you|we) now (has|have|see)\b|\bthis is what\b
+        |\bmakikita (mo|niyo|nyo|natin)\b|\bayan na\b",
+    )
+});
+
+fn signs(pattern: &str) -> Regex {
+    let one = pattern.split('\n').map(str::trim).collect::<String>();
+    Regex::new(&one).expect("a pattern of ours")
+}
+
+/// `text` without the "and" that ties it to the line before.
+pub(super) fn untied(text: &str) -> String {
+    match text.split_once(char::is_whitespace) {
+        Some((first, rest)) if JOINS.contains(&clean_token(first).as_str()) => {
+            written(rest, true, false)
+        }
+        _ => text.to_owned(),
+    }
+}
+
+/// Whether a line that the speech model did not begin may well be the middle of a sentence.
+pub(super) fn begins_unsure(text: &str) -> bool {
+    let words = tokens(text);
+    let word = |at: usize| words.get(at).map_or("", String::as_str);
+    opens(word(0), word(1)) < 0.3
+}
+
+/// Whether a question is about something that was said before it: "Was that disappointing for you?"
+/// But "What does it feel like to live up there?" says itself what "it" is.
+fn asks_about_that(words: &[&str]) -> bool {
+    const THAT: [&str; 6] = ["it", "that", "this", "them", "those", "they"];
+    let Some(at) = words.iter().take(3).position(|word| THAT.contains(word)) else {
+        return false;
+    };
+    let rest = &words[at + 1..];
+    let says = rest
+        .iter()
+        .skip(1)
+        .any(|word| ["to", "that", "when", "if"].contains(word));
+    words[at] != "it" || rest.len() < 5 || !says
 }
 
 fn reacts(tokens: &[String]) -> bool {
@@ -435,6 +585,113 @@ impl Line {
         let inverted = |pair: &[String]| VERBS.contains(&&*pair[0]) && WHO.contains(&&*pair[1]);
         let wonders = |pair: &[String]| pair[0] == "i" && pair[1] == "wonder";
         self.asks() || (words.get(..2)).is_some_and(|pair| inverted(pair) || wonders(pair))
+    }
+
+    /// What the question or the answer is about has to be known: "Was that disappointing for you?"
+    pub fn asks_about_that(&self) -> bool {
+        let words = self.tokens[mild(&self.tokens)..].iter();
+        let words: Vec<&str> = words.map(String::as_str).collect();
+        self.begins_to_ask() && asks_about_that(&words)
+    }
+
+    /// "Or were you glad?" is the second half of a question.
+    pub fn asks_or(&self) -> bool {
+        self.begins_to_ask() && self.tokens.first().is_some_and(|word| word == "or")
+    }
+
+    /// "One stops the motion": one of those that were named before.
+    pub fn is_one_of_them(&self) -> bool {
+        let words = &self.tokens[mild(&self.tokens)..];
+        matches!(words, [one, verb, ..] if one == "one" && verb.ends_with('s'))
+    }
+
+    pub fn announces(&self) -> bool {
+        /// What it names after this it does not owe.
+        const LAST: usize = 26;
+        let from = self.tokens.len().saturating_sub(LAST);
+        ANNOUNCES.is_match(&self.tokens[from..].join(" "))
+    }
+
+    pub fn calls(&self) -> bool {
+        CALLS.is_match(&self.tokens.join(" "))
+    }
+
+    /// How much happens in it, 0 to 1: steps, and what comes of them. Less when it takes many words.
+    pub fn step(&self) -> f64 {
+        const SHORT: f64 = 16.0;
+        let steps: HashSet<&String> = (self.tokens.iter())
+            .filter(|word| DOES.contains(&word.as_str()))
+            .collect();
+        let shows = SHOWS.is_match(&self.tokens.join(" "));
+        let much = (0.3 * steps.len() as f64).min(0.6) + if shows { 0.4 } else { 0.0 };
+        much * (SHORT / self.tokens.len().max(1) as f64).min(1.0)
+    }
+
+    /// How much of it looks for words, 0 to 1.
+    pub fn wavers(&self) -> f64 {
+        const LOOKS: [&[&str]; 6] = [
+            &["you", "know"],
+            &["i", "mean"],
+            &["kind", "of"],
+            &["uh"],
+            &["um"],
+            &["like"],
+        ];
+        let count = |words: &[&str]| {
+            let said = self.tokens.windows(words.len());
+            said.filter(|said| said.iter().zip(words).all(|(a, b)| a == b))
+                .count()
+        };
+        let all: usize = LOOKS.iter().map(|words| count(words)).sum();
+        (all as f64 / self.tokens.len().max(4) as f64).min(1.0)
+    }
+
+    /// "And you can change it": it goes on, or nobody knows yet what "it" is.
+    pub fn goes_on(&self) -> bool {
+        const VERBS: [&str; 7] = ["change", "use", "see", "want", "need", "think", "say"];
+        const THINGS: [&str; 7] = ["it", "them", "they", "he", "she", "those", "'yan"];
+        let first = self.tokens.first().map_or("", String::as_str);
+        let words = &self.tokens[mild(&self.tokens)..];
+        let word = |at: usize| words.get(at).map_or("", String::as_str);
+        if JOINS.contains(&first) || (word(0), word(1)) == ("only", "then") {
+            return true;
+        }
+        // "When you orbit a larger body, that's in the noise": what is?
+        let text = self.sentence.text.to_lowercase();
+        let when = ["when", "if", "once", "with", "for"].contains(&word(0));
+        let points = |rest: &str| {
+            ["that's ", "that is ", "those "]
+                .iter()
+                .any(|w| rest.starts_with(w))
+        };
+        if when && text.split_once(", ").is_some_and(|(_, rest)| points(rest)) {
+            return true;
+        }
+        // The first word that says what it is about, or the first that points.
+        let mut early = (0..words.len().min(7)).filter_map(|at| {
+            let points = THINGS.contains(&word(at))
+                || matches!(word(at), "that" | "this") && !about(word(at + 1));
+            let plain = |list: &[&str]| list.contains(&word(at));
+            let names = about(word(at)) && !plain(DOES) && !plain(&VERBS);
+            (points || names).then_some(points)
+        });
+        early.next().unwrap_or(false)
+    }
+
+    /// The words it points at: "that asteroid map".
+    pub fn points_at(&self) -> impl Iterator<Item = String> + '_ {
+        let points = |at: &usize| {
+            ["that", "those", "this", "these", "such"].contains(&self.tokens[*at].as_str())
+                && self.tokens.get(at + 1).is_some_and(|next| about(next))
+        };
+        let from = (0..self.tokens.len()).filter(points);
+        let named = from.flat_map(|at| self.tokens[at + 1..].iter().take(3));
+        named.filter(|word| about(word)).map(|word| stem(word))
+    }
+
+    pub fn stems(&self) -> impl Iterator<Item = String> + '_ {
+        let words = self.tokens.iter().filter(|word| about(word));
+        words.map(|word| stem(word))
     }
 
     /// Said to somebody: "I know you two are friends."

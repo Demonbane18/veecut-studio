@@ -303,7 +303,7 @@ fn append_higgsfield(out: &mut Out, status: Option<&HiggsfieldReadiness>) {
         }
         None => {
             out.text.push_str(
-                "Not connected: Higgsfield, for AI pictures and video (`veecut connect higgsfield`)",
+                "Not connected: Higgsfield, for AI pictures, video, voices and songs (`veecut connect higgsfield`)",
             );
             out.json["higgsfield"] = json!({ "status": "not_connected" });
         }

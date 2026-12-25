@@ -841,7 +841,10 @@ impl Services {
             let done = match agent::run_with_fallback(
                 &ws,
                 kind,
-                &prompt,
+                agent::Request {
+                    prompt: &prompt,
+                    project: Some(&path),
+                },
                 &selection,
                 &fallback,
                 &stop,
@@ -1062,12 +1065,10 @@ fn fetch_models(tx: &mpsc::Sender<Event>, kind: AgentKind) {
 /// A report, not a guess from the model's advertised pricing.
 fn usage_line(usage: Option<&Usage>, seconds: f64, kind: Option<AgentKind>) -> String {
     let Some(usage) = usage else {
-        return format!("{seconds:.0} s, cost not reported");
+        return format!("{seconds:.0} s");
     };
     let mut line = usage.summary(seconds);
-    if usage.cost_usd.is_none() {
-        line.push_str(", cost not reported");
-    } else if usage.cost_usd.is_some_and(|cost| cost > 0.0)
+    if usage.cost_usd.is_some_and(|cost| cost > 0.0)
         && let Some(note) = kind.and_then(AgentKind::cost_note)
     {
         line.push_str(&format!(" ({note})"));
@@ -1913,7 +1914,7 @@ mod tests {
             ..Default::default()
         };
         assert!(next.usage.is_none() && next.summary.is_none());
-        assert_eq!(usage_line(None, 41.6, None), "42 s, cost not reported");
+        assert_eq!(usage_line(None, 41.6, None), "42 s");
     }
 
     #[test]

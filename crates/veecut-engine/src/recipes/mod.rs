@@ -11,6 +11,7 @@ mod edges;
 pub(crate) mod faces;
 pub(crate) mod finding;
 mod listen;
+mod moments;
 mod named;
 mod receipt;
 pub mod sample;
@@ -18,17 +19,19 @@ mod scenery;
 pub(crate) mod speaker;
 mod speech;
 mod subjects;
+pub(crate) mod writing;
 pub(crate) use beat::cut_twice_as_often;
 pub use choose::{Missing, Need, choose, folder, quoted, quoted_path};
 pub(crate) use edges::{Breath, SLIVER, by_fours};
 pub use listen::{NobodySpeaks, heard, listen, unheard, whole};
 pub(crate) use listen::{known, listen_downloads, no_words, speakers};
 pub use named::{chosen_name, video_name};
-pub(crate) use receipt::{REVIEW_PREFIX, SUMMARY_PREFIX};
+pub(crate) use receipt::{REVIEW_PREFIX, SUMMARY_PREFIX, cut_off, retime};
 pub use receipt::{open_notes, save_edit_receipt};
+pub(crate) use scenery::change as change_scenery;
 #[cfg(test)]
 pub(crate) use scenery::lay as lay_scenery;
-pub(crate) use speaker::{SOFT, follow, note_people, unsure_note};
+pub(crate) use speaker::{SOFT, aimed_by_hand, follow, note_people, punched, unsure_note};
 pub(crate) use speech::{Camera, below_pictures, line_up, punch_between, speed_label, speed_place};
 
 use std::path::{Path, PathBuf};
@@ -42,8 +45,8 @@ use crate::generate::{self, PictureLine, PictureQuote};
 use crate::graphics::{self, FaceFit, Graphics};
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, Asset, AssetKind, AssetRole, Canvas, CaptionMode, FaceSample, Fit, Item, ItemBody,
-    KenBurns, Point, Project, Rect, Text, TextPreset, TextStyle, TrackKind, VideoKind,
+    Anim, Asset, AssetKind, AssetRole, Canvas, CaptionMode, FaceSample, Fit, HeardWord, Item,
+    ItemBody, KenBurns, Point, Project, Rect, Text, TextPreset, TextStyle, TrackKind, VideoKind,
 };
 use crate::render::{self, Quality, RenderOptions};
 use crate::sfx::Bed;
@@ -51,7 +54,7 @@ use crate::speak::{self, Speak};
 use crate::style::{Format, Pace, Sound, Style};
 use crate::transcribe::{self, Provider, TranscribeOptions};
 use crate::transcript::Transcript;
-use crate::workspace::Workspace;
+use crate::workspace::{Begun, Workspace};
 use crate::{captions, look, media, qa, sfx};
 
 /// Restrained native camera motion for faceless explainers.
@@ -190,6 +193,16 @@ pub struct EditReport {
     /// Folders `Job::start` created, finished or not; failed runs delete the unfinished ones.
     #[serde(skip)]
     started: Vec<PathBuf>,
+    /// Those that are not saved yet.
+    #[serde(skip)]
+    begun: Vec<Begun>,
+    /// With several projects, what each of them is told in `summary` and `review`, in the order of
+    /// `projects`. Empty when all of it is about the one project.
+    #[serde(skip)]
+    told: Vec<(Vec<String>, Vec<String>)>,
+    /// The words that may be cut off in each of `projects`.
+    #[serde(skip)]
+    cut_off: Vec<Vec<HeardWord>>,
 }
 
 impl EditReport {
@@ -199,11 +212,46 @@ impl EditReport {
         self.fixes.push((says.clone(), fix));
         self.review.push(says);
     }
+
+    /// The lines from `since` on, a [`EditReport::mark`], are about one of several projects: it gets
+    /// them and `shared`, what there is to check in each. In the whole report its own ones to check
+    /// say that they are about `name`.
+    pub(crate) fn tell(&mut self, name: &str, shared: &[String], since: (usize, usize, usize)) {
+        let (summary, review, fixes) = since;
+        let checks = [shared, &self.review[review..]].concat();
+        self.told.push((self.summary[summary..].to_vec(), checks));
+        let named = |line: &mut String| *line = format!("{name}: {line}");
+        self.review[review..].iter_mut().for_each(named);
+        let lines = self.fixes[fixes..].iter_mut().map(|(line, _)| line);
+        lines.for_each(named);
+    }
+
+    /// How many lines there are now, for [`EditReport::tell`].
+    pub(crate) fn mark(&self) -> (usize, usize, usize) {
+        (self.summary.len(), self.review.len(), self.fixes.len())
+    }
 }
 
 /// The time of a line to check, never after what it is about: "0:14".
 pub(crate) fn clock(t: f64) -> String {
     crate::actions::clock(t.floor())
+}
+
+/// "at 0:01, 0:11 and 0:13", or of many the first few.
+pub(crate) fn at_clocks(starts: &[f64]) -> String {
+    const MOST: usize = 6;
+    let mut clocks: Vec<String> = starts.iter().map(|at| clock(*at)).collect();
+    clocks.dedup();
+    let more = clocks.len().saturating_sub(MOST);
+    let last = match more {
+        0 => clocks.pop().unwrap_or_default(),
+        _ => format!("{more} more times"),
+    };
+    clocks.truncate(MOST);
+    match clocks.is_empty() {
+        true => format!("at {last}"),
+        false => format!("at {} and {last}", clocks.join(", ")),
+    }
 }
 
 /// What [`edit_until`] returns when it is cancelled.
@@ -292,26 +340,36 @@ pub fn edit_until(
         VideoKind::Documentary => documentary::edit(&mut job, &mut forward),
     };
     if cancel.is_stopped() {
-        discard_unfinished(ws, &job.report);
+        discard_unfinished(ws, &mut job.report);
         bail!(CANCELLED);
     }
     let report = match result {
         Ok(()) => job.report,
         Err(e) => {
-            discard_unfinished(ws, &job.report);
+            discard_unfinished(ws, &mut job.report);
             return Err(e);
         }
     };
     // Success path only. A cancel or a failed recipe returns above and leaves no receipt.
-    for dir in &report.projects {
-        if let Err(error) = save_edit_receipt(ws, dir, &report.summary, &report.review) {
+    save_receipts(ws, &report);
+    Ok(report)
+}
+
+/// Leaves with each project what the recipe did and what there is to check in it.
+fn save_receipts(ws: &Workspace, report: &EditReport) {
+    for (at, dir) in report.projects.iter().enumerate() {
+        let (summary, review) = match report.told.get(at) {
+            Some((summary, review)) => (summary, review),
+            None => (&report.summary, &report.review),
+        };
+        let words = report.cut_off.get(at).map_or(&[][..], Vec::as_slice);
+        if let Err(error) = save_edit_receipt(ws, dir, summary, review, words) {
             eprintln!(
                 "Could not save the review notes with {}: {error:#}",
                 dir.display()
             );
         }
     }
-    Ok(report)
 }
 
 /// Speaks the script of `req`. The edit then runs on that recording as on any other narration.
@@ -386,7 +444,8 @@ fn narrate(
 
 /// A failed edit must not leave an empty project behind: drops every folder the run created and
 /// never finished (finished ones are valid projects and stay).
-fn discard_unfinished(ws: &Workspace, report: &EditReport) {
+fn discard_unfinished(ws: &Workspace, report: &mut EditReport) {
+    report.begun.clear();
     for dir in &report.started {
         if !report.projects.contains(dir) && dir.starts_with(ws.projects()) {
             let _ = std::fs::remove_dir_all(dir);
@@ -549,24 +608,28 @@ impl Job<'_> {
     /// Creates the project with the user's style applied and the chosen canvas.
     fn start(&mut self, name: &str, canvas: Canvas) -> Result<(PathBuf, Project)> {
         self.gate()?;
-        let (dir, mut project) = self
-            .ws
-            .create_project(name, self.req.kind, canvas.clone())?;
+        let (begun, mut project) = self.ws.begin_project(name, self.req.kind, canvas.clone())?;
+        let dir = begun.dir.clone();
+        self.report.begun.push(begun);
         self.style.apply_to(&mut project);
         project.canvas = canvas;
         self.report.started.push(dir.clone());
         Ok((dir, project))
     }
 
-    /// What somebody called it, else the name of the first file. A story told over pictures takes
+    /// What somebody called it, else what its files are called. A story told over pictures takes
     /// it from the voice, which has the name of its script.
     fn name(&self) -> String {
         let req = self.req;
         let faceless = req.script.is_some() || req.kind == VideoKind::Explainer;
-        let voice = req.voice.as_ref();
-        let first = voice.filter(|_| faceless).or(req.sources.first());
-        let first = first.or(voice).or(req.music.as_ref());
-        let named = || named::video_name(first.map(PathBuf::as_path), req.kind);
+        let voice = req.voice.as_slice();
+        let files = match () {
+            () if faceless && !voice.is_empty() => voice,
+            () if !req.sources.is_empty() => &req.sources,
+            () if !voice.is_empty() => voice,
+            () => req.music.as_slice(),
+        };
+        let named = || named::video_name(files.iter().map(PathBuf::as_path), req.kind);
         req.name.clone().unwrap_or_else(named)
     }
 
@@ -663,6 +726,9 @@ impl Job<'_> {
             .context("the recipe built an invalid project")?;
         self.gate()?;
         self.ws.save_project(dir, project)?;
+        if let Some(at) = self.report.begun.iter().position(|begun| begun.dir == dir) {
+            self.report.begun.remove(at).done();
+        }
         self.report.projects.push(dir.to_path_buf());
         if !self.req.render {
             return self.check_words(dir, project, None, progress);
@@ -686,7 +752,7 @@ impl Job<'_> {
             };
             other.canvas.width = flip.width;
             other.canvas.height = flip.height;
-            follow(&mut other)?;
+            follow(&mut other, &[])?;
             let stem = out
                 .file_stem()
                 .unwrap_or_default()
@@ -710,6 +776,7 @@ impl Job<'_> {
         draft: Option<&Path>,
         progress: &mut dyn FnMut(&str),
     ) -> Result<()> {
+        self.report.cut_off.push(Vec::new());
         if matches!(
             self.req.kind,
             VideoKind::Vlog | VideoKind::Promo | VideoKind::MusicVideo
@@ -733,13 +800,19 @@ impl Job<'_> {
         })();
         self.gate()?;
         match checked {
-            Ok(words) => match words.lost() {
-                Some(lost) => self.report.review.push(lost),
-                None => self.report.summary.push(format!(
-                    "Checked the words: all {} are in the edit",
-                    words.expected
-                )),
-            },
+            Ok(checked) => {
+                let words = checked.cut_off();
+                match cut_off(project, &words) {
+                    Some(says) => self.report.review.push(says),
+                    None => self.report.summary.push(format!(
+                        "Checked the words: all {} are in the edit",
+                        checked.expected
+                    )),
+                }
+                if let Some(last) = self.report.cut_off.last_mut() {
+                    *last = words;
+                }
+            }
             Err(e) => self.report.review.push(format!(
                 "VeeCut could not check that no word was lost ({e:#}). Listen to the whole edit once."
             )),
@@ -941,11 +1014,12 @@ fn hear(
 /// how it is listened to.
 fn heard_key(recording: &Recording, opts: &TranscribeOptions) -> Result<String> {
     use sha2::{Digest, Sha256};
-    /// Raise it when word times are worked out another way, so that old ones are not used again.
-    const WORD_TIMES: u32 = 2;
+    /// Raise it when words or their times are worked out another way, so that old ones are not used
+    /// again.
+    const HEARD: u32 = 3;
     let mut hash = Sha256::new();
     hash.update(serde_json::to_vec(&(
-        WORD_TIMES,
+        HEARD,
         opts,
         transcribe::resolved_mode(opts),
     ))?);
@@ -1199,7 +1273,7 @@ pub(crate) fn text_sfx(job: &mut Job, dir: &Path, project: &mut Project) -> Resu
     let starts: Vec<f64> = project
         .tracks
         .iter()
-        .filter(|t| t.kind == TrackKind::Text && !t.hidden)
+        .filter(|t| !t.hidden)
         .flat_map(|t| t.items.iter())
         .filter(|i| matches!(i.body, ItemBody::Text(_)))
         .map(|i| i.start)
@@ -1376,9 +1450,24 @@ pub(crate) fn can_open(text: &str) -> bool {
 /// question in it, then the strongest one. None when nothing qualifies: a mid-video fragment is
 /// worse than no hook.
 pub(crate) fn hook_from(transcript: &Transcript) -> Option<(String, f64)> {
+    // Whether a line stands alone nobody can tell here in another language.
+    let known = |language: &str| {
+        let language = language.to_lowercase();
+        ["en", "tl", "fil"]
+            .iter()
+            .any(|known| language.starts_with(known))
+    };
+    if !transcript.language.as_deref().is_none_or(known) {
+        return None;
+    }
     // A pause inside a sentence would make two of it, and the second is a broken piece.
     let sentences = analyze::whole_sentences(transcript);
-    let fits = |s: &&crate::transcript::Sentence| s.end_word - s.first <= 10 && can_open(&s.text);
+    // Where the speech model wrote no full stops, nobody knows for sure where a sentence begins.
+    let ends = |at: usize| analyze::ended(&transcript.words[at].text);
+    let fits = |s: &&crate::transcript::Sentence| {
+        let sure = ends(s.end_word - 1) && (s.first == 0 || ends(s.first - 1));
+        s.end_word - s.first <= 10 && sure && can_open(&s.text)
+    };
     let first = sentences.first()?;
     let said: Vec<&str> = (transcript.words[first.first..first.end_word].iter())
         .map(|word| word.text.as_str())
@@ -1545,12 +1634,11 @@ fn finalize_caption_placement(job: &mut Job, dir: &Path, project: &mut Project) 
         ));
     }
     if report.gaps > 0 {
-        let at = first(FaceFit::Unchecked)
-            .map(|t| format!(", first at {}", clock(t)))
+        let near = first(FaceFit::Unchecked)
+            .map(|t| format!(" near {}", clock(t)))
             .unwrap_or_default();
         job.report.review.push(format!(
-            "VeeCut lost sight of the face during {}{at}. Check that they do not cover it.",
-            count(report.gaps, "caption")
+            "Look at the captions{near}. They may cover your face: VeeCut could not always see it."
         ));
     }
     Ok(())
@@ -1629,7 +1717,7 @@ pub(crate) fn place_broll(
     let placed = ids.len().min(moments.len());
     for (k, id) in ids.iter().take(placed).enumerate() {
         let (a, b) = moments[k * moments.len() / placed];
-        cut_away(project, id, "broll", a, (b - a).clamp(1.5, 3.0))?;
+        cut_away(dir, project, id, "broll", a, (b - a).clamp(1.5, 3.0))?;
     }
     if placed < ids.len() {
         job.report.review.push(format!(
@@ -1646,9 +1734,20 @@ pub(crate) fn place_broll(
     Ok(())
 }
 
+/// Where in `source`, a video of `duration` seconds, to begin with `len` seconds of it: at or after
+/// `from`, past the slate or title card it opens with, and without a black frame.
+pub(crate) fn shows_from(source: &Path, duration: f64, from: f64, len: f64) -> f64 {
+    let last = (duration - len).max(0.0);
+    let from = from.max(edges::past_card(source)).min(last);
+    beat::lit_run(source, from, len, duration)
+        .or_else(|| beat::lit_run(source, 0.0, len, duration))
+        .unwrap_or(from)
+}
+
 /// One full-frame cutaway over `track` from `start`, for `len` seconds or as long as the footage
 /// lasts. Footage plays muted; stills get a slow push-in. Returns the new item's id.
 pub(crate) fn cut_away(
+    dir: &Path,
     project: &mut Project,
     asset: &str,
     track: &str,
@@ -1660,13 +1759,9 @@ pub(crate) fn cut_away(
     let (len, src_in) = if is_image {
         (len, 0.0)
     } else {
-        let len = len.min(footage.duration);
-        (
-            len,
-            (footage.duration * 0.1)
-                .min(footage.duration - len)
-                .max(0.0),
-        )
+        let (long, file) = (footage.duration, project.asset_path(dir, footage));
+        let len = len.min(long);
+        (len, shows_from(&file, long, long * 0.1, len))
     };
     let done = ops::apply(
         project,
@@ -1909,6 +2004,9 @@ mod tests {
                 "{tail}"
             );
         }
+        // Without a full stop before it, this may be the end of a sentence.
+        let run = "we go on and on about the things we did in all of those years".repeat(3);
+        assert!(hook_from(&words(&format!("{run} so the best part is hard. We left."))).is_none());
         // A fragment that would have been the opener is skipped for the next whole sentence.
         let (text, _) = hook_from(&words("And then we left. Why do you always quit?")).unwrap();
         assert_eq!(text.replace('*', ""), "Why do you always quit?");
@@ -1923,12 +2021,26 @@ mod tests {
         // Unaffected: a plain sentence and a non-English opener.
         assert!(hook_from(&words("We walked home. Why do you quit?")).is_some());
         assert!(hook_from(&words("Kumusta. Ang Tagalog ay may apat na dialekto.")).is_some());
+        // Tagalog fragments: nobody knows who or what these are about.
+        for lost in [
+            "Pilipino pa lang.",
+            "Wala na akong masabi.",
+            "Tulad ng iba sa Maynila.",
+        ] {
+            assert!(!can_open(lost), "{lost}");
+        }
+        assert!(can_open("Umalis na ako."));
+        // In a language whose lines it cannot judge, it leaves the title out.
+        let mut spanish = words("El vino de casa. Por eso nadie lo sabe todavía.");
+        spanish.language = Some("es".into());
+        assert!(hook_from(&spanish).is_none());
         // An answer, a reaction, and a question about something that is not in it.
         for lost in [
             "Did it?",
             "They did.",
             "No, I was an oddity.",
             "How do you feel about it?",
+            "Pilipino pa lang.",
         ] {
             assert!(!can_open(lost), "{lost}");
         }
@@ -1978,6 +2090,47 @@ mod tests {
     }
 
     #[test]
+    fn each_clip_lists_only_what_there_is_to_check_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace {
+            root: dir.path().to_path_buf(),
+        };
+        let mut report = EditReport::default();
+        report
+            .review
+            .push("The recording has two sound tracks.".into());
+        let shared = report.review.clone();
+        report.summary.push("Made 2 clips".into());
+        for n in 1..=2 {
+            let since = report.mark();
+            let name = format!("Clip {n}");
+            let made = ws.create_project(&name, VideoKind::Clips, Canvas::vertical());
+            report.projects.push(made.unwrap().0);
+            report.summary.push(format!("Added {n} captions"));
+            report.review.push(format!("Listen at 0:0{n}."));
+            if n == 2 {
+                report.check("No opening title yet", Fix::OpeningTitle);
+            }
+            report.tell(&name, &shared, since);
+        }
+        save_receipts(&ws, &report);
+        let checks = |at: usize| {
+            let file = report.projects[at].join(crate::project::PROJECT_FILE);
+            let project = Project::load(&file).unwrap();
+            let notes: Vec<String> = open_notes(&project).map(|(_, note)| note.into()).collect();
+            notes
+        };
+        let both = "The recording has two sound tracks.";
+        assert_eq!(checks(0), [both, "Listen at 0:01."]);
+        assert_eq!(checks(1), [both, "Listen at 0:02.", "No opening title yet"]);
+        // The whole run says which clip a line is about, and still knows the way out of it.
+        assert_eq!(report.review[1], "Clip 1: Listen at 0:01.");
+        let help = &report.fixes[0];
+        assert_eq!(help.0, "Clip 2: No opening title yet");
+        assert!(report.review.contains(&help.0));
+    }
+
+    #[test]
     fn failed_edit_removes_the_project_it_started_but_keeps_finished_ones() {
         let dir = tempfile::tempdir().unwrap();
         let ws = Workspace {
@@ -1996,7 +2149,10 @@ mod tests {
         job.report.projects.push(done.clone());
         let (half, _) = job.start("half", Canvas::vertical()).unwrap();
         assert!(half.exists());
-        discard_unfinished(&ws, &job.report);
+        // Until it is finished no command takes it for a project, and none for one that was left.
+        assert!(ws.list_projects().unwrap().is_empty());
+        assert!(ws.take_back() && half.exists());
+        discard_unfinished(&ws, &mut job.report);
         assert!(!half.exists());
         assert!(done.exists());
     }

@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 use crate::captions;
 use crate::fsutil;
 use crate::project::{
-    Asset, AssetKind, AssetRole, Clip, Fit, Item, Look, Point, Project, Track, TrackKind,
+    Asset, AssetKind, AssetRole, Clip, Fit, Item, ItemBody, Look, Point, Project, Track, TrackKind,
 };
 use crate::render::math::cover_crop;
 
@@ -191,7 +191,15 @@ pub fn fcpxml(project: &Project, project_dir: &Path) -> Result<Handoff> {
         };
         for item in &track.items {
             let Some(clip) = item.clip() else {
-                writer.leave("shape or adjustment layer", 1);
+                let title = matches!(item.body, ItemBody::Text(_));
+                writer.leave(
+                    if title {
+                        "title"
+                    } else {
+                        "shape or adjustment layer"
+                    },
+                    1,
+                );
                 continue;
             };
             let (from, to) = (rate.frame(item.start), rate.frame(item.end()).min(end));
@@ -243,6 +251,13 @@ pub fn fcpxml(project: &Project, project_dir: &Path) -> Result<Handoff> {
 /// Writes the hand-off to `out`, and the captions beside it with the same name and `.srt`.
 pub fn save(project: &Project, project_dir: &Path, out: &Path) -> Result<Saved> {
     let handoff = fcpxml(project, project_dir)?;
+    let beside = out.with_extension("srt");
+    if beside.exists() && !out.exists() {
+        bail!(
+            "{} is there already and is not from a hand-off. Choose another name.",
+            beside.display()
+        );
+    }
     if let Some(folder) = out.parent() {
         std::fs::create_dir_all(folder)
             .with_context(|| format!("creating {}", folder.display()))?;
@@ -252,9 +267,8 @@ pub fn save(project: &Project, project_dir: &Path, out: &Path) -> Result<Saved> 
     let srt = if srt.is_empty() {
         None
     } else {
-        let path = out.with_extension("srt");
-        fsutil::write_atomic(&path, srt.as_bytes())?;
-        Some(path)
+        fsutil::write_atomic(&beside, srt.as_bytes())?;
+        Some(beside)
     };
     Ok(Saved {
         fcpxml: out.to_owned(),

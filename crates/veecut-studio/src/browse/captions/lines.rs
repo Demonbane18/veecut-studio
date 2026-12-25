@@ -189,15 +189,8 @@ impl Studio {
         let Some(doc) = &self.document else { return };
         let style = &doc.project.captions;
         if matches!(style.mode, CaptionMode::Highlight | CaptionMode::Pills) {
-            let mut color = theme::content_color(style.highlight);
-            if kit::color_row(ui, "Marked word", &mut color).changed() {
-                let [r, g, b, a] = color.to_srgba_unmultiplied();
-                let color = veecut_engine::project::Color { r, g, b, a };
-                self.apply(vec![Op::Set {
-                    path: "/captions/highlight".into(),
-                    value: json!(color),
-                }]);
-            }
+            let changes = inspector::marked_word(ui, &doc.project);
+            self.apply(changes);
         }
         ui.add_space(2.0);
         self.line_rows(ui);
@@ -329,6 +322,23 @@ impl Studio {
             self.browse.captions.lines.focus = Some((id.clone(), usize::MAX));
             self.selection = [id].into();
             self.seek(start);
+        }
+    }
+
+    /// Puts the words of the open line into the edit.
+    pub(in crate::app) fn finish_line(&mut self) {
+        if let Some((id, typed)) = self.browse.captions.lines.draft.take() {
+            self.type_line(&id, &typed);
+        }
+    }
+
+    /// The same once the line is out of sight, so that what is typed over elsewhere is not put back.
+    pub(in crate::app) fn finish_hidden_line(&mut self) {
+        let shown = self.browse.tab == Tab::Captions
+            && self.browse.captions.part == Part::Lines
+            && !self.expanded_preview;
+        if !shown {
+            self.finish_line();
         }
     }
 

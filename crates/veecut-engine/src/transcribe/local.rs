@@ -209,6 +209,7 @@ mod whisper {
         WhisperContextParameters, WhisperState, get_lang_id, get_lang_str,
     };
 
+    use super::super::marks;
     use super::Job;
     use crate::analyze;
     use crate::transcript::TranscriptWord;
@@ -272,21 +273,11 @@ mod whisper {
             }
         };
 
-        let mut full = FullParams::new(SamplingStrategy::BeamSearch {
-            beam_size: 5,
-            patience: -1.0,
-        });
-        full.set_language(Some(&language));
+        let mut full = usual(&language, threads);
         // Each half minute is heard on its own. Given its earlier text, the model can get stuck
         // repeating one phrase until the end of the recording.
         full.set_n_max_text_ctx(0);
         full.set_token_timestamps(true);
-        full.set_print_progress(false);
-        full.set_print_realtime(false);
-        full.set_print_special(false);
-        full.set_print_timestamps(false);
-        full.set_suppress_nst(true);
-        full.set_n_threads(threads as i32);
         let (tx, rx) = mpsc::channel::<i32>();
         full.set_progress_callback_safe(move |p: i32| {
             let _ = tx.send(p);
@@ -346,7 +337,59 @@ mod whisper {
                 first = false;
             }
         }
-        Ok((settle(pieces, pcm), Some(language)))
+        let mut words = settle(pieces, pcm);
+        punctuate(&mut state, pcm, &mut words, &language, threads);
+        Ok((words, Some(language)))
+    }
+
+    fn usual(language: &str, threads: usize) -> FullParams<'_, '_> {
+        let mut full = FullParams::new(SamplingStrategy::BeamSearch {
+            beam_size: 5,
+            patience: -1.0,
+        });
+        full.set_language(Some(language));
+        full.set_print_progress(false);
+        full.set_print_realtime(false);
+        full.set_print_special(false);
+        full.set_print_timestamps(false);
+        full.set_suppress_nst(true);
+        full.set_n_threads(threads as i32);
+        full
+    }
+
+    /// Hears the stretches without a full stop again, after a few lines that have them: the model
+    /// goes on the way the text before it was written. When it cannot, the words stay as they are.
+    fn punctuate(
+        state: &mut WhisperState,
+        pcm: &[f32],
+        words: &mut [TranscriptWord],
+        language: &str,
+        threads: usize,
+    ) {
+        /// The model hears half a minute at once.
+        const PART: f64 = 28.0;
+        let written = match language {
+            "tl" => "Kumusta, at welcome. Ngayon, uunahin natin ito. Handa na ba? Oo, handa na.",
+            _ => "Hello, and welcome. Today, we start with this one. Is it ready? Yes, it is.",
+        };
+        let sample = |time: f64| ((time * f64::from(SAMPLE_RATE)) as usize).min(pcm.len());
+        for part in marks::bare(words, PART) {
+            let before = part.start.checked_sub(1).map_or(0.0, |at| words[at].end);
+            let after = words.get(part.end).map_or(f64::INFINITY, |word| word.start);
+            let (first, last) = (words[part.start].start, words[part.end - 1].end);
+            let from = sample((first - 0.3).max((first + before) / 2.0));
+            let to = sample((last + 0.3).min((last + after) / 2.0));
+            let mut full = usual(language, threads);
+            full.set_initial_prompt(written);
+            full.set_n_max_text_ctx(64);
+            if state.full(full, &pcm[from..to]).is_err() {
+                return;
+            }
+            let again: Vec<_> = (state.as_iter())
+                .filter_map(|segment| Some(segment.to_str_lossy().ok()?.into_owned()))
+                .collect();
+            marks::lend(words, part, &again.join(" "));
+        }
     }
 
     /// The language to listen for. Left to itself whisper.cpp goes by the first half minute alone;

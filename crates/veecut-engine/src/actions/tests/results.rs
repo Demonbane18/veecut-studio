@@ -442,6 +442,202 @@ fn bigger_captions_are_bigger_on_every_page() {
 }
 
 #[test]
+fn the_last_caption_ends_with_the_picture() {
+    let mut desk = desk();
+    // The talk ends in the middle of its last word.
+    let words = desk.words();
+    let last = &words.words[words.words.len() - 1];
+    let clip = desk.p.main().items[0].id.clone();
+    let to = last.start + 0.6 * (last.end - last.start);
+    apply(
+        &mut desk.p,
+        json!({ "op": "trim", "item": clip, "end": to }),
+    );
+    crate::captions::apply(&mut desk.p, std::slice::from_ref(&words)).unwrap();
+    for ask in [
+        "caption_size size=bigger",
+        "caption_size size=smaller",
+        "caption_style style=hype",
+        "caption_style style=clean",
+        "change_shape shape=16:9",
+        "add_music",
+        "end_card",
+        "add_sounds",
+    ] {
+        desk.keep(ask);
+    }
+    // An edit from before that has a page running on is as long as its picture, too.
+    let picture = length(&desk.p);
+    let track = desk.p.track_of_kind(TrackKind::Captions).unwrap();
+    desk.p.tracks[track].items.last_mut().unwrap().duration += 0.4;
+    assert_eq!(desk.p.duration(), picture);
+}
+
+#[test]
+fn a_new_size_keeps_every_word_of_a_long_talk() {
+    let mut desk = desk();
+    let words = desk.words();
+    for _ in 0..11 {
+        apply(&mut desk.p, json!({ "op": "add_clip", "asset": "asset-1" }));
+    }
+    crate::captions::apply(&mut desk.p, std::slice::from_ref(&words)).unwrap();
+    let before = text(&desk.p);
+    assert!(crate::captions::current(&desk.p).len() > 200);
+    for ask in ["caption_size size=bigger", "caption_style style=hype"] {
+        desk.keep(ask);
+        assert_eq!(text(&desk.p), before, "{ask}");
+    }
+}
+
+#[test]
+fn a_sung_line_never_runs_into_the_next() {
+    let mut desk = desk();
+    desk.p.kind = VideoKind::MusicVideo;
+    let track = desk.p.track_of_kind(TrackKind::Captions).unwrap();
+    let song = [
+        "Come on and hear, come on and hear",
+        "Alexander's Ragtime Band",
+        "therefore it is the best band what am",
+    ];
+    let lines: Vec<crate::captions::Line> = (0..)
+        .zip(song)
+        .map(|(i, line)| {
+            let word = |(k, text): (usize, &str)| crate::project::Word {
+                text: text.into(),
+                start: f64::from(i) * 4.0 + k as f64 * 0.4,
+                end: f64::from(i) * 4.0 + k as f64 * 0.4 + 0.3,
+                emphasis: false,
+            };
+            let words = line.split(' ').enumerate().map(word).collect();
+            let to = f64::from(i + 1) * 4.0;
+            crate::captions::Line { to, words }
+        })
+        .collect();
+    desk.p.tracks[track].items = crate::captions::lyrics(&desk.p, &lines, crate::captions::ROWS);
+    for ask in [
+        "caption_size size=bigger",
+        "caption_style style=hype",
+        "change_shape shape=16:9",
+        "caption_style style=big_yellow",
+        "change_shape shape=9:16",
+    ] {
+        desk.keep(ask);
+        let pages = crate::captions::current(&desk.p);
+        let mut all = String::new();
+        for page in pages {
+            let ItemBody::Caption(caption) = &page.body else {
+                continue;
+            };
+            let words: Vec<&str> = caption.words.iter().map(|w| w.text.as_str()).collect();
+            let words = words.join(" ");
+            assert!(
+                song.iter().any(|line| line.contains(&words)),
+                "{ask}: {words}"
+            );
+            all = format!("{all} {words}");
+        }
+        assert_eq!(all.trim(), song.join(" "), "{ask}");
+    }
+}
+
+#[test]
+fn captions_leave_a_face_nobody_had_looked_for() {
+    let mut desk = desk();
+    let face = desk.p.faces["asset-1"][4];
+    desk.p.faces.clear();
+    desk.p.captions.position = face.y + face.h / 2.0;
+    let done = desk.keep("move what=captions to=clear");
+    assert_eq!(done.title, "Moved the captions off the face");
+    assert!(!desk.p.faces.is_empty());
+    assert!(
+        desk.refuses("move what=captions to=clear")
+            .contains("already")
+    );
+}
+
+#[test]
+fn a_title_is_larger_than_the_captions_and_apart_from_them() {
+    let mut desk = desk();
+    desk.keep("caption_size size=bigger");
+    let from = crate::captions::current(&desk.p)[3].start;
+    let ask = format!("add_title text=The floor started to shake at={from:.2} seconds=5");
+    let done = desk.keep(&ask);
+    let mut graphics = Graphics::new();
+    let title = desk.p.item(&done.changed[0]).unwrap().clone();
+    let ItemBody::Text(text) = &title.body else {
+        unreachable!()
+    };
+    let (letters, captions) = (
+        Graphics::text_size(text, &desk.p.canvas),
+        crate::graphics::asked_size(&desk.p.captions),
+    );
+    assert!(letters > 1.1 * captions, "{letters} beside {captions}");
+    let size = (desk.p.canvas.width, desk.p.canvas.height);
+    let place = graphics.text_box(&desk.p.canvas, &title, size).unwrap();
+    let pages = graphics.caption_placements(&desk.p);
+    let with: Vec<_> = (pages.iter())
+        .filter(|page| page.start < title.end() - 0.4 && page.end > title.start + 0.4)
+        .collect();
+    assert!(with.len() > 1, "{title:?} beside {pages:?}");
+    for page in &with {
+        let under = page.bounds.y - (place.y + place.h);
+        let over = place.y - (page.bounds.y + page.bounds.h);
+        assert!(under.max(over) > 0.0, "{page:?} on {place:?}");
+        // One place for as long as the title is there.
+        let middle = |page: &crate::graphics::CaptionPlacement| page.bounds.y + page.bounds.h / 2.0;
+        assert!((middle(page) - middle(with[0])).abs() < 0.03, "{with:?}");
+    }
+    // Longer words stay about there.
+    let before = place.y + place.h / 2.0;
+    desk.keep("change_text what=title text=The floor started to shake under all of us");
+    let title = desk.p.item(&done.changed[0]).unwrap();
+    let place = graphics.text_box(&desk.p.canvas, title, size).unwrap();
+    assert!((place.y + place.h / 2.0 - before).abs() < 0.09, "{place:?}");
+}
+
+#[test]
+fn a_title_at_the_very_end_starts_early_enough_to_be_seen() {
+    let desk = desk();
+    let end = length(&desk.p);
+    for ask in [
+        "add_title text=Bye",
+        "picture_here file=earth.jpg",
+        "add_sticker sticker=apoy",
+    ] {
+        let done = desk.try_at(end, ask).unwrap();
+        let item = done.project.item(&done.changed[0]).unwrap();
+        assert!(
+            item.duration > 0.9 && item.end() < end + 0.001,
+            "{ask}: {item:?}"
+        );
+    }
+    let late = desk.refuses("add_title text=Bye at=99");
+    assert!(late.contains("past the end"), "{late}");
+}
+
+#[test]
+fn an_end_card_does_not_read_as_a_caption() {
+    let mut desk = desk();
+    let done = desk.keep("end_card text=Follow for more");
+    let card = desk.p.item(&done.changed[0]).unwrap().clone();
+    let ItemBody::Text(text) = &card.body else {
+        unreachable!()
+    };
+    assert_ne!(
+        text.style.font.as_deref(),
+        Some(desk.p.captions.font.as_str())
+    );
+    let mut graphics = Graphics::new();
+    let size = (desk.p.canvas.width, desk.p.canvas.height);
+    let place = graphics.text_box(&desk.p.canvas, &card, size).unwrap();
+    for page in graphics.caption_placements(&desk.p) {
+        if page.end > card.start + 0.4 {
+            assert_eq!(overlap(page.bounds, place), 0.0, "{page:?} on {place:?}");
+        }
+    }
+}
+
+#[test]
 fn a_misheard_word_is_fixed_everywhere_it_shows() {
     let mut desk = desk();
     desk.keep("add_title text=The sample, explained");
@@ -578,14 +774,17 @@ fn captions_stay_where_they_are_when_something_is_asked_for() {
     let captions = graphics.caption_placements(&desk.p);
     for ask in [
         "add_hook text=Stop leaving pauses in",
-        "add_title text=A much longer title about editing at=5 seconds=2",
+        "add_title text=A much longer title about editing at=9 seconds=2",
         "name_tag name=Ana Reyes role=Creator",
         "end_card text=Follow for part 2",
         "add_sticker sticker=apoy at=1 seconds=2",
         "add_sticker sticker=new at=5 seconds=2",
     ] {
-        desk.keep(ask);
-        assert!(graphics.caption_placements(&desk.p) == captions, "{ask}");
+        let done = desk.keep(ask);
+        let now = graphics.caption_placements(&desk.p);
+        let moved = now.iter().zip(&captions).find(|(now, was)| now != was);
+        let added = done.changed.first().and_then(|id| desk.p.item(id));
+        assert!(moved.is_none(), "{ask}: {moved:?} for {added:?}");
     }
 }
 
@@ -829,6 +1028,37 @@ fn punch_ins_leave_zooms_made_by_hand_alone() {
         counts.push(zooms.len());
     }
     assert!(counts[0] > 1 && counts[0] == counts[1], "{counts:?}");
+}
+
+#[test]
+fn punch_ins_know_their_own_where_no_face_was_found() {
+    let mut desk = desk();
+    // VeeCut looked and saw nobody.
+    desk.p.faces.insert("asset-1".into(), Vec::new());
+    let mut scales = Vec::new();
+    for ask in ["punch_ins strength=strong", "punch_ins"] {
+        desk.keep(ask);
+        let zooms = &desk.p.main().items[0].clip().unwrap().zooms;
+        assert!(zooms.len() > 1, "{ask}");
+        assert!(zooms.iter().all(|z| z.scale == zooms[0].scale), "{zooms:?}");
+        scales.push(zooms[0].scale);
+    }
+    assert!(scales[1] < scales[0], "{scales:?}");
+}
+
+#[test]
+fn a_picture_wider_than_the_video_goes_into_any_shape() {
+    let mut desk = desk();
+    desk.p.canvas = Canvas::landscape();
+    let banner = json!({ "op": "add_clip", "asset": "asset-2", "track": "broll", "start": 1.0,
+        "duration": 3.0, "frame": { "x": -0.1, "y": 0.4, "w": 1.2, "h": 0.1 } });
+    apply(&mut desk.p, banner);
+    let over = desk.p.track("broll").unwrap().items[0].id.clone();
+    for shape in ["9:16", "1:1", "16:9"] {
+        desk.keep(&format!("change_shape shape={shape}"));
+        let frame = desk.p.item(&over).unwrap().clip().unwrap().frame.unwrap();
+        assert!(frame.x <= 0.0 && frame.x + frame.w >= 1.0, "{frame:?}");
+    }
 }
 
 #[test]

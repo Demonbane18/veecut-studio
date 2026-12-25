@@ -15,7 +15,6 @@ use super::{
     draw::{self, ROW_GAP},
     format_clock,
     hand::{Gesture, Grab, Mouse},
-    rows::row_height,
 };
 use crate::{
     icons::Icon,
@@ -102,7 +101,7 @@ impl Timeline {
         let top = g.first + row.top;
         let area = Rect::from_x_y_ranges(
             g.tracks.x_range(),
-            top + ROW_GAP / 2.0..=top + row_height(TrackKind::Main) - ROW_GAP / 2.0,
+            top + ROW_GAP / 2.0..=top + row.item_height - ROW_GAP / 2.0,
         );
         if !area.intersects(g.tracks) {
             return false;

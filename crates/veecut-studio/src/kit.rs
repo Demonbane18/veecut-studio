@@ -507,39 +507,46 @@ pub(crate) fn slider_row<N: Numeric>(
     reset: N,
 ) -> Response {
     const BOX: f32 = 56.0;
-    row_from(
-        ui,
-        name,
-        Layout::left_to_right(Align::Center),
-        |ui, label| {
+    /// With less room for all three, too little is left of the slider to set it.
+    const LEAST: f32 = 236.0;
+    let number = |ui: &mut Ui, value: &mut N, label: &Response| {
+        let speed = (range.end().to_f64() - range.start().to_f64()) / 300.0;
+        let number = egui::DragValue::new(value)
+            .range(range.clone())
+            .clamp_existing_to_range(false)
+            .speed(speed.max(unit.step() / 4.0))
+            .custom_formatter(move |value, _| unit.show(value))
+            .custom_parser(move |words| unit.read(words));
+        ui.add_sized(vec2(BOX, 26.0), number).labelled_by(label.id)
+    };
+    let (rail, number, label) = if ui.available_width() < LEAST {
+        let layout = Layout::right_to_left(Align::Center);
+        let (number, label) = row_from(ui, name, layout, |ui, label| {
+            (number(ui, value, label), label.clone())
+        });
+        let room = ui.available_width();
+        let rail = slider(ui, value, range.clone(), unit, room).labelled_by(label.id);
+        (rail, number, label)
+    } else {
+        let layout = Layout::left_to_right(Align::Center);
+        row_from(ui, name, layout, |ui, label| {
             let room = ui.available_width() - BOX - ui.spacing().item_spacing.x;
-            let rail = slider(ui, value, range.clone(), unit, room.max(20.0)).labelled_by(label.id);
-            let speed = (range.end().to_f64() - range.start().to_f64()) / 300.0;
-            let number = ui
-                .add_sized(
-                    vec2(BOX, 26.0),
-                    egui::DragValue::new(value)
-                        .range(range)
-                        .clamp_existing_to_range(false)
-                        .speed(speed.max(unit.step() / 4.0))
-                        .custom_formatter(move |value, _| unit.show(value))
-                        .custom_parser(move |words| unit.read(words)),
-                )
-                .labelled_by(label.id);
-            let again = rail.double_clicked() || label.double_clicked();
-            // The one with the keyboard speaks for both.
-            let mut both = if number.has_focus() {
-                number | rail
-            } else {
-                rail | number
-            };
-            if again && *value != reset {
-                *value = reset;
-                both.mark_changed();
-            }
-            both
-        },
-    )
+            let rail = slider(ui, value, range.clone(), unit, room).labelled_by(label.id);
+            (rail, number(ui, value, label), label.clone())
+        })
+    };
+    let again = rail.double_clicked() || label.double_clicked();
+    // The one with the keyboard speaks for both.
+    let mut both = if number.has_focus() {
+        number | rail
+    } else {
+        rail | number
+    };
+    if again && *value != reset {
+        *value = reset;
+        both.mark_changed();
+    }
+    both
 }
 
 /// The slider of [`slider_row`] alone, `width` wide.
@@ -1249,6 +1256,7 @@ pub(crate) struct SoundRow<'a> {
     wave: &'a [f32],
     heard: Option<f32>,
     color: Color32,
+    icon: Icon,
     selected: bool,
     busy: bool,
     plus: bool,
@@ -1264,6 +1272,7 @@ impl<'a> SoundRow<'a> {
             wave: &[],
             heard: None,
             color: theme::TRACK_SOUND,
+            icon: Icon::PLAY,
             selected: false,
             busy: false,
             plus: true,
@@ -1306,6 +1315,12 @@ impl<'a> SoundRow<'a> {
         self
     }
 
+    /// For one that cannot be heard before it is there.
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = icon;
+        self
+    }
+
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
         self
@@ -1340,7 +1355,7 @@ impl<'a> SoundRow<'a> {
         let center = pos2(rect.left() + 22.0, rect.center().y);
         let (disc, glyph) = match self.heard {
             Some(_) => (theme::FILL, Icon::STOP),
-            None => (self.color, Icon::PLAY),
+            None => (self.color, self.icon),
         };
         painter.circle_filled(center, 14.0, disc);
         glyph
@@ -1350,7 +1365,9 @@ impl<'a> SoundRow<'a> {
         let mut room = rect.shrink2(vec2(0.0, 7.0));
         room.min.x += 44.0;
         room.max.x -= if self.plus { 32.0 } else { 12.0 };
-        let (mut name, below) = room.split_top_bottom_at_fraction(0.54);
+        let alone = self.under.is_empty() && self.wave.is_empty();
+        let share = if alone { 1.0 } else { 0.54 };
+        let (mut name, below) = room.split_top_bottom_at_fraction(share);
         if !self.note.is_empty() {
             let words = RichText::new(self.note).small();
             let wide = WidgetText::from(words.clone()).into_galley(

@@ -3,8 +3,8 @@
 //! opens upward over the picture. What VeeCut can do itself it does at once, free and without an
 //! agent; everything else goes to the connected one.
 //!
-//! In `ask/`: `mind.rs` finds the next steps and what words mean, `list.rs` is the list over the
-//! field, `row.rs` says what is going on, `history.rs` has the earlier requests and `voice.rs` the
+//! In `ask/`: `mind.rs` finds the next steps and what words mean, `orders.rs` does what a button of
+//! the window does, `list.rs` is the list over the field, `row.rs` says what is going on, `history.rs` has the earlier requests and `voice.rs` the
 //! microphone. `notes.rs` keeps the requests, `note_flow.rs` runs them and takes them back, and
 //! `agent_panel.rs` says which agent works and how.
 use veecut_engine::actions::{self, Group};
@@ -22,6 +22,8 @@ mod history;
 mod list;
 #[path = "ask/mind.rs"]
 pub(super) mod mind;
+#[path = "ask/orders.rs"]
+pub(super) mod orders;
 #[path = "ask/row.rs"]
 mod row;
 #[cfg(all(test, unix))]
@@ -58,8 +60,6 @@ pub(super) struct Ask {
     pub(super) mind: mind::Mind,
     /// The request VeeCut is doing itself.
     pub(super) run: Option<note_flow::Run>,
-    /// When the words changed last, until it is known who can do them.
-    pub(super) unsure: Option<Instant>,
     /// Send was pressed. It goes out as soon as the words are understood.
     pub(super) sending: bool,
     /// The items the words are about: the selection as it was when the first letter was typed.
@@ -80,6 +80,8 @@ pub(super) struct Ask {
     pub(super) patient: Option<Instant>,
     /// The person said yes to the speech model this request needs.
     pub(super) may_download: Option<u64>,
+    /// What to do once this request is done: "cut the pauses and export it".
+    pub(super) then: Option<(u64, orders::Order)>,
     list: list::List,
     voice: voice::Voice,
     /// Where the microphone records to.
@@ -115,7 +117,6 @@ impl Ask {
     /// Opens it without the keyboard, to show what is waiting in it.
     pub(super) fn show(&mut self) {
         self.open = true;
-        self.unsure = Some(Instant::now());
     }
 
     /// Opens it with the cursor in it.
@@ -166,11 +167,18 @@ impl Ask {
     /// Folds the box and its list. What it says of words nobody sent goes with them.
     fn fold(&mut self) {
         self.open = false;
-        self.unsure = None;
         self.list = list::List::default();
-        if matches!(self.says, Some(Says::NeedsAgent)) {
+        if self.about_words() {
             self.says = None;
         }
+    }
+
+    /// What it says is an answer to words that wait in the box.
+    fn about_words(&self) -> bool {
+        matches!(
+            self.says,
+            Some(Says::NeedsAgent | Says::Ideas | Says::Which(_))
+        )
     }
 
     /// An edit was made here. What a request did stays on show, with the way back; what another
@@ -185,7 +193,7 @@ impl Ask {
 
     /// Everything a picture of it shows is there.
     pub(super) fn ready(&self) -> bool {
-        self.mind.ready() && !self.sending && self.run.is_none() && self.unsure.is_none()
+        self.mind.ready() && !self.sending && self.run.is_none()
     }
 
     /// The words and what they point at went out, or were taken away.
@@ -264,7 +272,7 @@ impl Studio {
     /// The room the box keeps at the bottom of the player. What it says while somebody types lies
     /// over the picture, like its list: the picture must not jump then.
     pub(super) fn ask_height(&self) -> f32 {
-        let typing = self.ask.open && matches!(self.ask.says, Some(Says::NeedsAgent));
+        let typing = self.ask.open && self.ask.about_words();
         let row = self.row_height().filter(|_| !typing);
         REST + row.map_or(0.0, |row| row + GAP)
     }
@@ -554,12 +562,13 @@ impl Studio {
     /// The letters changed. With the first one the request stops following the selection.
     fn typed(&mut self, was_empty: bool) {
         self.ask.sending = false;
-        self.ask.unsure = Some(Instant::now());
         self.ask.list.typed();
-        if matches!(
-            self.ask.says,
-            Some(Says::NeedsAgent | Says::CannotRun(_) | Says::GoBack(..))
-        ) {
+        // VeeCut's own no was about the words as they were.
+        let refused = |id| self.notes.get(id).is_some_and(|note| note.agent.is_none());
+        if self.ask.about_words()
+            || matches!(self.ask.says, Some(Says::CannotRun(_) | Says::GoBack(..)))
+            || matches!(self.ask.says, Some(Says::Failed(id)) if refused(id))
+        {
             self.ask.says = None;
         }
         if self.services.prompt.is_empty() {
@@ -770,7 +779,7 @@ impl Studio {
         if !self.ask.mind.settled() {
             return None;
         }
-        if self.here().is_some() {
+        if self.here().is_some() || self.order().is_some() {
             Some(Reader::VeeCut)
         } else {
             self.services.agent.map(Reader::Agent)
@@ -780,15 +789,12 @@ impl Studio {
     /// Who takes the request: VeeCut itself, or the agent with its model and effort.
     fn who_button(&mut self, ui: &mut egui::Ui) {
         let Some(kind) = self.services.agent else {
-            if self.reader() == Some(Reader::VeeCut) && !self.ask.narrow {
+            let steps = self.here().unwrap_or_default();
+            let online = steps.iter().any(|step| actions::goes_online(&step.action));
+            if online && self.ask.mind.settled() && !self.ask.narrow {
                 ui.add_space(7.0);
-                let steps = self.here().unwrap_or_default();
-                let words = if steps.iter().any(|step| actions::goes_online(&step.action)) {
-                    "Asks free picture sites"
-                } else {
-                    "Free, on this computer"
-                };
-                ui.small(egui::RichText::new(words).color(theme::TEXT_MUTED));
+                let words = egui::RichText::new("Asks free picture sites");
+                ui.small(words.color(theme::TEXT_MUTED));
             }
             return;
         };

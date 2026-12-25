@@ -2,7 +2,10 @@
 //! letting go there adds it, one step to undo.
 
 use eframe::egui::{self, Pos2, Stroke};
-use veecut_engine::{ops::Op, project::*};
+use veecut_engine::{
+    ops::{self, Op},
+    project::*,
+};
 
 use super::{
     Geometry, Timeline, box_of, draw,
@@ -13,8 +16,9 @@ use super::{
 };
 use crate::theme::{ACCENT, BAD};
 
-/// An edit from the second and the track something is let go at. Without a track the usual one.
-type Landed = Box<dyn Fn(f64, Option<&str>) -> Vec<Op> + Send + Sync>;
+/// An edit of the project as it is when something is let go, from the second and the track that is
+/// at. Without a track the usual one.
+type Landed = Box<dyn Fn(&Project, f64, Option<&str>) -> Vec<Op> + Send + Sync>;
 
 /// Something from the browser on its way to the timeline, which shows where it will land and what
 /// letting go does. A file's payload is its asset's id; a transition's is its [`TransitionKind`],
@@ -24,6 +28,8 @@ pub(crate) struct Dragged {
     pub name: String,
     /// The kind of track it goes on.
     pub onto: TrackKind,
+    /// The one track it goes on, also when that is full or not there yet.
+    pub home: Option<&'static str>,
     /// How long it will be, to find it a track with room.
     pub seconds: f64,
     pub ops: Landed,
@@ -35,8 +41,9 @@ impl Dragged {
         Self {
             name: preset.label().to_owned(),
             onto: TrackKind::Text,
+            home: None,
             seconds: 3.0,
-            ops: Box::new(move |at, track| {
+            ops: Box::new(move |_, at, track| {
                 let mut op = preset_text(preset, at);
                 if let Op::AddText { track: to, .. } = &mut op {
                     *to = track.map(str::to_owned);
@@ -73,11 +80,12 @@ impl Dragged {
                 .to_string_lossy()
                 .into_owned(),
             onto,
+            home: None,
             seconds: match asset.kind {
                 AssetKind::Image => 3.0,
                 _ => asset.duration,
             },
-            ops: Box::new(move |at, track| {
+            ops: Box::new(move |_, at, track| {
                 vec![Op::AddClip {
                     asset: id.clone(),
                     track: track.map(str::to_owned),
@@ -201,14 +209,14 @@ impl Timeline {
             }
             // The line shows where the clip will start, which is the next cut, not the pointer.
             let at = landing(main, raw);
-            let height = row_height(TrackKind::Main);
+            let height = self.rows.main_height();
             let block = box_of(at, at + card.seconds, row_top(0), height, g);
             draw::place(painter, block);
             draw::guide(painter, g.x(at), 2.0, ACCENT);
             let text = format!("{} at {}", card.name, format_clock(at));
             draw::hint(painter, g.board(), pos, text);
             if let_go {
-                changes.extend((card.ops)(at, Some(&main.id)));
+                changes.extend((card.ops)(project, at, Some(&main.id)));
                 self.added = true;
             }
             return;
@@ -221,12 +229,16 @@ impl Timeline {
         };
         let at = snap_time(raw, targets.into_iter(), g.pps).unwrap_or(raw);
         let span = (at, at + card.seconds);
-        let over = match aim {
-            Aim::Row(index) if project.tracks[index].kind == card.onto => Some(index),
-            _ => None,
+        let (add, track) = if let Some(home) = card.home {
+            (Vec::new(), home.to_owned())
+        } else {
+            let over = match aim {
+                Aim::Row(index) if project.tracks[index].kind == card.onto => Some(index),
+                _ => None,
+            };
+            let prefer = over.or_else(|| project.track_of_kind(card.onto));
+            edit::room_for(project, card.onto, prefer, span)
         };
-        let prefer = over.or_else(|| project.track_of_kind(card.onto));
-        let (add, track) = edit::room_for(project, card.onto, prefer, span);
         let row = project
             .track_index(&track)
             .and_then(|index| self.rows.get(index));
@@ -243,9 +255,17 @@ impl Timeline {
         let text = format!("{} at {}", card.name, format_clock(at));
         draw::hint(painter, g.board(), pos, text);
         if let_go {
-            changes.extend(add);
-            changes.extend((card.ops)(at, Some(&track)));
-            self.added = true;
+            // The card sees the track that was made for it.
+            let mut with_track = project.clone();
+            let made = match ops::apply_all(&mut with_track, &add) {
+                Ok(_) => (card.ops)(&with_track, at, Some(&track)),
+                Err(_) => Vec::new(),
+            };
+            if !made.is_empty() {
+                changes.extend(add);
+                changes.extend(made);
+                self.added = true;
+            }
         }
     }
 }

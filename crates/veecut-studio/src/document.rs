@@ -147,6 +147,23 @@ impl Studio {
         }
     }
 
+    /// Puts what is still being typed or dragged into the edit: a value in the inspector, words on
+    /// the picture, an open caption and the project's name. Whatever saves, exports, reads or
+    /// replaces the edit for somebody does this first.
+    pub(super) fn finish_typing(&mut self) {
+        if let Some(ctx) = &self.context {
+            let held = inspector::take_draft(ctx);
+            self.apply(held);
+        }
+        if let Some(doc) = &self.document
+            && let Some(words) = self.picture.finish_typing(&doc.project)
+        {
+            self.apply(vec![words]);
+        }
+        self.finish_line();
+        self.finish_rename();
+    }
+
     pub(super) fn undo(&mut self, redo: bool) {
         let Some(doc) = &mut self.document else {
             return;
@@ -162,6 +179,7 @@ impl Studio {
             self.playhead = self.playhead.min(doc.project.duration());
             self.autosave_failed = false;
             self.invalidate_preview();
+            self.queue_waveforms();
             self.follow_request(redo);
         }
     }
@@ -201,18 +219,25 @@ impl Studio {
             return Ok(());
         }
         let loaded = self.workspace.load_project(doc.dir())?;
+        if loaded.revision == doc.base {
+            // Nobody else wrote it, so an edit that is not saved yet stays and is saved later.
+            doc.modified = modified;
+            return Ok(());
+        }
         loaded.project.validate()?;
+        let next = loaded.project;
+        let same = next == doc.project;
+        // While this cannot be kept, the next save must still find that the file is another one.
+        let kept = match doc.dirty {
+            Some(_) if !same => Some(doc.keep_unsaved()?),
+            _ => None,
+        };
         doc.modified = modified;
         doc.base = loaded.revision;
         doc.locked = locked(loaded.access);
-        let next = loaded.project;
-        if next == doc.project {
+        if same {
             return Ok(());
         }
-        let kept = match doc.dirty {
-            Some(_) => Some(doc.keep_unsaved()?),
-            None => None,
-        };
         let old = std::mem::replace(&mut doc.project, next);
         // An agent saves many times for one request. Undo takes the request back in one step.
         let running = self.services.agent_busy && self.notes.working().is_some();
@@ -312,19 +337,6 @@ pub(super) fn locked_message(field: &str) -> String {
     )
 }
 
-/// Writes an auto-edit's receipt into the project it made. `recipes::edit` already does this
-/// before it returns, so CLI and agent drafts have the same markers. A second call skips lines
-/// already stored. Markers stay off the timeline (`at` -1) and are part of the draft, not an
-/// undo step Studio takes back.
-pub(super) fn store_report(
-    ws: &Workspace,
-    dir: &Path,
-    summary: &[String],
-    review: &[String],
-) -> Result<()> {
-    veecut_engine::recipes::save_edit_receipt(ws, dir, summary, review)
-}
-
 pub(super) fn mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
@@ -332,6 +344,7 @@ pub(super) fn mtime(path: &Path) -> Option<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use veecut_engine::recipes::save_edit_receipt;
 
     #[test]
     fn later_edits_are_counted_back_to_the_edit_a_request_left() {
@@ -423,7 +436,7 @@ mod tests {
             "Possible retake kept at 17.00-19.00s of the source.".into(),
             "Caption hidden at timeline 2.0 s.".into(),
         ];
-        store_report(&ws, &dir, &[], &review).unwrap();
+        save_edit_receipt(&ws, &dir, &[], &review, &[]).unwrap();
         let mut doc = document(Project::load(&path).unwrap());
         assert!(
             doc.undo.is_empty(),
@@ -487,7 +500,7 @@ mod tests {
             "receipt: Talking head, short at 1080x1920, 21.5 s, 6 clips".to_string(),
         ];
         let review = ["Automatic hook: \"Hi!\". Check that it works as the opener.".to_string()];
-        store_report(&ws, &dir, &summary, &review).unwrap();
+        save_edit_receipt(&ws, &dir, &summary, &review, &[]).unwrap();
 
         let project = Project::load(&dir.join(PROJECT_FILE)).unwrap();
         let stored: Vec<&str> = project

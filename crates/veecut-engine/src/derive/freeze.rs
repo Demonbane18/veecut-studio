@@ -16,6 +16,9 @@ use crate::project::{
 use crate::render::{canvas_rect, math, source_crop, source_window};
 use crate::voices;
 
+/// Shorter leftovers of a cutaway only flash by.
+pub(crate) const CUTAWAY: f64 = 0.4;
+
 /// Holds the frame of clip `item` at timeline second `at` for `length` seconds. The video goes on
 /// from there: on the main track everything after it moves along, footage and voices over the
 /// clip pause with it, captions stay on their words, and titles and music last through it.
@@ -149,7 +152,8 @@ fn insert_main(
                     .and_then(|c| next.asset(&c.asset))
                     .is_some_and(|a| a.kind == AssetKind::Video);
             let voice = |clip: &Clip| voices::heard_on(next, &next.tracks[ti], clip);
-            if !footage && !item.clip().is_some_and(voice) {
+            let heard = item.clip().is_some_and(voice);
+            if !footage && !heard {
                 continue;
             }
             if footage {
@@ -162,7 +166,9 @@ fn insert_main(
             finishes |= !footage;
             let stop = if footage { cut } else { waits }.min(item.end());
             stays.push((ti, piece(next, ti, &item, item.start, stop)?));
-            let right = if stop < item.end() - EPS {
+            // What would only flash by after the pause goes; the still ends the cutaway.
+            let flash = footage && !heard && item.end() - stop < CUTAWAY;
+            let right = if stop < item.end() - EPS && !flash {
                 let mut right = piece(next, ti, &item, stop, item.end())?;
                 right.id = new_id(next, &taken);
                 Some(right)

@@ -1,5 +1,6 @@
 //! Footage analysis: cut decisions, beats, speaker activity, face focus, highlight moments, emphasis words.
 
+mod apart;
 mod beats;
 mod cuts;
 mod face;
@@ -14,7 +15,7 @@ pub use beats::{Beats, beats};
 pub use cuts::{CutPlan, CutReason, CutSettings, MIN_PIECE, Removal, plan_cuts};
 pub use face::{face_track, focus};
 pub use highlights::{Highlight, Strength, highlights, strengths};
-pub use lines::{question_in, stands_alone, whole_sentences};
+pub use lines::{ended, question_in, stands_alone, whole_sentences};
 pub use looks::{Shows, shows, sounds_like_speech};
 pub use people::{Person, Shot, Watched, same_place, watch};
 

@@ -12,7 +12,7 @@ Searching and downloading use the network. Tell the user before you do it and sa
 | `commons` | Wikimedia Commons: photos, maps, historic pictures, some video. Pictures download as a 2560-pixel version, videos as a 720p to 1080p copy when one exists. | Each file has its own |
 | `archive` | Internet Archive: old films, newsreels, the Prelinger collection. Pictures and videos; the search only asks for items that carry a licence or sit in the Prelinger collection. | Each item has its own; Prelinger items are public domain |
 | `openverse` | Openverse: openly licensed pictures gathered from Flickr, museums and other sites. Also music and sounds. Anonymous use is limited to 20 results a page and a small hourly quota. | Each picture has its own Creative Commons licence or public domain mark |
-| `pexels` | Pexels: modern stock photos and videos. Only with a key: the user connects it in Studio (Media > Find footage > Sources) or puts `PEXELS_API_KEY` in `.env`. Never ask for the key in chat. | Pexels License |
+| `pexels` | Pexels: modern stock photos and videos. Only with a key: the user connects it in Studio (Media > Stock) or puts `PEXELS_API_KEY` in `.env`. Never ask for the key in chat. | Pexels License |
 
 Without `--from`, `veecut find` searches every keyless provider, plus Pexels when the key is set. The key is free at https://www.pexels.com/api/. The user connects it in Studio or adds it to `.env` themselves; never ask them to paste it into the chat.
 
@@ -68,7 +68,7 @@ Every candidate carries its licence. VeeCut allows these without a check: public
 
 - `veecut edit --kind documentary --find` never picks a flagged file. `veecut fetch` downloads one when asked and prints FLAGGED with the reason.
 - A final render (`veecut render --final`, or Export at final quality in Studio) refuses while the edit uses a flagged file nobody approved. Drafts still render.
-- You never decide that a flagged file is fine. Show the user the file, its page and the reason. Only the user approves, after checking the rights: ask them to press Approve in Studio's Sources tab or run `veecut sources --approve ASSET` themselves in a terminal. You cannot approve for them, even when they ask. Otherwise replace the file.
+- You never decide that a flagged file is fine. Show the user the file, its page and the reason. Only the user approves, after checking the rights: ask them to press Approve in Studio's Media > Credits or run `veecut sources --approve ASSET` themselves in a terminal. You cannot approve for them, even when they ask. Otherwise replace the file.
 - Flag anything that looks wrong even when its licence looks fine, such as a company's film, a news photo or someone's own clip: `veecut sources --flag ASSET --reason TEXT`. You may flag; only the user approves.
 - Credit lines are ready for the video description: `veecut sources --credits`. CC BY and CC BY-SA lines say the work was changed ("re-coloured, cropped and cut"); Pexels lines read "Photo by NAME on Pexels".
 - Each downloaded file keeps its own licence, recorded in the project and in its `.source.json`. Never publish anything. A Higgsfield start image is uploaded even for a quote and needs the human's permission for that file; follow `reference/higgsfield.md`. No other uploads.

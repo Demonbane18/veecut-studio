@@ -4,6 +4,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
+use serde_json::json;
 
 use super::frames::Video;
 use super::made::{self, MadeFrom, Tool};
@@ -13,6 +14,7 @@ use super::{Job, Made, Shot, TimeMap, made_from, unwound};
 use crate::actions::NothingToDo;
 use crate::analyze;
 use crate::generate::Stop;
+use crate::ops::Op;
 use crate::project::{Asset, Clip, FaceSample, Fit, Item, Point, Project, Rect};
 use crate::workspace::Workspace;
 
@@ -72,6 +74,72 @@ pub(crate) fn aims(
         let seen = found.seen != Seen::Nothing;
         seen.then(|| Some(Point::new(middle(|p| p.x)?, middle(|p| p.y)?)))?
     })
+}
+
+/// Where a recording of a screen is worked on between two of its seconds: at the pointer, or where
+/// something is typed or opens. None when nothing changes there or in the seconds before.
+pub(crate) fn on_screen(file: &Path, (from, to): (f64, f64)) -> Result<Option<Point>> {
+    const RATE: f64 = 8.0;
+    const SIZE: (usize, usize) = (160, 90);
+    /// Pixels along one side of a spot, about as large as a button.
+    const SPOT: usize = 10;
+    /// Seconds before and after that say what changes all the time: the speaker in a corner.
+    const AROUND: f64 = 5.0;
+    /// More than this of the picture is another page.
+    const PAGE: f64 = 0.05;
+    let start = (from - AROUND).max(0.0);
+    let count = ((to + AROUND - start) * RATE).ceil() as usize + 1;
+    let (w, h) = SIZE;
+    let (columns, rows) = (w / SPOT, h / SPOT);
+    let mut video = Video::open(file, RATE)?;
+    video.fps = RATE;
+    let mut pictures = video.read_small(start, count, SIZE)?;
+    let (mut old, mut new) = (vec![0u8; w * h], vec![0u8; w * h]);
+    pictures.next(&mut old)?;
+    // For every spot, how often something changes in it near the moment and how often altogether,
+    // and where in it. How much changes says little: a pointer is smaller than any letter.
+    let mut spots = vec![(0.0, 0.0); columns * rows];
+    let mut places = vec![(0.0, 0.0, 0.0); columns * rows];
+    let (looks, mut weights) = ((count - 1) as f64, 0.0);
+    for look in 1..count {
+        pictures.next(&mut new)?;
+        let t = start + look as f64 / RATE;
+        // The pointer stays where it went last, so what happened before counts, less and less.
+        let weight = match t {
+            t if t > to => 0.0,
+            t if t < from => (2.0 * (t - from)).exp(),
+            _ => 1.0,
+        };
+        weights += weight;
+        let moved: Vec<usize> = (0..w * h)
+            .filter(|&i| old[i].abs_diff(new[i]) > 14)
+            .collect();
+        if (moved.len() as f64) < PAGE * (w * h) as f64 {
+            let mut hit = vec![false; spots.len()];
+            for i in moved {
+                let (x, y) = (i % w, i / w);
+                let spot = y / SPOT * columns + x / SPOT;
+                hit[spot] = true;
+                let place = &mut places[spot];
+                *place = (
+                    place.0 + weight,
+                    place.1 + weight * x as f64,
+                    place.2 + weight * y as f64,
+                );
+            }
+            for (spot, _) in spots.iter_mut().zip(hit).filter(|(_, hit)| *hit) {
+                *spot = (spot.0 + weight, spot.1 + 1.0);
+            }
+        }
+        std::mem::swap(&mut old, &mut new);
+    }
+    let busy = |spot: usize| spots[spot].0 / weights - spots[spot].1 / looks;
+    let best = (0..spots.len()).max_by(|a, b| busy(*a).total_cmp(&busy(*b)));
+    Ok(best.filter(|best| busy(*best) > 0.02).map(|best| {
+        let (much, x, y) = places[best];
+        let part = |sum: f64, size: usize| ((sum / much + 0.5) / size as f64) as f32;
+        Point::new(part(x, w), part(y, h))
+    }))
 }
 
 fn look(job: &mut Job, project: &Project, shot: &Shot, shape: f64) -> Result<Subject> {
@@ -532,6 +600,50 @@ pub fn follow(job: &mut Job, project: &Project, item: &str) -> Result<Made> {
     clip.crop = None;
     aim(clip, length, |t, p| into(&path, crop, lead + t, p));
     done(format!("The picture follows {what}"), &next)
+}
+
+/// Frozen pictures between or beside the clips `beside` framed as those are, so that nothing jumps
+/// where the picture stands still.
+pub(crate) fn stills(project: &Project, dir: &Path, beside: &[String]) -> Vec<Op> {
+    let items = &project.main().items;
+    let framed = |item: &Item, still: &MadeFrom| -> Option<(Fit, Option<Point>, Option<Rect>)> {
+        let clip = item.clip().filter(|_| beside.contains(&item.id))?;
+        if clip.asset == still.asset {
+            return Some((clip.fit, clip.focus, clip.crop));
+        }
+        let made = made_from(project, dir, &clip.asset).filter(|m| m.asset == still.asset)?;
+        match &made.tool {
+            Tool::Follow { way, crop, .. } => {
+                let at = middle(way, still.from - made.from);
+                Some((Fit::Cover, Some(at), *crop))
+            }
+            // Stabilized, backwards or ramped, it is the same whole picture.
+            _ => Some((clip.fit, clip.focus, clip.crop)),
+        }
+    };
+    let mut ops = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let Some(asset) = item.clip().and_then(|clip| project.asset(&clip.asset)) else {
+            continue;
+        };
+        let still = made_from(project, dir, &asset.id);
+        let Some(still) = still.filter(|m| matches!(m.tool, Tool::Freeze { .. })) else {
+            continue;
+        };
+        // It has the whole frame unless that is very large.
+        let shape = |asset: &Asset| f64::from(asset.width) / f64::from(asset.height.max(1));
+        let whole = (project.asset(&still.asset))
+            .is_some_and(|source| (shape(source) / shape(asset) - 1.0).abs() < 0.01);
+        let near = [i.checked_sub(1), Some(i + 1)].into_iter().flatten();
+        let mut near = near.filter_map(|k| framed(items.get(k)?, &still));
+        if let Some((fit, focus, crop)) = near.next().filter(|_| whole) {
+            ops.push(Op::Patch {
+                item: item.id.clone(),
+                patch: json!({ "fit": fit, "focus": focus, "crop": crop }),
+            });
+        }
+    }
+    ops
 }
 
 /// The middle of the crop at each of `count` frames from source second `from` on, within `room`: it

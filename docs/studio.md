@@ -1,6 +1,6 @@
 # Using VeeCut Studio
 
-Open the app, or run `veecut studio` in the folder with your videos. The Mac app keeps your projects and exports in `~/Movies/VeeCut`. `veecut studio -p PROJECT` opens one project.
+Open the app, or run `veecut studio` in the folder with your videos. The Mac app keeps your projects and exports in `~/Movies/VeeCut`. `veecut studio -p PROJECT` opens one project. If VeeCut says that ffmpeg is missing, press **Get it**.
 
 On this page: [make a first cut](#make-a-first-cut) · [the window](#the-window) · [say what should change](#say-what-should-change) · [cut](#cut-and-arrange) · [captions](#captions) · [sound](#music-sounds-and-voices) · [text, effects and stickers](#text-effects-and-stickers) · [settings of a clip](#settings-of-a-clip) · [free footage](#free-footage-and-rights) · [export](#export) · [shortcuts](#keyboard-shortcuts)
 
@@ -12,11 +12,13 @@ On this page: [make a first cut](#make-a-first-cut) · [the window](#the-window)
 2. VeeCut works out the [kind of video](recipes.md) and asks for what is missing. Click the kind to change it. The sliders icon has the ratio, style, pace, language, voice and name.
 3. Press **Make a first cut**. The draft opens on the timeline. **Edit by hand** opens your files uncut, and **Start empty** opens an empty timeline.
 
-A voice on your computer reads a pasted script aloud. Press its name in the box to hear the others. VeeCut says how large a download is and asks first. No pictures? **Find free ones** searches [free sources](recipes.md#found-footage-and-rights) for words of your script. Without pictures, the captions carry the video on a moving background, and **Find pictures** can still look for some later.
+A voice on your computer reads a pasted script aloud. Press its name in the box to hear the others. VeeCut says how large a download is and asks first. No pictures? **Find free ones** searches [free sources](recipes.md#found-footage-and-rights) for words of your script. Without pictures, the captions carry the video on a moving background. Later you can still press **Find pictures**, or type "make the background blue" or "stop the background from moving".
 
 VeeCut never moves or changes your files. If it hears the wrong language, choose the right one under the sliders icon and it remembers. Anything else you asked for waits in the prompt box of the editor until you press Enter.
 
-**Check the draft before you share it.** The button **1 to check** at the top lists what VeeCut was unsure about. Click a time to see that part, and the circle to tick it off. **What VeeCut did**, in the First steps card, says what it changed. The card ticks itself as you go, stays away once you close it, and comes back from the help menu.
+**Check the draft before you share it.** The button **1 to check** at the top lists what VeeCut was unsure about. Click a time to see that part, and the circle to tick it off. When you made several clips, each lists only its own notes. **What VeeCut did**, in the First steps card, says what it changed. The card ticks itself as you go, stays away once you close it, and comes back from the help menu.
+
+VeeCut opens a talk with a title only when it finds a whole short sentence for it, in English or Tagalog. Otherwise the prompt box offers **Add an opening title**.
 
 To make a second version, such as a wide one, point at a project on the first screen, open its menu and choose **Duplicate**. The same menu renames and deletes projects. **Delete** moves the edit to the Trash. Your recordings and exported videos stay.
 
@@ -25,12 +27,12 @@ To make a second version, such as a wide one, point at a project on the first sc
 ![An edit in VeeCut Studio](images/studio.png)
 
 - **Left:** what you can add. The plus on a card puts it at the playhead, and you can drag it to the picture or the timeline.
-- **Middle:** your video, with the prompt box under it. The menu with the ratio makes it tall, wide or square. Click the clock to type a time. F shows the video full screen, and G shows where apps cover the edges.
+- **Middle:** your video, with the prompt box under it. The menu with the ratio makes it tall, wide or square. A screen recording stays whole, and so does what you framed yourself. Click the clock to type a time. F shows the video full screen, and G shows where apps cover the edges.
 - **Right:** settings for what you selected, or for the whole project when nothing is selected. Select several things to change them together. Double-click a slider to reset it.
 - **Bottom:** the tools and the timeline. Point at an icon for its name and key. The three dots have the rest.
 - **Top:** the project's name, with a menu to rename it, open its folder or go back to an earlier version. The gear has text size, less motion, connections and styles.
 
-Drag the space between the cards to resize them. The editor saves as you work, and VeeCut keeps the last 50 saves of a project, yours and your agent's.
+Drag the space between the cards to resize them. The editor saves as you work, also the words you are still typing, and asks before it closes on something that is still running. VeeCut keeps the last 50 saves of a project, yours and your agent's.
 
 ## Say what should change
 
@@ -38,7 +40,8 @@ Press Cmd+K and type, in English or Taglish: "cut the pauses and add captions", 
 
 ![Typing a request in Taglish, then comparing the edit before and after](images/prompt.gif)
 
-- **Free, on your computer.** VeeCut does common edits itself, without an agent and without sending anything. Type `/` to see all of them. The box also suggests next steps for this edit, or for what you selected. If VeeCut can't do exactly what you typed, it offers the closest edits.
+- **Free, on your computer.** VeeCut does common edits itself, without an agent and without sending anything. Type `/` to see all of them. The box also suggests next steps for this edit, or for what you selected. If VeeCut can't do exactly what you typed, it says why or offers the closest edits.
+- **Buttons in words.** You can also type what a button does: "undo", "split here", "duplicate this clip". "Export it" opens the Export window, also at the end of a request: "cut the pauses and export it". "Add a sticker" opens the stickers, and "make it better" gets you three things to try. If you name a word that is said twice, VeeCut asks which one.
 - **With an agent.** Everything else goes to the AI agent you connected. If you have none, the box says so and nothing is sent. [Work with a coding agent](agents.md) explains how to connect one and what it gets.
 - **Point at it.** Select something before you type, and the request is about that. Or type `@` and pick a clip, a caption or a file. Or press P and circle a spot. The circled picture stays on your computer unless you share it.
 - **Speak it.** The microphone writes down what you say, on your computer, so you can read it before you send it.
@@ -69,8 +72,8 @@ Right-click anything to see what you can do with it. **Replace** puts another fi
 
 A first cut of someone talking has captions already. For an edit you made by hand, press **Add captions** in the Captions tab. VeeCut listens and writes what is said, and you can go on editing meanwhile.
 
-- **Styles** shows your own words in thirteen looks. One click changes all captions. They keep one size through the video and have an outline instead of a box, so they read on any picture. Select a caption for its font, colors, size and place. **Auto** keeps captions clear of faces. **Upper**, **Middle** and **Lower** leave them where you say.
-- **Words** is everything that is said, as text. Drag over some words and press **Cut**: they leave the picture, the sound and the captions. Click a pause to cut it, or cut all of them with one button. **Fix** corrects a misheard word everywhere.
+- **Styles** shows your own words in thirteen looks. One click changes all captions. They keep one size through the video. All but Subtitle have an outline instead of a box, so they read on any picture. Select a caption for its font, colors, size and place. **Auto** keeps captions clear of faces. **Upper**, **Middle** and **Lower** leave them where you say.
+- **Words** is everything that is said, as text. Drag over some words and press **Cut**: they leave the picture, the sound and the captions. Click a pause to cut it, or cut all of them with one button. **Fix** corrects a misheard word everywhere, and it stays corrected when you make captions again.
 - **Lines** is the captions as a list. Type over one. Enter splits it, and Backspace at its start joins it to the one before.
 - **The three dots** import and save subtitle files (`.srt` and `.vtt`), listen again, or remove the captions. **Translate** writes a request for your agent, which you can read before you send it.
 
@@ -78,7 +81,7 @@ A translation or an imported file can take the place of your captions or go unde
 
 **Listen again** is for when the words no longer fit, such as after you duplicated a clip. It shows the captions you have beside the new ones. Tick **Keep** where yours should stay, then press **Replace captions**. Undo brings the old ones back. In a terminal, `veecut captions --rebuild` does it without asking; add `--keep-matching` to keep words whose times did not change.
 
-After a first cut, VeeCut knows where the face is and keeps captions, titles and stickers off it where it can. A title or sticker you add takes a free place, and the captions stay where they are.
+After a first cut, VeeCut knows where the face is and keeps captions, titles and stickers off it where it can. A title or sticker you add takes a free place, and the captions stay where they are. In a tutorial the captions also keep off the writing on the screen. If there is no free place, the screen gets a little smaller and they stand under it.
 
 ## Music, sounds and voices
 
@@ -87,6 +90,7 @@ Click anything in the **Audio** tab to hear it. Its plus adds it.
 - **Music** has your own songs, five that VeeCut makes itself, and a search for free music, with a button for chill, happy, epic, lofi and sad. It plays under the whole edit and gets quieter while someone speaks; how much is under **Sound** at the right. **Cut to the beat** moves your cuts onto the nearest beats. Songs in `my-sounds/music` are there in every project.
 - **Sounds** has whooshes, pops, clicks and more. Type to search, also online.
 - **AI voice** reads what you type in English, Filipino, Taglish and seven more languages. Hear a voice before you choose it. The first use needs a download, 68 MB for the English voices and 2.0 GB for the others, and then they work offline. Your own words come along as captions. **Add my voice** makes one from twenty seconds of you reading.
+- **Higgsfield**, if you connect it, adds more voices to that list. **Make a song** and **Make a sound** stand at the end of Music and Sounds. They cost credits, and you [see the price first](generate.md#voices-songs-and-sounds-in-studio).
 - **Record**, also the red dot over the timeline, counts to three, then records you while the video plays. **Keep** puts it on the timeline, **Again** starts over. Without headphones, leave **Hear the video** off.
 
 Music and sounds from the web say Free, Credit or Check. For Credit, VeeCut keeps the line for your description. For Check, read the licence yourself.
@@ -120,7 +124,7 @@ Select a clip to see its settings at the right. With nothing selected they are f
 
 **Media > Credits**, there once you found something, lists it with a tick when all is well. If a licence is not clear, look at the source page and press **Approve** only if you may use it. **Copy credits** gives you the lines for your description. [Found footage and rights](recipes.md#found-footage-and-rights) has the rules.
 
-**Media > Generate** makes pictures and video with your own Higgsfield account. It shows the price first. [Read how](generate.md).
+**Media > Generate** makes pictures and video with your own Higgsfield account. You see the price first. [Read how](generate.md).
 
 ## Export
 
@@ -128,7 +132,7 @@ Press **Export** or Cmd+E, choose where the video goes, and press **Export** aga
 
 ![The Export window](images/export.png)
 
-- **TikTok and Reels**, **YouTube**, **Feed** and **Square** show your video in each shape. Only the exported copy changes.
+- **TikTok and Reels**, **YouTube**, **Feed** and **Square** show your video in each shape. Only the exported copy changes. A screen recording stays whole, and captions keep their place.
 - **Best 1080p** is right for posting. **Quick draft** is for checking. **Sharp 4K** makes a larger file and takes longest.
 - **Sound** saves only an `.mp3`, `.m4a` or `.wav`. **Captions file** saves an `.srt` or `.vtt` for YouTube. **Cover picture** saves the moment you see.
 - What is left to check stands above the button, and VeeCut repairs some of it there: **Show all of it** brings back a picture that is cut off at the sides. If the rights of found footage are not clear, Export waits until you allow it or take it out.

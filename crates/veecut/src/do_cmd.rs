@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use clap::Args;
 use serde_json::{Value, json};
 use veecut_engine::actions::{
-    self, Action, Done, Group, InputKind, Inputs, Match, NothingToDo, Scene, Suggestion,
+    self, Action, Done, Group, InputKind, Inputs, Match, NothingToDo, Paid, Scene, Suggestion,
 };
 use veecut_engine::generate::Stop;
 use veecut_engine::project::{Access, PROJECT_FILE, Project};
@@ -245,16 +245,27 @@ impl Ctx {
             None if ask.words.is_empty() => bail!(
                 "Say what to do as well, for example: veecut do \"blur the background\" from=0:05 to=0:10"
             ),
-            None => actions::understand_with(&ask.words, &ask.inputs, &scene)?,
+            None => {
+                if let Some(paid) = actions::paid(&ask.words, &scene) {
+                    bail!(costs_credits(&paid, place.mcp));
+                }
+                actions::understand_with(&ask.words, &ask.inputs, &scene)?
+            }
         };
         if steps.is_empty() {
             // "cut_pauses tight"
             if let Some((action, more)) = ask.words.split_once(' ')
+                && action.contains('_')
                 && actions::find(action).is_some()
             {
                 bail!("{more:?} is not an input; write them as name=value, for example pace=tight");
             }
             bail!(not_understood(&ask.words, &scene, place.mcp));
+        }
+        // The app opens a title without words for typing. Here nobody could.
+        let empty = |step: &Match| step.action == "add_title" && !step.inputs.contains_key("text");
+        if steps.iter().any(empty) && actions::title_line(&scene).is_none() {
+            bail!("Say what the title says, for example: add a title \"Day 1\"");
         }
         if place.dry_run && steps.iter().any(|step| step.action == "save_sound") {
             bail!("Saving the sound writes a file, so there is nothing to try out first.");
@@ -348,7 +359,12 @@ fn time(t: f64) -> String {
 /// Why nothing happened, and what to say instead: words that work, to be copied as they are.
 fn not_understood(text: &str, scene: &Scene, mcp: bool) -> String {
     let near = actions::closest(text, scene, 3);
-    let mut out = String::from("VeeCut cannot do exactly that by itself, so nothing changed.");
+    // An agent cannot do what is wrong either, and a command needs none.
+    let clear = near.mistake || near.command.is_some();
+    let mut out = String::from(match clear {
+        true => "Nothing changed.",
+        false => "VeeCut cannot do exactly that by itself, so nothing changed.",
+    });
     if let Some(why) = near.why {
         let _ = write!(out, " {why}");
     }
@@ -363,6 +379,9 @@ fn not_understood(text: &str, scene: &Scene, mcp: bool) -> String {
             true => write!(out, "\nTry `do` with {}", json!({ "request": say })),
             false => write!(out, "\nTry: veecut do {}", quoted(say)),
         };
+    }
+    if clear {
+        return out;
     }
     let names = near.actions.iter();
     let names: Vec<String> = names.map(|a| format!("{} ({})", a.name, a.id)).collect();
@@ -379,6 +398,47 @@ fn not_understood(text: &str, scene: &Scene, mcp: bool) -> String {
         let _ = write!(out, "\nAn agent can try: veecut agent {}", quoted(text));
     }
     out
+}
+
+/// How to have made what was asked for, once somebody saw its price.
+fn costs_credits(paid: &Paid, mcp: bool) -> String {
+    const FIRST: &str = "costs Higgsfield credits, so typed words do not start it";
+    let make = |what: &str, media: &str, words: &str| {
+        let prompt = if words.is_empty() {
+            "WHAT IT IS"
+        } else {
+            words
+        };
+        match mcp {
+            true => format!(
+                "{what} {FIRST}. Call `generate_quote` with {} and tell the person the price.",
+                json!({ "media": media, "prompt": prompt })
+            ),
+            false => format!(
+                "{what} {FIRST}. This says the price and asks you:\n  veecut generate {media} --prompt {} --add",
+                quoted(prompt)
+            ),
+        }
+    };
+    match paid {
+        Paid::Song(words) => make("A song", "song", words),
+        Paid::Sound(words) => make("A sound", "sound", words),
+        Paid::Voice { text, voice } => {
+            let voice = voice.as_deref().unwrap_or("higgsfield/NAME");
+            let voice = voice.replacen('/', ":", 1);
+            let text = if text.is_empty() { "WHAT TO SAY" } else { text };
+            match mcp {
+                true => format!(
+                    "This voice {FIRST}. Call `say` with {}: it answers with the price. `voices` has the names.",
+                    json!({ "text": text, "voice": voice })
+                ),
+                false => format!(
+                    "This voice {FIRST}. This says the price and asks you:\n  veecut say {} --voice {voice}\n`veecut voices` has the names.",
+                    quoted(text)
+                ),
+            }
+        }
+    }
 }
 
 fn says(next: &Suggestion) -> String {
@@ -599,12 +659,16 @@ mod tests {
         for (request, says) in [
             (
                 vec!["slow down the best moment"],
-                "Slow motion (slow_motion)",
+                "Say which words, or give a time.\nTry: veecut do",
+            ),
+            (
+                vec!["add the music nothere.mp3"],
+                "There is no nothere.mp3 here",
             ),
             // Words that work, to copy.
             (vec!["cut the middle"], "Try: veecut do 'cut 0:0"),
             (vec!["undo that"], "Try: veecut undo"),
-            (vec!["translate the captions"], "does not translate"),
+            (vec!["translate the captions"], "can't translate by itself"),
             (vec!["cut_pauses", "tight"], "pace=tight"),
             (vec!["cut_pauses", "pace=warp"], "natural"),
             (vec!["change_text"], "text"),

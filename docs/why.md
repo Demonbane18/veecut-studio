@@ -54,10 +54,9 @@ VeeCut is not the only editor that people and agents can share. [WeftCut](https:
 - There is no phone or tablet app, and no Linux download.
 - It is tested on Macs with Apple silicon. Nobody has tried the newest version by hand on Windows.
 - The Mac app is not notarized and the Windows file is not signed, so your computer warns you the first time.
-- You install FFmpeg yourself.
 - There are no ready-made templates to drop your clips into, and no songs that are popular now. The music search finds only music you may use in a published video.
 - Text and stickers do not follow a moving object.
 - Two people cannot edit the same project together.
 - Not every kind of video works equally well yet. The [README](../README.md#any-kind-of-video) says how far each one is, and we have not published a quality score.
 - The sample shows a drawing with a generated voice. Try VeeCut on a recording of your own before you judge it.
-- Pictures and video made by AI need your own Higgsfield account and its credits.
+- Pictures, video and songs made to order by AI need your own Higgsfield account and its credits.

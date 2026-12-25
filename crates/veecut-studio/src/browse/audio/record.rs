@@ -137,7 +137,7 @@ impl Studio {
     }
 
     fn start_recording(&mut self, ctx: &egui::Context) {
-        self.apply(inspector::take_draft(ctx));
+        self.finish_typing();
         self.browse.audio.player.stop();
         // The prompt box gives the microphone back.
         self.ask.stop_voice();
@@ -358,19 +358,13 @@ impl Studio {
                         playback::Mode::Audition { until },
                         ctx,
                     );
+                    // To keep it or to say it again.
+                    self.playback.back = Some(at);
                 }
                 Err(error) => self.notice(error),
             }
-        } else if record.heard.is_some() && !self.playback.playing {
-            // Back to where it begins, to keep it or to say it again.
-            let heard = record.heard.take();
-            let at = record
-                .takes
-                .iter()
-                .find(|k| Some(&k.take.path) == heard.as_ref());
-            if let Some(at) = at.and_then(|kept| kept.at) {
-                self.seek(at);
-            }
+        } else if !self.playback.playing {
+            record.heard = None;
         }
     }
 
@@ -419,7 +413,7 @@ impl Studio {
     }
 
     fn delete_take(&mut self, file: &Path) {
-        if let Err(error) = trash::delete(file) {
+        if let Err(error) = welcome::to_bin(file) {
             self.notice(format!("Could not delete the recording: {error}"));
             return;
         }
@@ -432,7 +426,8 @@ impl Studio {
         if record.new.as_deref() == Some(file) {
             record.new = None;
         }
-        self.post_status(StatusKind::Status, "Recording moved to the Trash.");
+        let said = format!("Recording moved to the {}.", welcome::BIN);
+        self.post_status(StatusKind::Status, said);
     }
 
     pub(super) fn record_ui(&mut self, ui: &mut egui::Ui) {

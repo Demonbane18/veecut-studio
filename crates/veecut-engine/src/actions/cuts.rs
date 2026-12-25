@@ -7,9 +7,7 @@ use super::timemap::{Change, Span, merged, moved};
 use super::{Edit, Report, clock, length_change, nothing, quote, seconds};
 use crate::analyze::{self, CutPlan, CutReason, CutSettings};
 use crate::ops::{self, Op};
-use crate::project::{
-    Anim, AssetKind, AssetRole, Clip, Item, Project, TextPreset, TrackKind, VideoKind,
-};
+use crate::project::{Anim, AssetKind, AssetRole, Clip, Item, Project, TextPreset, VideoKind};
 use crate::recipes::{count, speed_label, speed_place};
 use crate::transcript::TranscriptWord;
 
@@ -39,12 +37,7 @@ pub(super) fn silences(plan: &CutPlan, said: &Said, p: &Project) -> Vec<(f64, f6
     let words = &said.words.words;
     let first = words.first().map_or(0.0, |w| w.start);
     let last = words.iter().map(|w| w.end).fold(0.0, f64::max);
-    let texts: Vec<&Item> = p
-        .tracks
-        .iter()
-        .filter(|t| t.kind == TrackKind::Text && !t.hidden)
-        .flat_map(|t| &t.items)
-        .collect();
+    let texts: Vec<&Item> = super::text::written(p).map(|(item, _)| item).collect();
     plan.removed
         .iter()
         .filter(|r| r.reason == CutReason::Silence && !r.review)

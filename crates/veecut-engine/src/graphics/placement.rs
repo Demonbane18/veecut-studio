@@ -26,6 +26,13 @@ use crate::render::math::pose_at;
 const HOLD: f64 = 1.0;
 /// Clear space kept between a caption box and the zone, as a fraction of the canvas height.
 const GAP: f32 = 0.006;
+/// As much more to a title, where there is room, or the two read as one block of lines.
+const TEXT_GAP: f32 = 0.02;
+/// A title that is there with a page for a shorter time is on its way in or out, in seconds.
+const BRIEF: f64 = 0.35;
+/// The largest share of the picture's width and height of one that lies over it, like a sticker,
+/// for captions to make room.
+const SMALL_PICTURE: (f32, f32) = (0.6, 0.35);
 /// A face in a picture that is narrower than this, as a fraction of the canvas width, moves no caption.
 const SMALL_FACE: f32 = 0.08;
 /// Face/text fitting stops at this font size (fraction of canvas height) to keep words readable.
@@ -510,7 +517,12 @@ struct DraftPage<'a> {
     end: f64,
     units: Vec<CaptionUnit>,
     zone: Zone,
+    /// Texts, those of them that stay for longer, and stickers and pictures in a corner.
     obstacles: Vec<Rect>,
+    lasting: Vec<Rect>,
+    pictures: Vec<Rect>,
+    /// How far they stay apart from texts.
+    apart: f32,
     /// Font size in canvas pixels.
     size: f32,
     /// What the room around the letters takes over and under them, in their sizes, once a page has
@@ -561,9 +573,19 @@ impl DraftPage<'_> {
         self.zone
             .faces
             .iter()
-            .chain(&self.obstacles)
+            .chain(&self.pictures)
             .chain(others)
             .any(|r| touches(bounds, *r))
+            || self.texts().any(|r| touches(bounds, r))
+    }
+
+    /// The texts on screen, with the room around them.
+    fn texts(&self) -> impl Iterator<Item = Rect> {
+        self.obstacles.iter().map(|r| Rect {
+            y: r.y - self.apart,
+            h: r.h + 2.0 * self.apart,
+            ..*r
+        })
     }
 
     /// How much of the people in pictures the page covers there.
@@ -591,11 +613,11 @@ impl DraftPage<'_> {
         [upper, lower]
             .into_iter()
             .chain(
-                self.zone
-                    .faces
-                    .iter()
-                    .chain(&self.obstacles)
+                (self.zone.faces.iter())
+                    .chain(&self.pictures)
                     .chain(&self.zone.others)
+                    .copied()
+                    .chain(self.texts())
                     .flat_map(|r| [r.y - gap - below, r.y + r.h + gap + above]),
             )
             .map(|y| y.clamp(upper, lower))
@@ -605,6 +627,82 @@ impl DraftPage<'_> {
                 bad(a).total_cmp(&bad(b))
             })
     }
+}
+
+fn side(y: f32) -> Slot {
+    if y < 0.5 { Slot::Upper } else { Slot::Lower }
+}
+
+/// Where a sticker or a picture in a corner is.
+fn small_picture(item: &Item) -> Option<Rect> {
+    let small = |frame: &Rect| frame.w <= SMALL_PICTURE.0 && frame.h <= SMALL_PICTURE.1;
+    item.clip()?.frame.filter(small)
+}
+
+/// The same for all of them between two seconds.
+fn small_pictures(project: &Project, (a, b): (f64, f64)) -> Vec<Rect> {
+    (project.tracks.iter())
+        .filter(|track| track.kind == TrackKind::Overlay && !track.hidden)
+        .flat_map(|track| &track.items)
+        .filter(|item| item.start < b - BRIEF && item.end() > a + BRIEF)
+        .filter_map(small_picture)
+        .collect()
+}
+
+/// The one height for all pages that are there together with a title or a small picture, by their
+/// number, where one of them has to leave `anchor` for it. Else they would jump under, over and
+/// beside it.
+fn beside_titles(
+    project: &Project,
+    drafts: &mut [DraftPage],
+    frame: Frame,
+    anchor: f32,
+) -> HashMap<usize, f32> {
+    let mut shared = HashMap::new();
+    let titles = (project.tracks.iter())
+        .filter(|t| matches!(t.kind, TrackKind::Text | TrackKind::Overlay) && !t.hidden)
+        .flat_map(|track| &track.items)
+        .filter(|item| match &item.body {
+            ItemBody::Text(text) => !text.text.trim().is_empty(),
+            _ => small_picture(item).is_some(),
+        });
+    for title in titles {
+        let with =
+            |page: &DraftPage| page.start < title.end() - BRIEF && page.end > title.start + BRIEF;
+        let pages: Vec<usize> = (0..drafts.len())
+            .filter(|&i| with(&drafts[i]) && !shared.contains_key(&i))
+            .collect();
+        // Not a face, which goes on after the title.
+        let on_it = |&i: &usize| {
+            let bounds = drafts[i].bounds(frame, anchor);
+            let pictures = drafts[i].pictures.iter().copied();
+            drafts[i]
+                .texts()
+                .chain(pictures)
+                .any(|r| touches(bounds, r))
+        };
+        if pages.len() < 2 || !pages.iter().any(on_it) {
+            continue;
+        }
+        for &i in &pages {
+            drafts[i].apart = TEXT_GAP;
+        }
+        let blocked = |y: f32| {
+            let on = |&&i: &&usize| drafts[i].blocked(drafts[i].bounds(frame, y));
+            pages.iter().filter(on).count()
+        };
+        let free = (pages.iter()).filter_map(|&i| drafts[i].clear_anchor(frame, anchor));
+        let best = free
+            .map(|y| (blocked(y), (y - anchor).abs(), y))
+            .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        if let Some((_, _, y)) = best.filter(|best| best.0 < pages.len()) {
+            shared.extend(pages.iter().map(|&i| (i, y)));
+        }
+        for &i in &pages {
+            drafts[i].apart = 0.0;
+        }
+    }
+    shared
 }
 
 /// What the box of a page depends on besides its words.
@@ -785,7 +883,7 @@ impl Graphics {
         } else {
             1.0
         };
-        let mut drafts = Vec::new();
+        let mut drafts: Vec<DraftPage> = Vec::new();
         for track in project
             .tracks
             .iter()
@@ -805,8 +903,16 @@ impl Graphics {
             pages.sort_by(|a, b| a.2.total_cmp(&b.2));
             for (i, &(id, words, start, end)) in pages.iter().enumerate() {
                 let end = pages.get(i + 1).map_or(end, |next| end.min(next.2));
-                let mut obstacles = Vec::new();
-                self.text_boxes(project, start, end, safe, w, h, &mut |r| obstacles.push(r));
+                let mut texts = |a: f64, b: f64| {
+                    let mut texts = Vec::new();
+                    self.text_boxes(project, a, b, safe, w, h, &mut |r| texts.push(r));
+                    texts
+                };
+                let obstacles = texts(start, end);
+                let lasting = match obstacles.is_empty() || end - start <= 3.0 * BRIEF {
+                    true => obstacles.clone(),
+                    false => texts(start + BRIEF, end - BRIEF),
+                };
                 let fit = (asked_size(style), false);
                 let (own, units) = self.set_page(words, style, &project.canvas, fit);
                 drafts.push(DraftPage {
@@ -816,6 +922,9 @@ impl Graphics {
                     end,
                     units,
                     obstacles,
+                    lasting,
+                    pictures: small_pictures(project, (start, end)),
+                    apart: 0.0,
                     size: own,
                     trim: (0.0, 0.0),
                     lenient: false,
@@ -874,22 +983,83 @@ impl Graphics {
             })
             .unwrap();
 
+        let shared = match style.fixed {
+            true => HashMap::new(),
+            false => beside_titles(project, &mut drafts, frame, anchor),
+        };
+
         let pages = drafts
             .into_iter()
-            .map(|mut page| {
+            .enumerate()
+            .map(|(i, mut page)| {
                 let (mut slot, mut anchor) = (slot, anchor);
+                if let Some(&y) = shared.get(&i) {
+                    (slot, anchor) = (side(y), y);
+                }
+                if style.fixed {
+                    // As near to the place as this page fits, however tall the others are.
+                    let bounds = page.bounds(frame, requested);
+                    let over = (safe.y - bounds.y).max(0.0);
+                    let under = (bounds.y + bounds.h - safe.y - safe.h).max(0.0);
+                    anchor = requested + if over > 0.0 { over } else { -under };
+                    // The room for the shadow covers nothing, and a sticker had its choice.
+                    page.trim = self.trim(&page);
+                    page.pictures.clear();
+                }
                 let mut bounds = page.bounds(frame, anchor);
                 if page.blocked(bounds) && !style.fixed {
+                    page.apart = TEXT_GAP;
                     let mut fit = page.clear_anchor(frame, anchor);
+                    page.apart = 0.0;
+                    fit = fit.or_else(|| page.clear_anchor(frame, anchor));
                     let own = page.size;
+                    let near = |y: &f32| (y - anchor).abs() < 0.05;
+                    if shared.contains_key(&i) && fit.as_ref().is_none_or(|y| !near(y)) {
+                        // With the others, on fewer lines, rather than alone at the other side.
+                        let mut found = None;
+                        for part in [1.0, 0.88, 0.77] {
+                            self.resize(&mut page, own * part, style, &project.canvas);
+                            found = page.clear_anchor(frame, anchor).filter(near);
+                            if found.is_some() {
+                                break;
+                            }
+                        }
+                        if found.is_some() {
+                            fit = found;
+                        } else {
+                            let usual = (own / h as f32, false);
+                            (page.size, page.units) =
+                                self.set_page(page.words, style, &project.canvas, usual);
+                        }
+                    }
                     if fit.is_none() {
                         // The room for the shadow may lie on a chin, the letters may not.
                         page.trim = self.trim(&page);
                         fit = page.clear_anchor(frame, anchor);
                     }
+                    if fit.is_none() && page.lasting.len() < page.obstacles.len() {
+                        // Better on a title that is just going than smaller, or not there at all.
+                        page.obstacles = std::mem::take(&mut page.lasting);
+                        fit = page.clear_anchor(frame, anchor);
+                    }
                     if fit.is_none() {
                         self.resize(&mut page, own, style, &project.canvas);
                         fit = page.clear_anchor(frame, anchor);
+                    }
+                    if fit.is_none() && !page.pictures.is_empty() {
+                        // Somewhat smaller beside a sticker, but not a line that nobody can read.
+                        for part in [0.85, 0.7, 0.6] {
+                            self.resize(&mut page, own * part, style, &project.canvas);
+                            fit = fit.or_else(|| page.clear_anchor(frame, anchor));
+                            if fit.is_some() {
+                                break;
+                            }
+                        }
+                        if fit.is_none() {
+                            page.pictures.clear();
+                            self.resize(&mut page, own, style, &project.canvas);
+                            fit = page.clear_anchor(frame, anchor);
+                        }
                     }
                     if fit.is_none() && !page.zone.others.is_empty() {
                         // Nobody has to miss a line for a face in a picture.
@@ -916,8 +1086,7 @@ impl Graphics {
                         self.resize(&mut page, size, style, &project.canvas);
                     }
                     if let Some(y) = fit {
-                        anchor = y;
-                        slot = if y < 0.5 { Slot::Upper } else { Slot::Lower };
+                        (slot, anchor) = (side(y), y);
                     } else {
                         page.trim = (0.0, 0.0);
                     }

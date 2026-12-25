@@ -36,7 +36,7 @@ footage/          found and AI-generated media, with a .source.json beside each 
 
 ## Notes from VeeCut Studio
 
-The editor is already open and previews changes. Skip the first-time steps. Try `veecut do "THE NOTE"` first: it makes common changes from the user's own words and changes nothing when it does not understand. Leave out what only says to keep the rest; `veecut do --list` has every action with its inputs. To remove spoken words, use `veecut cut-phrase "WORDS"`. For anything else use `veecut ops`: `veecut status --json` has the ids and current values and `veecut schema` lists every op with its fields on one short page, so a small edit needs no reference file. Optionally check `veecut frame` (saved in the project's `.cache/`), reply in one or two lines, and stop. Do not render or open a video unless the note explicitly asks for a video, draft or export. This overrides the render/open steps in every workflow below. If a Studio note needs a recipe, use `veecut edit --no-render`.
+The editor is already open and previews changes. Skip the first-time steps. Run each `veecut` command by itself, without `cd`, `echo` or `python`. Try `veecut do "THE NOTE"` first: it makes common changes from the user's own words and changes nothing when it does not understand. Leave out what only says to keep the rest; `veecut do --list` has every action with its inputs. To remove spoken words, use `veecut cut-phrase "WORDS"`. For anything else use `veecut ops`: `veecut status --json` has the ids and current values and `veecut schema` lists every op with its fields on one short page, so a small edit needs no reference file. Optionally check `veecut frame` (saved in the project's `.cache/`), reply in one or two lines, and stop. Do not render or open a video unless the note explicitly asks for a video, draft or export. This overrides the render/open steps in every workflow below. If a Studio note needs a recipe, use `veecut edit --no-render`.
 
 ## The edit loop
 
@@ -83,7 +83,7 @@ These habits keep small models on track, and they work for big ones too.
 - Run one command at a time and read its output before the next one.
 - Add `--json` to commands whose output you need to read.
 - Let recipes and ops do the work. Never run ffmpeg yourself, including for check frames, probes or exports. Use `veecut frame`, `veecut frames`, `veecut render` and `veecut qa`. Do not write scripts or code to edit a video.
-- When you are unsure what the project holds, run `veecut status --json`. It lists the tracks, every item id, the assets, numbered drafts, named finals and open notes. Copy ids from it; never guess them.
+- When you are unsure what the project holds, run `veecut status --json`. It lists the tracks, the item ids, the assets, numbered drafts, named finals, open notes and the other projects. Caption pages are left out; `--captions` adds them with their words. Copy ids from it; never guess them.
 - Commands work on the most recently changed project. With several projects, pass `-p PROJECT` before or after the subcommand: a slug, project folder or `project.json` path. Existing project paths discover their workspace unless `--workspace` is explicit. MCP uses `project` within its server workspace. Neither accepts a project outside the selected workspace.
 - Never edit `project.json` by hand. Use `veecut do`, `veecut cut-phrase` or `veecut ops`, so changes can be checked and undone with `veecut undo` (and `veecut redo`).
 - An op that fails changes nothing. Read the error, fix that one thing and try again.
@@ -115,7 +115,7 @@ Each takes a clip id, or `--at SECONDS` for the main-track clip playing then, ma
 - `veecut do "blur the background"` and `veecut do remove_background [file=PICTURE|color=#RRGGBB]` work on the whole video or, with `from=` and `to=`, on a part, over any cuts. They say how long it takes before they start.
 - `veecut cutout --at T --dur D [--mega WORD] [--world FILE]` cuts the speaker out of their own camera inside one main-track clip, with an optional huge word or picture behind them. The first run downloads a 26 MB model once.
 - `veecut qa FILE --words` transcribes a render again and lists words that a sound, the music or a cut masked. Run it before calling a documentary final.
-- A final render refuses any found file whose rights are flagged and not approved. Only the user approves, after checking the file and its licence: ask them to press Approve in Studio's Sources tab or run `veecut sources --approve ASSET` themselves in a terminal. Never approve for them, even when they ask: ops refuse it, and `sources --approve` needs an interactive terminal. Drafts are never blocked.
+- A final render refuses any found file whose rights are flagged and not approved. Only the user approves, after checking the file and its licence: ask them to press Approve in Studio's Media > Credits or run `veecut sources --approve ASSET` themselves in a terminal. Never approve for them, even when they ask: ops refuse it, and `sources --approve` needs an interactive terminal. Drafts are never blocked.
 
 ## Voice-over from typed words
 
@@ -123,6 +123,7 @@ Each takes a clip id, or `--at SECONDS` for the main-track clip playing then, ma
 - Write the words as they should be said and shown: captions repeat them exactly. Numbers, dates and pesos are read out by themselves. An empty line is a longer pause. A made-up spelling helps with a name the voice gets wrong, but the captions show it too.
 - **Ask before a download.** A voice that is not on the computer yet stops with its size. Tell the user the size, and add `--download` (MCP `download: true`) only after they say yes.
 - Gemini and ElevenLabs voices send the words to those companies and may charge the user. Use one only when the user names it.
+- Voices under `higgsfield` cost credits of the user's account. Use one only when the user names it, as `higgsfield:NAME`. `say` stops with the price: tell the user, and pass it as `credits` only after they say yes, where agents may spend at all.
 - You cannot hear the result. Ask the user to listen, above all to the sentences under `review`, and never say how it sounds. To redo a sentence, reword it.
 - "My voice" is the user's own, and only they can add it, in their terminal: `veecut voices --my-voice FILE --consent`. Never offer to copy someone else's voice.
 
@@ -147,7 +148,7 @@ Explainer `edit` accepts optional `"motion":"hold"`, `"push"` or `"glide"` along
 ordered `broll`, narration supplied through `voice` or `files`, and optional `music`. Other kinds reject
 `motion`; omitting it preserves the recipe default.
 
-For missing visuals, B-roll or explainers without footage, read `reference/higgsfield.md`.
+For missing visuals, B-roll, explainers without footage, or a song or sound made to order, read `reference/higgsfield.md`.
 `higgsfield_status`, `generate_models`, `generate_quote`, `generate` and `generate_wait`
 use the user's Higgsfield CLI sign-in without reading tokens. Tell the human the quoted price;
 only they can spend credits unless they let agents. A start image is uploaded to Higgsfield even

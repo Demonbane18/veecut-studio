@@ -72,7 +72,7 @@ pub(super) fn switch(edit: &mut Edit) -> Result<Report> {
         }
     };
     let plan = match wanted {
-        "speaker" | "turns" => while_recorded(edit, &cameras, &words, plan),
+        "speaker" | "turns" => while_recorded(edit, &cameras, &shown, &words, plan),
         _ => plan,
     };
     let missed = lay(edit, &cameras, &shown, &plan, (from, to))?;
@@ -398,6 +398,7 @@ fn speakers(
 fn while_recorded(
     edit: &Edit,
     cameras: &[Angle],
+    shown: &[Shown],
     words: &[TranscriptWord],
     plan: Vec<(f64, usize)>,
 ) -> Vec<(f64, usize)> {
@@ -407,7 +408,9 @@ fn while_recorded(
             (-camera.offset, long - camera.offset)
         })
         .collect();
-    let end = on.iter().map(|on| on.1).fold(0.0, f64::max);
+    // The rest of the talk is cut out, so no camera has to be on for it.
+    let last = |shot: &Shown| shot.talk + (shot.end - shot.start) * shot.speed;
+    let end = shown.iter().map(last).fold(0.0, f64::max);
     let ends = plan.iter().skip(1).map(|shot| shot.0).chain([end]);
     let shots = plan.iter().zip(ends).map(|(shot, to)| (shot.0, to, shot.1));
     let shown = speaker::recorded(shots.collect(), &on, words);

@@ -390,6 +390,8 @@ mod tests {
         assert_eq!(steps(&rig), 1);
         rig.key(egui::Key::Escape);
         assert!(!rig.studio.services.window_open());
+        // A frame without the dialog.
+        rig.frame(vec![]);
         rig.frame(vec![undo]);
         assert_eq!(steps(&rig), 0);
     }

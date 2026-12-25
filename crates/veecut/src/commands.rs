@@ -2527,34 +2527,18 @@ impl Ctx {
             .to_string_lossy()
             .to_string();
         let mut suffix = String::new();
-        let mut warnings = Vec::new();
+        let mut canvas = p.canvas.clone();
         if let Some(a) = &args.aspect {
-            let c = aspect_of(a)?;
-            let shape = c.aspect_name();
-            suffix = format!("-{}", shape.replace(':', "x"));
-            if (p.canvas.width, p.canvas.height) != (c.width, c.height) {
-                // A copy, changed like asking for that shape changes it: a screen stays whole, faces
-                // and captions keep their place.
-                let scene = Scene {
-                    ws: &self.ws,
-                    project: &p,
-                    file: &dir.join(PROJECT_FILE),
-                    at: 0.0,
-                    selection: &[],
-                };
-                let inputs = Inputs::from([("shape".to_string(), shape)]);
-                let stop = Default::default();
-                let done = actions::run("change_shape", &inputs, &scene, progress, &stop)?;
-                warnings = done.warnings;
-                p = done.project;
-            }
+            let shape = aspect_of(a)?;
+            suffix = format!("-{}", shape.aspect_name().replace(':', "x"));
+            (canvas.width, canvas.height) = (shape.width, shape.height);
         }
         let quality = if args.final_ {
             Quality::Final
         } else {
             Quality::Draft
         };
-        let mut opts = RenderOptions::for_canvas(&p.canvas, quality);
+        let mut opts = RenderOptions::for_canvas(&canvas, quality);
         opts.replace_existing = range.is_none() && (args.final_ || args.out.is_some());
         opts.range = range;
         if range.is_some() {
@@ -2613,6 +2597,23 @@ impl Ctx {
                 "cannot render to {}; choose a file name ending in .mp4, .mov or .mkv",
                 out.display()
             );
+        }
+        let mut warnings = Vec::new();
+        if (p.canvas.width, p.canvas.height) != (canvas.width, canvas.height) {
+            // A copy, changed like asking for that shape changes it: a screen stays whole, faces and
+            // captions keep their place.
+            let scene = Scene {
+                ws: &self.ws,
+                project: &p,
+                file: &dir.join(PROJECT_FILE),
+                at: 0.0,
+                selection: &[],
+            };
+            let inputs = Inputs::from([("shape".to_string(), canvas.aspect_name())]);
+            let stop = Default::default();
+            let done = actions::run("change_shape", &inputs, &scene, progress, &stop)?;
+            warnings = done.warnings;
+            p = done.project;
         }
         let mut last = -1.0;
         let report = render::export(&p, &dir, &out, &opts, &mut |pr| {

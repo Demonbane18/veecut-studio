@@ -1213,6 +1213,14 @@ impl Workspace {
     pub fn open(start: &Path) -> Result<Workspace>;     // walks up to the folder holding .veecut/
     pub fn inbox(&self) -> PathBuf; pub fn outbox(&self) -> PathBuf; pub fn projects(&self) -> PathBuf;
     pub fn create_project(&self, name: &str, kind: VideoKind, canvas: Canvas) -> Result<(PathBuf, Project)>;
+    // The folder of a recipe is no project until it saves one. It holds the lock of `.begun` meanwhile;
+    // take_back removes folders whose program was killed, before the next recipe and after a stopped run.
+    pub fn begin_project(&self, name: &str, kind: VideoKind, canvas: Canvas) -> Result<(Begun, Project)>;
+    pub fn take_back(&self) -> bool;
+    // None: the project of the agent run around this program (`agent::run_project`), else the one saved last.
+    // A name that fits none is answered with the projects that do, or with the newest ten.
+    pub fn resolve_project(&self, selector: Option<&str>) -> Result<PathBuf>;
+    pub fn undos_to(&self, project_dir: &Path, before: &[u8]) -> Result<Option<usize>>; // undos back to that project.json
     // A new folder in projects/ named `name` (default "<name> copy") with the project file and its
     // other files, hidden media folders included; .history, .cache, .veecut, the lock and preview
     // work files stay behind. Asset paths that leave the project folder are rewritten; a project
@@ -1299,7 +1307,7 @@ pub enum Outcome { Finished(std::process::ExitStatus), Stopped }
 pub enum FailureKind { NotInstalled, SignedOut, Limit, ModelUnavailable }
 pub struct Unavailable { pub agent: AgentKind, pub kind: FailureKind, pub message: String } // travels inside anyhow::Error; downcast_ref::<Unavailable>()
 pub struct Selection { pub model: Option<String>, pub effort: Option<String> }
-pub struct Usage { pub input_tokens: u64, pub output_tokens: u64, pub cached_tokens: u64, pub first_request_input_tokens: Option<u64>, pub cost_usd: Option<f64>, pub free_plan_quota: bool, pub turns: Option<u64>, pub context_tokens: Option<u64>, pub context_capacity: Option<u64> }
+pub struct Usage { pub input_tokens: u64, pub output_tokens: u64, pub cached_tokens: u64, pub first_request_input_tokens: Option<u64>, pub cost_usd: Option<f64>, pub free_plan_quota: bool, pub turns: Option<u64>, pub context_tokens: Option<u64>, pub context_capacity: Option<u64>, pub model: Option<String> /* the one that answered, as Claude and ACP agents name it */ }
 pub enum StepKind { Command, Edit, Frame, Read, Render, Search, Tool, Error }
 pub enum PlanState { Pending, InProgress, Done, Cancelled }
 pub struct PlanItem { pub text: String, pub state: PlanState }
@@ -1320,10 +1328,13 @@ pub enum Output {
     Plan(Vec<PlanItem>),
     Switched { to: AgentKind, after: Unavailable }, // run_with_fallback gave up on after.agent; what follows comes from `to`
 }
-pub fn run(ws: &Workspace, kind: AgentKind, prompt: &str, selection: &Selection, stop: &Stop, on_output: &mut dyn FnMut(Output)) -> Result<Outcome>;
-pub fn run_with_fallback(ws: &Workspace, kind: AgentKind, prompt: &str, selection: &Selection, fallback: &[AgentKind], stop: &Stop, on_output: &mut dyn FnMut(Output)) -> Result<Outcome>;
+pub struct Request<'a> { pub prompt: &'a str, pub project: Option<&'a Path> } // From<&str>; the project goes to every command and MCP server of the run
+pub fn run(ws: &Workspace, kind: AgentKind, request: Request<'_>, selection: &Selection, stop: &Stop, on_output: &mut dyn FnMut(Output)) -> Result<Outcome>;
+pub fn run_with_fallback(ws: &Workspace, kind: AgentKind, request: Request<'_>, selection: &Selection, fallback: &[AgentKind], stop: &Stop, on_output: &mut dyn FnMut(Output)) -> Result<Outcome>;
 pub fn sign_in(kind: AgentKind) -> Result<std::process::ExitStatus>; // the CLI's own sign-in in this terminal; AgentKind::sign_in_command() names it
 pub const AGENT_RUN_ENV: &str = "VEECUT_AGENT_RUN"; // set in every agent `run` starts, "mcp" in `veecut mcp` of any other
+pub const AGENT_PROJECT_ENV: &str = "VEECUT_AGENT_PROJECT"; // the folder of the run's project, when it has one
+pub fn run_project() -> Option<PathBuf>;
 pub fn end_with_the_run(server: bool); // called by main: ends this program once the person stopped the run it belongs to
 pub fn in_agent_run() -> bool;       // either of them
 pub fn started_by_veecut() -> bool;  // "1": nobody can answer its questions
@@ -1348,9 +1359,9 @@ impl AgentKind {
 
 Agents run in a separate Unix process group or a Windows Job Object. Stop and CLI Ctrl+C
 terminate that group/job, reap the agent and drain output before reporting Stopped. Studio
-also stops its agent on exit. Unix helpers that deliberately create a new session/group
-escape group termination; ordinary inherited hooks and MCP children remain in the group.
-oh-my-pi and others start each shell command in a group of its own, so `veecut` ends itself: a run
+also stops its agent on exit. Claude Code, oh-my-pi and others start each shell command in a group of
+its own. Stop ends those too: `Group::kill_all` follows the parent list of `ps` from the agent down
+before it kills the group. A `veecut` command whose parent has gone already ends itself: a run
 holds a lock on a small temporary file (`process::Leash`) whose path is the value of
 `VEECUT_AGENT_RUN`, and `end_with_the_run`, which `main` calls for every command but `studio`, waits
 for that lock on a thread. When the run was stopped or failed, or VeeCut is gone, it kills its own
@@ -1362,7 +1373,8 @@ and so do the MCP server's `instructions` and the skill: `do` with the user's ow
 for spoken words (with optional `--occurrence`, and `transcript-search` to list matches), `ops` for
 anything else, with `status --json` and `schema`. Each command in it names the project with `-p`: without that the
 project changed last would change. The prompt also says that new clips of a long recording
-are made with `edit --kind clips --about`, or an agent puts them one after another in the open project. The prompt asks for a short reply and forbids render
+are made with `edit --kind clips --about`, or an agent puts them one after another in the open project,
+and that each command is run by itself: `cd …; veecut … | python` is refused in a run of Claude. The prompt asks for a short reply and forbids render
 or opening a video unless requested. A note can include the playhead, selected item IDs and
 a normalized region. If the user includes a check frame, the prompt gives its project-relative
 PNG path, not the image bytes.
@@ -1437,7 +1449,8 @@ always measures the named agent.
 
 Every agent `run` starts has `VEECUT_AGENT_RUN` set, to the path of the run's file. The `veecut mcp`
 that VeeCut registers for a run of Claude, Codex or an ACP agent has `1`, because some agents pass
-their MCP servers no environment.
+their MCP servers no environment. `VEECUT_AGENT_PROJECT` goes the same two ways. Claude waits up to an
+hour for a command and has no background tasks, monitors or wake-ups, because a `-p` run ends with its turn.
 A `veecut mcp` without it was started by the person's own agent and sets `mcp` for itself, since only
 agents call it. `veecut studio` takes it off: a person sits at the window. With either value:
 
@@ -3134,8 +3147,10 @@ veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE...] 
                                       reports projects, matching project_slugs, drafts, summary and review;
                                       --no-render gives a preview command per timeline instead of a video;
                                       --about makes clips only of moments in which one of the words is said
-veecut status [PROJECT]               kind, length, tracks, items with id, time, volume and mute, style sources, drafts,
-                                      sections, finals, open notes, missing media, and what waits in inbox/ unused;
+veecut status [PROJECT] [--captions]  kind, length, tracks, items with id, time, volume and mute, style sources, drafts,
+                                      sections, finals, open notes, missing media, what waits in inbox/ unused, and
+                                      the other projects; --captions lists the caption pages too, which are most of
+                                      a long edit; --json has no indentation when an agent runs it;
                                       without a project: what waits there and the command to start with
                                       are marked MISSING (`missing` ids in --json)
 veecut add FILE... [--role source|broll|music|sfx|voice|image|logo]
@@ -3166,7 +3181,8 @@ veecut actions [PROJECT]              the same as do --list; with a project the 
                                       it most, then every action for this kind of video
 veecut ops JSON|--file F|-            apply Editor API ops atomically; layout changes also report actual caption bounds,
                                       and a text or picture on a face or a text on another text is named with the op that
-                                      moves it off (covered_faces, covered_texts)
+                                      moves it off (covered_faces, covered_texts); nothing may start behind the end of
+                                      the video, and the answer says when its last seconds have no picture
 veecut schema [OP]                    every op with its fields and types, one line each; OP prints that op's JSON
                                       schema; --json without OP is the full JSON schema
 veecut list KIND                      names to use in an edit with a line about each: transitions, effects,
@@ -3174,7 +3190,7 @@ veecut list KIND                      names to use in an edit with a line about 
 veecut sticker NAME|FILE [--at T] [--for S] [--loop MOVE]
 veecut sticker [--find WORDS]         put a sticker on the video, one undo step, or list the built-in ones; names in
                                       English and Tagalog (MCP: `do` with `add_sticker`)
-veecut undo / veecut redo
+veecut undo / veecut redo [--times N]
 veecut record [--seconds N] [--at T] [--microphone NAME] | --list
                                       a voice-over from the microphone after a count of three; people only,
                                       in a terminal
@@ -3362,6 +3378,9 @@ cover kind/canvas/source identity, exact style changes, kept source ranges, time
 kind-specific edits and caption/mouth geometry. Cue timestamps alone are not word timing.
 Visual truth is disclosed as a detector-derived proxy; missing evidence fails as `check`.
 Every check variant has passing and failing project tests.
+Where faces were found, the pages captions are cut into and the role of a file are not compared, because
+nobody sees them. The picture task looks at what is seen during each sentence, not at the number of clips.
+A trial that another model answered than the one asked for is marked invalid.
 Beats come from `derive::beats`, the list VeeCut cuts on and shows. A sped-up part is wrong when a word of
 the frozen transcript lies in it, not when it is loud. The clips task starts from clips cut to 12 s, and
 its words are those of the whole recording.

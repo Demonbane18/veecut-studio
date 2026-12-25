@@ -83,7 +83,7 @@ These habits keep small models on track, and they work for big ones too.
 - Run one command at a time and read its output before the next one.
 - Add `--json` to commands whose output you need to read.
 - Let recipes and ops do the work. Never run ffmpeg yourself, including for check frames, probes or exports. Use `veecut frame`, `veecut frames`, `veecut render` and `veecut qa`. Do not write scripts or code to edit a video.
-- When you are unsure what the project holds, run `veecut status --json`. It lists the tracks, every item id, the assets, numbered drafts, named finals and open notes. Copy ids from it; never guess them.
+- When you are unsure what the project holds, run `veecut status --json`. It lists the tracks, the item ids, the assets, numbered drafts, named finals, open notes and the other projects. Caption pages are left out; `--captions` adds them with their words. Copy ids from it; never guess them.
 - Commands work on the most recently changed project. With several projects, pass `-p PROJECT` before or after the subcommand: a slug, project folder or `project.json` path. Existing project paths discover their workspace unless `--workspace` is explicit. MCP uses `project` within its server workspace. Neither accepts a project outside the selected workspace.
 - Never edit `project.json` by hand. Use `veecut do`, `veecut cut-phrase` or `veecut ops`, so changes can be checked and undone with `veecut undo` (and `veecut redo`).
 - An op that fails changes nothing. Read the error, fix that one thing and try again.

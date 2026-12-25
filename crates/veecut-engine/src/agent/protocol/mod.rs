@@ -437,6 +437,23 @@ mod tests {
     }
 
     #[test]
+    fn the_model_that_answered_is_the_one_of_the_main_thread() {
+        let message = |id: &str, model: &str, parent: &str| {
+            format!(
+                r#"{{"type":"assistant","parent_tool_use_id":{parent},"message":{{"id":"{id}","model":"{model}","content":[],"usage":{{"input_tokens":5,"output_tokens":2}}}}}}"#
+            )
+        };
+        let (main, helper) = (
+            message("a", "claude-sonnet-5-6", "null"),
+            message("b", "claude-haiku-5-5", r#""toolu_1""#),
+        );
+        let result = r#"{"type":"result","usage":{"input_tokens":9,"output_tokens":9},"total_cost_usd":0.1,"num_turns":2}"#;
+        let usage = last_usage_of(Protocol::Claude, &[&main, &helper, result]);
+        assert_eq!(usage.model.as_deref(), Some("claude-sonnet-5-6"));
+        assert_eq!(last_usage_of(Protocol::Claude, &[result]).model, None);
+    }
+
+    #[test]
     fn first_request_tokens_come_from_the_first_request_only() {
         let first =
             |format, lines: &[&str]| last_usage_of(format, lines).first_request_input_tokens;

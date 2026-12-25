@@ -1328,10 +1328,14 @@ mod output_tests {
         assert!(opencode.contains(&("OPENCODE_DISABLE_CLAUDE_CODE", "1".to_string())));
         assert!(opencode.contains(&("OPENCODE_DISABLE_EXTERNAL_SKILLS", "1".to_string())));
         assert!(opencode.contains(&("OPENCODE_PURE", "1".to_string())));
-        assert_eq!(
-            env(AgentKind::Claude),
-            [("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1".to_string())]
-        );
+        let claude = env(AgentKind::Claude);
+        assert!(claude.contains(&("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1".to_string())));
+        // A first cut takes minutes, and a `-p` run is over before a background task is.
+        assert!(claude.contains(&("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1".to_string())));
+        for limit in ["BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS"] {
+            let (_, ms) = claude.iter().find(|(name, _)| *name == limit).unwrap();
+            assert!(ms.parse::<u64>().unwrap() >= 3_600_000, "{limit} {ms}");
+        }
         assert!(env(AgentKind::Codex).is_empty() && env(AgentKind::Gemini).is_empty());
     }
 

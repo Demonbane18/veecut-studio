@@ -157,7 +157,11 @@ pub(crate) fn between(before: &Project, after: &Project, dir: &Path) -> Changes 
             if was.is_some() && reshaped(before, after) {
                 continue;
             }
-            if news.note(after, track, item, was) {
+            // Black bars and backgrounds are there from the start to the end.
+            let whole = track.kind != TrackKind::Audio
+                && item.start < SAME
+                && item.end() + SAME > length(after);
+            if news.note(after, track, item, was) && !whole {
                 let main = track.kind == TrackKind::Main;
                 let to = if main { &mut clips } else { &mut seen };
                 to.push(shows_at(item, was));
@@ -829,6 +833,13 @@ mod tests {
             .collect();
         assert!(every.len() > 1);
         assert!(line(&edit, &every).1.is_empty());
+        let bars = Op::AddItem {
+            track: edit.tracks[edit.track_of_kind(TrackKind::Overlay).unwrap()]
+                .id
+                .clone(),
+            item: Item::new("bars", 0.0, 12.0, ItemBody::Adjust(Default::default())),
+        };
+        assert!(line(&edit, &[bars]).1.is_empty());
         let bigger = [set("/captions/size", json!(0.06))];
         assert!(line(&edit, &bigger).1.is_empty());
     }

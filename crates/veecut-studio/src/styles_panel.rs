@@ -1783,6 +1783,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_first_cut_shows_the_pictures_the_first_screen_read() {
+        let name = "a_first_cut_shows_the_pictures_the_first_screen_read";
+        if !super::super::isolated(module_path!(), name) {
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let ws = Workspace::init(&home.join("videos")).unwrap();
+        let canvas = veecut_engine::project::Canvas::vertical();
+        let (dir, mut project) = ws.create_project("Trip", VideoKind::Vlog, canvas).unwrap();
+        for name in ["given.png", "found.png"] {
+            std::fs::write(home.join(name), "x").unwrap();
+            project.assets.push(veecut_engine::project::Asset {
+                id: name.into(),
+                path: home.join(name),
+                kind: AssetKind::Image,
+                role: Default::default(),
+                duration: 0.0,
+                width: 9,
+                height: 16,
+                fps: 0.0,
+                has_audio: false,
+            });
+        }
+        let ctx = egui::Context::default();
+        let picture = ctx.load_texture("given", egui::ColorImage::example(), Default::default());
+        let mut services = Services::new(&ws.root);
+        services.know_files(7, &dir, &project, vec![(home.join("given.png"), picture)]);
+        let shows = |name: &str| {
+            let key = egui::Id::unique(PreviewKey::File(7, &home.join(name)));
+            let mut kept = services.library_previews.cache.iter();
+            kept.any(|(known, picture)| *known == key && picture.is_some())
+        };
+        assert!(shows("given.png") && !shows("found.png"));
+    }
+
+    #[test]
     fn section_menu_shows_declared_labels_and_returns_selected_section() {
         let pack = LookPack {
             aspect: Some("1:1".into()),

@@ -310,6 +310,16 @@ fn words_for_a_button_do_what_the_button_does() {
     alone(&mut rig, "duplicate this clip");
     assert_eq!(rig.project().main().items.len(), 3);
 
+    alone(&mut rig, "remove the caption box");
+    assert_eq!(title(&rig), "The captions have no box");
+    let boxed = Op::Set {
+        path: "/captions/boxed".into(),
+        value: json!(true),
+    };
+    assert!(rig.studio.apply(vec![boxed]));
+    alone(&mut rig, "remove the caption box");
+    assert!(!rig.project().captions.boxed);
+
     // What comes after a request waits for it, and stays away when it fails.
     alone(&mut rig, "make it vertical and export it");
     until(&mut rig, "Export", |studio| studio.export.open);

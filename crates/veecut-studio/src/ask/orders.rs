@@ -30,6 +30,8 @@ pub(in crate::app) enum Order {
     Intro,
     /// Clips change places by hand.
     Move,
+    /// The box behind the captions goes.
+    NoBox,
     WhatWorks,
 }
 
@@ -250,6 +252,46 @@ const WAYS: &[Way] = &[
         ],
     ),
     (
+        Order::NoBox,
+        &[
+            "remove",
+            "delete",
+            "hide",
+            "cut",
+            "turn off",
+            "take off",
+            "take away",
+            "get rid of",
+            "no",
+            "without",
+            "alisin",
+            "tanggalin",
+            "burahin",
+            "walang",
+        ],
+        &[
+            "caption",
+            "captions",
+            "subtitle",
+            "subtitles",
+            "text",
+            "words",
+            "box",
+            "boxes",
+            "background",
+            "black",
+            "dark",
+            "behind",
+            "around",
+            "from",
+            "of",
+            "on",
+            "sa",
+            "ng",
+            "likod",
+        ],
+    ),
+    (
         Order::WhatWorks,
         &[
             "help",
@@ -431,10 +473,18 @@ pub(super) fn read(text: &str) -> Option<Order> {
             // "Go to the" is not over yet.
             (Order::Go(_), None) if rest.is_empty() => None,
             (Order::Intro, _) if !rest.iter().any(|word| word == "intro") => None,
+            (Order::NoBox, _) if !names_box(rest) => None,
             (Order::PlayAll, _) if rest.iter().all(|word| word == "video") => Some(Order::Play),
             (order, _) => Some(order),
         }
     })
+}
+
+/// Whether `words` are about the box behind captions, and not all that is behind somebody.
+fn names_box(words: &[String]) -> bool {
+    let has = |wanted: &[&str]| words.iter().any(|word| wanted.contains(&word.as_str()));
+    has(&["box", "boxes"])
+        || has(&["background"]) && has(&["caption", "captions", "subtitle", "subtitles"])
 }
 
 /// The order a longer request ends with, and the words before it: "cut the pauses and export it".
@@ -581,6 +631,7 @@ impl Order {
             Order::AddFiles => "Add files".into(),
             Order::Intro => "Title at the start…".into(),
             Order::Move => "Move clips".into(),
+            Order::NoBox => "Captions without a box".into(),
             Order::WhatWorks => "Everything VeeCut can do".into(),
         }
     }
@@ -602,6 +653,7 @@ impl Order {
             Order::AddFiles => Icon::FOLDER_OPEN,
             Order::Intro => Icon::TEXT_T,
             Order::Move => Icon::SELECTION,
+            Order::NoBox => Icon::CLOSED_CAPTIONING,
             Order::WhatWorks => Icon::LIST,
         }
     }
@@ -748,6 +800,24 @@ impl Studio {
                     "Drag a clip to its new place",
                     "The others make room for it.",
                 );
+            }
+            Order::NoBox => {
+                let doc = self.document.as_ref();
+                let captions = doc.map(|doc| &doc.project.captions);
+                if captions.is_some_and(|captions| captions.boxed) {
+                    let off = Op::Set {
+                        path: "/captions/boxed".into(),
+                        value: json!(false),
+                    };
+                    if self.apply(vec![off]) {
+                        self.say_did("Captions without a box", Command::Undo);
+                    }
+                } else if captions.is_some_and(|captions| captions.mode == CaptionMode::Pills) {
+                    // The color behind some words belongs to the style.
+                    self.open_place(Open::CaptionStyles, ctx);
+                } else {
+                    self.say_here("The captions have no box", "");
+                }
             }
             Order::WhatWorks => self.open_actions(ctx),
         }
@@ -940,6 +1010,8 @@ mod tests {
             ("lagyan mo ng intro", Intro),
             ("add an intro", Intro),
             ("swap clip 1 and clip 2", Move),
+            ("remove the caption box", NoBox),
+            ("alisin mo yung black background ng captions", NoBox),
             ("gawin mo ng 1080p", Export),
             ("make the video HD", Export),
             ("import a video", AddFiles),
@@ -966,6 +1038,8 @@ mod tests {
             "add a video of the moon",
             "record scratch sound",
             "add a title",
+            "remove the captions",
+            "remove the background",
             "add an intro that says Hello",
             "move the captions up",
             "make it 45 seconds",

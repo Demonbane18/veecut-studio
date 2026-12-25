@@ -198,8 +198,11 @@ impl Studio {
             self.row()?,
             Row::Agent | Row::VeeCut | Row::Did | Row::Busy | Row::Waiting
         );
-        // The closest to what was typed goes under the words.
-        let near = matches!(self.row()?, Row::NeedsAgent | Row::Ideas) && !self.near().is_empty();
+        // The closest to what was typed goes under the words, and so do the buttons beside a reason.
+        let known = &self.ask.mind.answer.near;
+        let reason = known.why.is_some() && !known.mistake;
+        let near = matches!(self.row()?, Row::NeedsAgent | Row::Ideas)
+            && (reason || !self.near().is_empty());
         Some(if self.ask.narrow && !simple || near {
             TALL
         } else {

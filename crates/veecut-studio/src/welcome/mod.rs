@@ -7,7 +7,7 @@ use veecut_engine::{
     generate, media,
     recipes::{self, EditReport, EditRequest, ExplainerMotion},
     sfx::Bed,
-    speak::{self, NeedsDownload, Voice},
+    speak::{self, NeedsCredits, NeedsDownload, Voice},
     style::Pace,
     transcribe,
 };
@@ -29,6 +29,20 @@ pub(super) use files::usable;
 use files::{Files, Part};
 use pictures::Pictures;
 pub(super) use projects::{ProjectCard, Thumbnail, on_card, project_cards};
+
+/// What somebody has to agree to before a voice reads the script.
+#[derive(Clone)]
+pub(super) enum VoiceNeed {
+    Download(NeedsDownload),
+    Credits(NeedsCredits),
+}
+
+impl VoiceNeed {
+    fn of(error: &anyhow::Error) -> Option<Self> {
+        let download = error.downcast_ref().cloned().map(Self::Download);
+        download.or_else(|| error.downcast_ref().cloned().map(Self::Credits))
+    }
+}
 
 /// Work on a worker thread that may report progress lines and ends with a result.
 pub(super) struct Job<T> {
@@ -263,8 +277,8 @@ pub(super) struct Start {
     work: Option<run::Work>,
     /// Why the last first cut failed, until the next try.
     error: Option<String>,
-    /// The voice has to be downloaded first.
-    question: Option<NeedsDownload>,
+    /// What the voice needs a yes to first.
+    question: Option<VoiceNeed>,
     more: bool,
     voices_open: bool,
     songs_open: bool,
@@ -426,7 +440,10 @@ impl Start {
 
     /// Why there is no first cut although nothing runs any more.
     pub(super) fn stopped_by(&self) -> Option<String> {
-        let voice = self.question.as_ref().map(ToString::to_string);
+        let voice = self.question.as_ref().map(|need| match need {
+            VoiceNeed::Download(need) => need.to_string(),
+            VoiceNeed::Credits(need) => need.to_string(),
+        });
         self.error.clone().or(voice)
     }
 
@@ -1036,7 +1053,7 @@ mod tests {
         }
         screen.click("Arcade");
         screen.click("Music: Arcade");
-        let request = |screen: &Screen| screen.studio.start.request(VideoKind::Vlog, false).0;
+        let request = |screen: &Screen| screen.studio.start.request(VideoKind::Vlog, None).0;
         assert_eq!(request(&screen).bed, Some(Bed::Arcade));
 
         let trip = screen.studio.workspace.root.join("trip");

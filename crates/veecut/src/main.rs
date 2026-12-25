@@ -174,7 +174,7 @@ enum Command {
     Find(footage_cmd::FindArgs),
     /// Download a found file into footage/ and add it to the project with its licence.
     Fetch(footage_cmd::FetchArgs),
-    /// Generate AI pictures or video with Higgsfield; quote and confirm before spending credits.
+    /// Generate AI pictures, video, songs or sounds with Higgsfield; quote and confirm before spending credits.
     Generate(generate_cmd::GenerateArgs),
     /// The rights table of found files; --credits for the description; --approve after the user checked.
     Sources(footage_cmd::SourcesArgs),
@@ -212,7 +212,7 @@ fn main() -> ExitCode {
         Command::Disconnect { agent } => connect_cmd::disconnect(&agent),
         Command::Sample => Ctx::open(ws).and_then(|c| c.sample(&mut progress)),
         Command::Edit(args) => Ctx::open(ws)
-            .and_then(|c| c.edit(args, &mut progress))
+            .and_then(|c| c.edit_command(args, &mut progress))
             .map_err(speak_cmd::ask_first),
         Command::Status(args) => named(args).and_then(|(c, args)| c.status(args)),
         Command::Transcript(args) => open_project().and_then(|c| c.transcript(args)),
@@ -248,7 +248,7 @@ fn main() -> ExitCode {
         } else {
             open_project()
         }
-        .and_then(|c| c.say(args, &mut progress))
+        .and_then(|c| c.say_command(args, &mut progress))
         .map_err(speak_cmd::ask_first),
         #[cfg(feature = "studio")]
         Command::Record(args) if args.only_lists() => Ok(record_cmd::list()),

@@ -67,7 +67,7 @@ veecut voices
 veecut edit --script inbox/script.txt --voice Ximena --broll inbox/chart.png inbox/demo.mp4
 ```
 
-The script is a text file or the words themselves. A voice needs one download, and VeeCut names the size first; add `--download` to agree. Numbers, dates and pesos are read out, and the captions show exactly what you wrote. The same `--script` makes a documentary with `--kind documentary`. To add a voice-over to an edit you already have, use `veecut say "…" --captions`.
+The script is a text file or the words themselves. A voice needs one download, and VeeCut names the size first; add `--download` to agree. Numbers, dates and pesos are read out, and the captions show exactly what you wrote. The same `--script` makes a documentary with `--kind documentary`. To add a voice-over to an edit you already have, use `veecut say "…" --captions`. Voices, songs and sounds for credits come from [Higgsfield](generate.md), such as `--voice higgsfield:Bella`, with the price first.
 
 Without pictures the words stand large on a background that moves gently for the whole length, in colors that suit what you talk about: green for money, blue for phones and computers, and so on. Add `--find`, or say `veecut do "find pictures"` later (`"hanapan ng pictures"` works too), and VeeCut looks for free pictures of the things you name, in English or Taglish. Each one shows only while its thing is talked about, and the words carry the rest. Searching sends those words to the picture sites, so VeeCut only does it when you ask.
 
@@ -123,7 +123,7 @@ Each file keeps its own licence, recorded in the project. `veecut sources` shows
 
 A final render refuses flagged files you have not approved; drafts still render. Check the file's page and licence, then press **Approve** in Studio's **Media > Credits**, or run `veecut sources --approve ASSET` yourself in a terminal. Approval is yours alone: `--approve` needs an interactive terminal, agent `ops` cannot approve or unflag a source, and the MCP `sources` tool has no approve option.
 
-To make missing pictures instead of finding them, see [Pictures and video with Higgsfield](generate.md).
+To make missing pictures instead of finding them, see [Higgsfield](generate.md).
 
 ## Clip tools
 

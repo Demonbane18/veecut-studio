@@ -26,10 +26,10 @@ const WAIT: Duration = Duration::from_secs(120);
 pub struct GenerateArgs {
     #[command(subcommand)]
     pub command: Option<GenerateCommand>,
-    /// A model ID, or video/picture for VeeCut's defaults.
-    #[arg(value_name = "MODEL|video|picture", required = true)]
+    /// What to make with VeeCut's usual model, or the ID of a model.
+    #[arg(value_name = "picture|video|song|sound|MODEL", required = true)]
     pub model: Option<String>,
-    /// Describe the picture or video to generate.
+    /// Describe what to make.
     #[arg(long, required = true)]
     pub prompt: Option<String>,
     /// Start from a local picture or video. Higgsfield uploads this file, even with --cost.
@@ -44,27 +44,31 @@ pub struct GenerateArgs {
     /// Accept the quoted credit cost without a terminal prompt.
     #[arg(long)]
     pub yes: bool,
-    /// Also place the result on B-roll at --at or the project's end.
+    /// Also put it in the edit: a picture or video on B-roll at --at or the end, a song under the
+    /// whole edit, a sound at --at or the start.
     #[arg(long)]
     pub add: bool,
-    /// B-roll start in seconds; requires --add.
+    /// Where it starts, in seconds; requires --add.
     #[arg(long, requires = "add", value_parser = parse_time)]
     pub at: Option<f64>,
 }
 
 #[derive(Subcommand)]
 pub enum GenerateCommand {
-    /// List available models. Without a filter, lists video and image models.
+    /// List available models. Without a filter, lists all of them.
     Models {
-        #[arg(long, conflicts_with = "image")]
-        video: bool,
         #[arg(long)]
+        video: bool,
+        #[arg(long, conflicts_with = "video")]
         image: bool,
+        /// Songs, sounds and voices.
+        #[arg(long, conflicts_with_all = ["video", "image"])]
+        audio: bool,
     },
     /// Resume a recorded job; downloading and importing do not create another paid job.
     Wait {
         job_id: String,
-        /// Also place the result on B-roll at --at or the project's end.
+        /// Also put it in the edit, as `generate --add` does.
         #[arg(long)]
         add: bool,
         #[arg(long, requires = "add", value_parser = parse_time)]
@@ -103,7 +107,19 @@ pub fn run(
     progress: &mut dyn FnMut(&str),
 ) -> Result<Out> {
     match args.command {
-        Some(GenerateCommand::Models { video, image }) => models(&higgsfield()?, video, image),
+        Some(GenerateCommand::Models {
+            video,
+            image,
+            audio,
+        }) => {
+            let lists: &[Media] = match (video, image, audio) {
+                (true, ..) => &[Media::Video],
+                (_, true, _) => &[Media::Image],
+                (.., true) => &[Media::Song],
+                _ => &[Media::Video, Media::Image, Media::Song],
+            };
+            models(&higgsfield()?, lists)
+        }
         Some(GenerateCommand::Jobs { reconcile }) => {
             let ctx = Ctx::open_project(workspace, project)?;
             let recovered = reconcile_creation(reconcile)?;
@@ -245,18 +261,18 @@ fn media_name(media: Media) -> &'static str {
     match media {
         Media::Video => "video",
         Media::Image => "image",
+        Media::Song => "song",
+        Media::Sound => "sound",
+        Media::Voice => "voice",
     }
 }
 
-fn models(hf: &Higgsfield, video: bool, image: bool) -> Result<Out> {
+fn models(hf: &Higgsfield, lists: &[Media]) -> Result<Out> {
     let mut rows = Vec::new();
     let mut lines = Vec::new();
-    for media in [Media::Video, Media::Image] {
-        if (video && matches!(media, Media::Image)) || (image && matches!(media, Media::Video)) {
-            continue;
-        }
-        let kind = media_name(media);
-        for model in hf.models(media)? {
+    for &list in lists {
+        for (media, model) in hf.listed_with(list)? {
+            let kind = media_name(media);
             lines.push(format!("{}  {kind}  {}", model.id, model.name));
             rows.push(json!({ "id": model.id, "name": model.name, "media": kind }));
         }
@@ -329,22 +345,13 @@ fn create(
     let (media, selected_model) = match model {
         "video" => (Media::Video, None),
         "picture" => (Media::Image, None),
+        "song" => (Media::Song, None),
+        "sound" => (Media::Sound, None),
         model => {
-            let media = if hf
-                .models(Media::Video)?
-                .iter()
-                .any(|entry| entry.id == model)
-            {
-                Media::Video
-            } else if hf
-                .models(Media::Image)?
-                .iter()
-                .any(|entry| entry.id == model)
-            {
-                Media::Image
-            } else {
-                bail!("unknown Higgsfield model {model:?}; run `veecut generate models`");
-            };
+            let known = hf.media_of(model)?;
+            let media = known.with_context(|| {
+                format!("unknown Higgsfield model {model:?}; run `veecut generate models`")
+            })?;
             (media, Some(model))
         }
     };
@@ -361,6 +368,13 @@ fn create(
                 );
             }
         }
+    }
+    if media == Media::Song
+        && let Some((_, project)) = &target
+    {
+        params
+            .entry("duration".into())
+            .or_insert_with(|| generate::song_seconds(project).to_string());
     }
     // An agent may send only a picture or video from this workspace, and what is sent is a copy
     // nothing can swap. Held until the CLI is done with it.
@@ -388,9 +402,11 @@ fn create(
     )?;
     job.project = target.as_ref().map(|(dir, _)| dir.display().to_string());
     if args.add
-        && let Some(at) = args
-            .at
-            .or_else(|| target.as_ref().map(|(_, project)| project.duration()))
+        && let Some(at) = args.at.or_else(|| {
+            target
+                .as_ref()
+                .map(|(_, project)| usual_place(media, project))
+        })
     {
         generate::validate_placement(&job, media, at)?;
     }
@@ -414,13 +430,7 @@ fn create(
             }),
         ));
     }
-    if !confirm(
-        credits,
-        args.yes,
-        std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
-        &mut std::io::stdin().lock(),
-        &mut std::io::stderr().lock(),
-    )? {
+    if !confirm_here(credits, args.yes)? {
         return Ok(Out::new(
             "Cancelled. No job created.",
             json!({ "status": "cancelled", "credits": credits }),
@@ -468,6 +478,27 @@ pub(crate) fn check_agent_may_spend(config: &Config) -> Result<()> {
         "Agents may not spend Higgsfield credits; no job was created. Tell the user the price and ask them to generate it in Studio's Media > Generate or with `veecut generate` in their own terminal. To let agents spend within the limits, they can set agents_may_spend = true under [higgsfield] in {}.",
         Config::path().display()
     )
+}
+
+/// [`confirm`] in the terminal this runs in.
+pub(crate) fn confirm_here(credits: f64, yes: bool) -> Result<bool> {
+    confirm(
+        credits,
+        yes,
+        std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
+        &mut std::io::stdin().lock(),
+        &mut std::io::stderr().lock(),
+    )
+}
+
+/// Where something goes that nobody gave a time: a picture behind the last one, a sound at the
+/// start, because nobody sees or hears past the end.
+fn usual_place(media: Media, project: &Project) -> f64 {
+    if media.is_heard() {
+        0.0
+    } else {
+        project.duration()
+    }
 }
 
 pub(crate) fn confirm(
@@ -527,7 +558,8 @@ fn finish(
             let imported = target
                 .map(|dir| {
                     ws.edit_project(dir, |current| {
-                        let at = add.then(|| at.unwrap_or_else(|| current.duration()));
+                        let place = || usual_place(generated.media, current);
+                        let at = add.then(|| at.unwrap_or_else(place));
                         let asset = generate::import(ws, current, dir, &generated, at)?;
                         Ok((asset, at))
                     })
@@ -548,7 +580,11 @@ fn finish(
             if let Some((asset, placement)) = &imported {
                 text.push_str(&format!("\nImported as {asset}"));
                 if let Some(at) = placement {
-                    text.push_str(&format!("; added to B-roll at {at:.3} s"));
+                    text.push_str(&match generated.media {
+                        Media::Song => "; it plays under the whole edit".into(),
+                        Media::Sound | Media::Voice => format!("; it plays at {at:.3} s"),
+                        _ => format!("; added to B-roll at {at:.3} s"),
+                    });
                 }
                 text.push('.');
             } else {
@@ -628,14 +664,16 @@ mod tests {
             parse(&["veecut", "generate", "models", "--image"]).command,
             Some(GenerateCommand::Models {
                 image: true,
-                video: false
+                video: false,
+                audio: false,
             })
         ));
         assert!(matches!(
             parse(&["veecut", "generate", "models", "--video"]).command,
             Some(GenerateCommand::Models {
                 video: true,
-                image: false
+                image: false,
+                audio: false,
             })
         ));
         assert!(matches!(

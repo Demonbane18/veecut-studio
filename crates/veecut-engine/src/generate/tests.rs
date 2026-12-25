@@ -325,6 +325,102 @@ fn generated_sources_import_once_and_do_not_need_rights_approval() {
     footage::check_final(&project).unwrap();
 }
 
+/// A second of sound with where it came from, as a finished job leaves it.
+fn made(ws: &Workspace, id: &str, media: Media, title: &str) -> Generated {
+    fs::create_dir_all(ws.footage()).unwrap();
+    let path = ws.footage().join(format!("higgsfield-{id}.wav"));
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 8_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut wav = hound::WavWriter::create(&path, spec).unwrap();
+    for i in 0..24_000 {
+        wav.write_sample(((i as f32 * 0.2).sin() * 9_000.0) as i16)
+            .unwrap();
+    }
+    wav.finalize().unwrap();
+    let source = Source {
+        provider: "higgsfield".into(),
+        title: title.into(),
+        ..Source::default()
+    };
+    let beside = footage::sidecar_path(&path);
+    fs::write(beside, serde_json::to_vec(&source).unwrap()).unwrap();
+    Generated {
+        path,
+        job_id: id.into(),
+        credits: 1.0,
+        media,
+    }
+}
+
+#[test]
+fn a_song_plays_under_the_whole_edit_and_a_sound_where_it_was_asked_for() {
+    use crate::project::{Item, TrackKind, VideoKind};
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = Workspace {
+        root: tmp.path().into(),
+    };
+    let dir = ws.root.join("projects/heard");
+    fs::create_dir_all(&dir).unwrap();
+    let mut project = Project::new("heard", VideoKind::Vlog, Canvas::vertical());
+    assert_eq!(song_seconds(&project), 30.0);
+    let title = serde_json::json!({"op": "add_text", "text": "Hi", "start": 0.0, "duration": 7.2});
+    ops::apply(&mut project, &serde_json::from_value(title).unwrap()).unwrap();
+    assert_eq!(song_seconds(&project), 8.0);
+
+    let song = made(&ws, "song", Media::Song, "A calm song (AI-generated)");
+    // Without a time it only is a file of the project.
+    import(&ws, &mut project, &dir, &song, None).unwrap();
+    let heard = |project: &Project| -> Vec<(AssetRole, f64, f64)> {
+        let tracks = project.tracks.iter();
+        let items = tracks
+            .filter(|track| track.kind == TrackKind::Audio)
+            .flat_map(|track| &track.items);
+        let role = |item: &Item| project.asset(&item.clip().unwrap().asset).unwrap().role;
+        items
+            .map(|item| (role(item), item.start, item.end()))
+            .collect()
+    };
+    assert!(heard(&project).is_empty());
+    import(&ws, &mut project, &dir, &song, Some(4.0)).unwrap();
+    let laid = heard(&project);
+    assert!(laid.iter().all(|(role, ..)| *role == AssetRole::Music));
+    assert_eq!(laid[0].1, 0.0);
+    assert!((laid.last().unwrap().2 - 7.2).abs() < 0.1, "{laid:?}");
+
+    let door = made(&ws, "door", Media::Sound, "a door creaks (AI-generated)");
+    let id = import(&ws, &mut project, &dir, &door, Some(4.0)).unwrap();
+    let sound = heard(&project)
+        .into_iter()
+        .find(|(role, ..)| *role == AssetRole::Sfx);
+    assert_eq!(sound.unwrap().1, 4.0);
+    assert_eq!(project.sources[&id].title, "a door creaks (AI-generated)");
+}
+
+#[test]
+fn higgsfields_one_word_for_sound_is_told_apart_by_the_model() {
+    for (kind, model, made) in [
+        ("audio", "elevenlabs_music_v2_5", Some(Media::Song)),
+        ("audio", "sonilo_music", Some(Media::Song)),
+        ("audio", "mirelo_text_to_sfx_2", Some(Media::Sound)),
+        ("audio", "text2speech_v2", Some(Media::Voice)),
+        ("image", "gpt_image_2_6", Some(Media::Image)),
+        ("3d", "some_mesh", None),
+    ] {
+        assert_eq!(Media::of(kind, model), made, "{model}");
+    }
+    for media in [Media::Song, Media::Sound, Media::Voice] {
+        assert_eq!(Media::of("audio", media.usual_model()), Some(media));
+        assert!(media.is_heard() && MediaKind::from(media).is_audio());
+    }
+    assert_eq!(first_words("a door"), "a door");
+    let long = first_words("a happy song about my cat who sleeps all day on the keyboard");
+    assert_eq!(long, "a happy song about my cat who sleeps all…");
+}
+
 #[test]
 fn config_keeps_fractional_credit_limits_and_defaults() {
     let config: config::Config = toml::from_str("").unwrap();
@@ -435,8 +531,21 @@ case "$1 $2" in
     test -z "$TEST_API_KEY$TEST_TOKEN$TEST_SECRET$TEST_PASSWORD" || exit 1
     test "$HIGGSFIELD_TEST_TOKEN" = allowed || exit 1
     printf '%s\n' '{"credits":4061.35,"subscription_plan_type":"ultra","email":"owner@example.test"}' ;;
-  'model list') printf '%s\n' '[{"job_type":"gpt_image_2_6","display_name":"GPT Image 2.6","type":"image"},{"job_type":"seedance_2_5","display_name":"Seedance 2.5","type":"video"}]' ;;
+  'model list')
+    if test "$3" = --audio; then
+      printf '%s\n' '[{"job_type":"elevenlabs_music_v2_5","display_name":"Music"},{"job_type":"mirelo_text_to_sfx_2","display_name":"SFX"},{"job_type":"text2speech_v2","display_name":"Speech"}]'
+      exit 0
+    fi
+    printf '%s\n' '[{"job_type":"gpt_image_2_6","display_name":"GPT Image 2.6","type":"image"},{"job_type":"seedance_2_5","display_name":"Seedance 2.5","type":"video"}]' ;;
   'model get')
+    case "$3" in
+      *music*)
+        printf '%s\n' '{"display_name":"Music","type":"audio","params":[{"name":"prompt","type":"string","required":true},{"name":"duration","type":"number","required":true},{"name":"force_instrumental","type":"boolean","default":false},{"name":"lyrics","type":"string|null"},{"name":"batch_size","type":"integer","default":1}]}'
+        exit 0 ;;
+      *sfx*)
+        printf '%s\n' '{"display_name":"SFX","type":"audio","params":[{"name":"prompt","type":"string","required":true},{"name":"duration","type":"number","required":true},{"name":"num_variants","type":"integer","default":1}]}'
+        exit 0 ;;
+    esac
     if test "$3" = seedance_2_5; then
       printf '%s\n' '{"display_name":"Seedance 2.5","type":"video","params":[{"name":"prompt","type":"string","required":true},{"name":"draft","type":"boolean"},{"name":"duration","type":"integer"},{"name":"resolution","type":"string"},{"name":"mode","type":"string"},{"name":"start_image","type":"object|null"},{"name":"aspect_ratio","type":"string","enum":["9:16","16:9","3:4","1:1"]}]}'
     else
@@ -446,6 +555,7 @@ case "$1 $2" in
   'generate create')
     printf '%s\n' created >> "$HIGGSFIELD_TEST_WS/created"
     if test "$HIGGSFIELD_TEST_CASE" = lost; then echo 'Error: request failed (no response received)' >&2; exit 1; fi
+    if test "$HIGGSFIELD_TEST_CASE" = heard; then echo 'Error: Higgsfield API request failed.' >&2; exit 1; fi
     printf '%s\n' '["fake-job-1"]' ;;
   'generate wait')
     test -s "$HIGGSFIELD_TEST_WS/.veecut/higgsfield-jobs.json" || exit 1
@@ -463,6 +573,15 @@ case "$1 $2" in
       exit 0
     fi
     printf '%s\n' '{"id":"fake-job-1","status":"running"}' ;;
+  'voices list')
+    echo asked >> "$HIGGSFIELD_TEST_WS/voices"
+    case $(($(wc -l < "$HIGGSFIELD_TEST_WS/voices"))) in
+      1) echo 'Error: Higgsfield API request failed.' >&2; exit 1 ;;
+      2) printf '%s\n' '{"items":[{"id":"v-1","name":"Grady","voice_type":"preset"}],"cursor":"next","total":2}' ;;
+      3) test "$6" = next || exit 1
+         printf '%s\n' '{"items":[{"id":"v-2","name":"Mine","voice_type":"element"}],"cursor":null,"total":2}' ;;
+      *) echo 'Error: Higgsfield API request failed.' >&2; exit 1 ;;
+    esac ;;
   'generate list') cat "$HIGGSFIELD_TEST_WS/list.json" ;;
   *) echo 'Error: unexpected fake command' >&2; exit 1;;
 esac
@@ -515,6 +634,12 @@ fn fake_cli_readiness_mapping_and_filtered_environment() {
 fn fake_cli_asks_again_when_a_try_is_lost_but_creates_once() {
     subprocess("lost");
     subprocess("offline");
+}
+
+#[cfg(unix)]
+#[test]
+fn fake_cli_makes_songs_and_sounds_and_asks_a_failed_question_once_more() {
+    subprocess("heard");
 }
 
 #[cfg(unix)]
@@ -638,6 +763,52 @@ fn fake_cli_process() {
             assert_eq!(prepared.params["aspect_ratio"], "3:4");
             assert_eq!(prepared.params["draft"], "true");
             assert_eq!(prepared.params["duration"], "5");
+        }
+        "heard" => {
+            let given = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+                let own = |(a, b): &(&str, &str)| (a.to_string(), b.to_string());
+                pairs.iter().map(own).collect()
+            };
+            let prepared =
+                |media, params| prepare_job(&hf, media, None, "rain", None, given(params), None);
+            // Nobody sings under a video unless somebody asks for it.
+            let song = prepared(Media::Song, &[("duration", "12")]).unwrap();
+            assert_eq!(song.model, SONG_MODEL);
+            let quiet = [("duration", "12"), ("force_instrumental", "true")];
+            assert_eq!(song.params, given(&quiet));
+            let sung = [("duration", "12"), ("lyrics", "la la")];
+            let song = prepared(Media::Song, &sung).unwrap();
+            assert_eq!(song.params, given(&sung));
+            let sound = prepared(Media::Sound, &[]).unwrap();
+            assert_eq!(sound.model, SOUND_MODEL);
+            assert_eq!(sound.params, given(&[("duration", "3")]));
+            let two = prepared(Media::Sound, &[("num_variants", "2")]).unwrap_err();
+            assert!(two.to_string().contains("one result"), "{two:#}");
+            assert_eq!(hf.media_of(SOUND_MODEL).unwrap(), Some(Media::Sound));
+            assert_eq!(hf.media_of("nothing").unwrap(), None);
+            assert_eq!(hf.models(Media::Song).unwrap().len(), 1);
+
+            let voices = hf.voices().unwrap();
+            let names: Vec<&str> = voices.iter().map(|voice| &*voice.name).collect();
+            assert_eq!(names, ["Grady", "Mine"], "every page, after one failure");
+            // The next question fails for good: twice more, and no more.
+            let error = hf.voices().unwrap_err().to_string();
+            assert!(error.contains("Try again in a minute"), "{error}");
+            let asked = fs::read_to_string(ws.root.join("voices")).unwrap();
+            assert_eq!(asked.lines().count(), 3 + 3);
+
+            // What spends is never asked again, whatever the answer.
+            let limits = Limits {
+                per_job: 40.0,
+                per_day: 200.0,
+            };
+            let (wait, stop) = (Duration::ZERO, Stop::default());
+            let error =
+                generate(&ws, &hf, &sound, 0.75, &limits, wait, &stop, &mut |_| {}).unwrap_err();
+            assert!(error.to_string().contains("failed"), "{error:#}");
+            let created = fs::read_to_string(ws.root.join("created")).unwrap();
+            assert_eq!(created.lines().count(), 1);
+            assert!(has_pending_creation(), "it may have been made");
         }
         "limits" => {
             for (accepted, limits, expected) in [
@@ -942,6 +1113,42 @@ fn fake_cli_process() {
             assert!(reconcile(&hf, None).is_err());
             assert!(marker.exists());
             assert_eq!(spent_today(&home), 1.5);
+            // Higgsfield's list says by itself that nothing was made, once it surely would show
+            // it. A job for the same words shortly before, by another clock, is not explained.
+            let now = Utc::now();
+            let mut lost = PendingCreation {
+                creation_id: String::new(),
+                workspace: ws.root.clone(),
+                job: job.clone(),
+                credits: 0.75,
+                created_at: (now - chrono::Duration::seconds(30)).to_rfc3339(),
+                media: Media::Image,
+                display_name: "GPT Image 2.6".into(),
+                job_ids: vec![],
+            };
+            let mut other = row("somebody-elses");
+            other["params"]["prompt"] = "a lighthouse".into();
+            let put = |lost: &PendingCreation, rows: &[Value]| {
+                fs::write(&marker, serde_json::to_vec(lost).unwrap()).unwrap();
+                fs::write(&listing, serde_json::to_vec(rows).unwrap()).unwrap();
+            };
+            put(&lost, &[other.clone()]);
+            let early = reconcile(&hf, None).unwrap_err().to_string();
+            assert!(early.contains("in two minutes"), "{early}");
+            lost.created_at = (now - chrono::Duration::minutes(3)).to_rfc3339();
+            let mut before = row("by-another-clock");
+            before["created_at"] = (now - chrono::Duration::minutes(5)).to_rfc3339().into();
+            put(&lost, &[other.clone(), before]);
+            assert!(reconcile(&hf, None).is_err() && marker.exists());
+            put(&lost, &vec![other.clone(); LISTED]);
+            assert!(reconcile(&hf, None).is_err(), "the list ends too early");
+            let mut known = row("candidate-b");
+            known["created_at"] = (now - chrono::Duration::minutes(5)).to_rfc3339().into();
+            put(&lost, &[other, known]);
+            assert!(reconcile(&hf, None).unwrap().is_empty());
+            assert!(!marker.exists());
+            assert_eq!(spent_today(&home), 1.5);
+            fs::write(&marker, serde_json::to_vec(&mismatch).unwrap()).unwrap();
             // The human can clear a known-no-job marker even while the list is unavailable.
             fs::write(&listing, "not json").unwrap();
             let review = recovery_candidates(&hf).unwrap().unwrap();

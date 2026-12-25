@@ -63,6 +63,8 @@ fn section_input(description: &str) -> Value {
 enum GenerateMedia {
     Video,
     Image,
+    Song,
+    Sound,
 }
 
 impl From<GenerateMedia> for Media {
@@ -70,13 +72,15 @@ impl From<GenerateMedia> for Media {
         match media {
             GenerateMedia::Video => Self::Video,
             GenerateMedia::Image => Self::Image,
+            GenerateMedia::Song => Self::Song,
+            GenerateMedia::Sound => Self::Sound,
         }
     }
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct GenerateModelsArgs {
-    /// Which models to list: video or image.
+    /// Which models to list: video, image, song or sound.
     media: GenerateMedia,
     /// Also return this model's parameter schema. Must belong to the requested media.
     model: Option<String>,
@@ -84,16 +88,20 @@ struct GenerateModelsArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct GenerateQuoteArgs {
-    /// Generate an image or a video. Prefer pictures with VeeCut motion to costly video.
+    /// Generate an image, a video, a song or a sound effect. Prefer pictures with VeeCut motion to
+    /// costly video, and the free music and sounds of VeeCut unless the user wants more.
     media: GenerateMedia,
     prompt: String,
-    /// Omit for gpt_image_2_6 (image) or Seedance 2.5 draft, 5 seconds, 720p (video).
+    /// Omit for gpt_image_2_6 (image), Seedance 2.5 draft, 5 seconds, 720p (video),
+    /// elevenlabs_music_v2_5 without singing, as long as the edit (song), or
+    /// mirelo_text_to_sfx_2, 3 seconds (sound).
     model: Option<String>,
     /// Workspace-relative or absolute picture/video path inside this workspace, including
     /// symlink targets. Uploaded to Higgsfield even for a quote; ask the user first.
     start_image: Option<PathBuf>,
     /// Scalar model parameters as strings. No media flags, upload lists, paths or @files;
-    /// start_image is the only upload input. Use generate_models with model for its schema.
+    /// start_image is the only upload input. Use generate_models with model for its schema. For
+    /// a song: duration in seconds, force_instrumental=false for singing, lyrics.
     #[serde(default)]
     params: BTreeMap<String, String>,
     #[serde(flatten)]
@@ -191,7 +199,8 @@ struct GenerateArgs {
     /// Import into the selected/current project's Files. Omit at to import without placement.
     #[serde(default)]
     add_to_project: bool,
-    /// Also place on B-roll at these timeline seconds, 0 <= at < 86400. Requires
+    /// Also put it in the edit at these timeline seconds, 0 <= at < 86400: a picture or video on
+    /// B-roll, a sound on its own track, a song under the whole edit whatever the time. Requires
     /// add_to_project=true; the generated clip must also end within 24 hours.
     #[schemars(range(min = 0))]
     at: Option<f64>,
@@ -207,7 +216,8 @@ struct GenerateWaitArgs {
     /// Import the finished result into Files. Does not create or charge for another job.
     #[serde(default)]
     add_to_project: bool,
-    /// Also place on B-roll at these timeline seconds, 0 <= at < 86400. Requires
+    /// Also put it in the edit at these timeline seconds, 0 <= at < 86400: a picture or video on
+    /// B-roll, a sound on its own track, a song under the whole edit whatever the time. Requires
     /// add_to_project=true; the generated clip must also end within 24 hours.
     #[schemars(range(min = 0))]
     at: Option<f64>,
@@ -315,12 +325,12 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "voices",
-                description: "The voices that can speak a script: name, how it sounds, languages (most speak Filipino and English), and state. ready speaks now, offline and free. download needs one download of that many bytes, which only the person can agree to. needs_key needs the person's own key. Gemini and ElevenLabs voices send the script to those companies and may charge the person, so use one only when they ask for it. credit is what a published video owes the maker.",
+                description: "The voices that can speak a script: name, how it sounds, languages (most speak Filipino and English), and state. ready speaks now, offline and free. download needs one download of that many bytes, which only the person can agree to. needs_key needs the person's own key. Gemini and ElevenLabs voices send the script to those companies and may charge the person, so use one only when they ask for it. higgsfield has the names of more voices when it is connected: they get the script and cost credits, so use one only when the person asks for it, as voice=\"higgsfield:NAME\". credit is what a published video owes the maker.",
                 schema: json!({ "type": "object", "properties": {} }),
             },
             Tool {
                 name: "say",
-                description: "Speak text with a voice from voices and add it to the project as a voice-over, one undo step. Write it the way it should be said; numbers, dates and pesos are read out by themselves, and an empty line is a longer pause. captions=true adds captions in its exact words. at is the start in seconds (default: after the last voice-over). If the voice still needs a download, this stops and names the size: ask the person, and only after their yes call it again with download=true. Returns the clip id, start, length, and in review the sentences a person should listen to. You cannot hear it, so never say how it sounds.",
+                description: "Speak text with a voice from voices and add it to the project as a voice-over, one undo step. Write it the way it should be said; numbers, dates and pesos are read out by themselves, and an empty line is a longer pause. captions=true adds captions in its exact words. at is the start in seconds (default: after the last voice-over). If the voice still needs a download, this stops and names the size: ask the person, and only after their yes call it again with download=true. A voice of Higgsfield stops the same way with its price: ask, and after their yes call it again with that number as credits, which works only where the user lets agents spend. Returns the clip id, start, length, and in review the sentences a person should listen to. You cannot hear it, so never say how it sounds.",
                 schema: input_schema::<crate::speak_cmd::SayArgs>(),
             },
             Tool {
@@ -404,17 +414,17 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "generate_models",
-                description: "List Higgsfield models for media=image or video. With model, also return that model's parameter schema. No generation, upload or credit spend.",
+                description: "List Higgsfield models for media=image, video, song or sound. With model, also return that model's parameter schema. No generation, upload or credit spend.",
                 schema: input_schema::<GenerateModelsArgs>(),
             },
             Tool {
                 name: "generate_quote",
-                description: "Quote Higgsfield image/video generation without creating a job. Returns credits and resolved model/params. Tell the human the price and get approval before generate. IMPORTANT: start_image is uploaded to Higgsfield even for a quote; ask before sending it. Only picture/video files confined to this workspace are accepted.",
+                description: "Quote what Higgsfield asks for a picture, a video, a song or a sound without creating a job. Returns credits and resolved model/params. Tell the human the price and get approval before generate. IMPORTANT: start_image is uploaded to Higgsfield even for a quote; ask before sending it. Only picture/video files confined to this workspace are accepted.",
                 schema: input_schema::<GenerateQuoteArgs>(),
             },
             Tool {
                 name: "generate",
-                description: "Create AI-generated media with Higgsfield after the human approves generate_quote's price. Refused unless the user lets agents spend (agents_may_spend in higgsfield_status). credits is required and checked against a fresh quote and spending limits. start_image is uploaded to Higgsfield: obtain upload permission first. Returns status=done with path/credits/media, or running with job_id. add_to_project imports into Files; at also places on B-roll. Integer wait_seconds defaults to 120, range 1..600.",
+                description: "Create AI-generated media with Higgsfield after the human approves generate_quote's price. Refused unless the user lets agents spend (agents_may_spend in higgsfield_status). credits is required and checked against a fresh quote and spending limits. start_image is uploaded to Higgsfield: obtain upload permission first. Returns status=done with path/credits/media, or running with job_id. add_to_project imports into Files; at also puts it in the edit. Integer wait_seconds defaults to 120, range 1..600.",
                 schema: {
                     let mut schema = input_schema::<GenerateArgs>();
                     schema["properties"]["at"]["exclusiveMaximum"] = json!(86_400);
@@ -574,13 +584,22 @@ fn generation_job(
     start_image: Option<PathBuf>,
     project: Option<&(PathBuf, Project)>,
 ) -> Result<Job> {
+    let media: Media = args.media.into();
+    let mut params = args.params;
+    if media == Media::Song
+        && let Some((_, project)) = project
+    {
+        params
+            .entry("duration".into())
+            .or_insert_with(|| generate::song_seconds(project).to_string());
+    }
     let mut job = generate::prepare_job(
         hf,
-        args.media.into(),
+        media,
         args.model.as_deref(),
         &args.prompt,
         start_image,
-        args.params,
+        params,
         project.map(|(_, project)| &project.canvas),
     )?;
     job.project = project.map(|(dir, _)| dir.display().to_string());
@@ -647,7 +666,11 @@ fn generation_result(
                 generated.credits,
                 generated.job_id,
                 match &asset {
-                    Some(asset) if at.is_some() => format!(" Added {asset} to B-roll."),
+                    Some(asset) if at.is_some() => match generated.media {
+                        Media::Song => format!(" {asset} plays under the whole edit."),
+                        Media::Sound => format!(" Added {asset} as a sound."),
+                        _ => format!(" Added {asset} to B-roll."),
+                    },
                     Some(asset) => format!(" Imported {asset} into Files."),
                     None => String::new(),
                 }

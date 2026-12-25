@@ -5,6 +5,7 @@ use veecut_engine::speak::Sample;
 
 use super::{pictures::Price, *};
 use crate::app::browse::audio::{heard, player::Heard};
+use crate::generate_panel::price_words;
 use crate::icons::{self, Icon};
 
 const WIDTH: f32 = 720.0;
@@ -333,7 +334,7 @@ impl Studio {
                 let keys = ui.ctx().format_shortcut(&MAKE);
                 let key = ready && ui.input_mut(|input| input.consume_shortcut(&MAKE));
                 if kit::tip(make, "Make a first cut", &keys).clicked() || key {
-                    self.make_first_cut(false);
+                    self.make_first_cut(None);
                 }
                 // By hand, whatever is there goes on the timeline as it is.
                 let (hand, tip) = if self.start.files.list.is_empty() {
@@ -853,16 +854,29 @@ impl Studio {
         let Some(need) = &self.start.question else {
             return;
         };
-        let (size, voice) = (speak::size(need.bytes), need.voice.clone());
-        let title = format!("Download {voice}'s voice?");
+        let need = need.clone();
+        let (title, words, icon, yes) = match &need {
+            VoiceNeed::Download(need) => (
+                format!("Download {}'s voice?", need.voice),
+                format!(
+                    "{}, once. After that it works without internet, for free.",
+                    speak::size(need.bytes)
+                ),
+                Icon::DOWNLOAD_SIMPLE,
+                "Download".to_owned(),
+            ),
+            VoiceNeed::Credits(need) => (
+                format!("Have {} read it?", need.voice),
+                "It uses credits of your Higgsfield account. The same words cost nothing more later."
+                    .into(),
+                Icon::COINS,
+                format!("Read it, {}", price_words(need.credits)),
+            ),
+        };
         let answer = kit::dialog(ctx, &title, 380.0, |ui| {
-            ui.label(format!(
-                "{size}, once. After that it works without internet, for free."
-            ));
+            ui.label(words);
             kit::buttons(ui, |ui| {
-                let yes = ui
-                    .add(kit::filled((Icon::DOWNLOAD_SIMPLE, "Download")))
-                    .clicked();
+                let yes = ui.add(kit::filled((icon, yes))).clicked();
                 let no = ui.add(kit::quiet("Not now")).clicked();
                 if yes { Some(true) } else { no.then_some(false) }
             })
@@ -870,7 +884,7 @@ impl Studio {
         match answer.inner.or(answer.close.then_some(false)) {
             Some(true) => {
                 self.start.question = None;
-                self.make_first_cut(true);
+                self.make_first_cut(Some(need));
             }
             Some(false) => self.start.question = None,
             None => {}
@@ -903,7 +917,8 @@ pub(super) fn about_voice(voice: &Voice) -> Option<String> {
     Some(match voice.state {
         speak::State::NeedsKey { .. } => return None,
         // Up front, where a narrow list does not cut it off.
-        _ if voice.engine.key().is_some() => {
+        _ if voice.engine == speak::Engine::Higgsfield => "Higgsfield, costs credits".into(),
+        _ if !voice.engine.is_free() => {
             format!("{:?}, may cost. {about}", voice.engine)
         }
         _ => about.to_owned(),

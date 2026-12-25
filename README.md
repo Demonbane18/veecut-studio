@@ -123,7 +123,7 @@ Check an experimental draft more closely. [Kinds of video](docs/recipes.md) says
 | [Work with a coding agent](docs/agents.md) | Connecting, limits, free models, `veecut agent`, cutting a phrase |
 | [Kinds of video](docs/recipes.md) | The recipes, the terminal, found footage and rights, cut-outs, sounds |
 | [Styles and skills](docs/styles.md) | Built-in styles, your own mixes, add-on skills, the skills catalog |
-| [Pictures and video with Higgsfield](docs/generate.md) | Paid generation, prices, limits |
+| [Higgsfield](docs/generate.md) | Paid pictures, video, voices, songs and sounds; prices, limits |
 | [Privacy](docs/privacy.md) | What leaves your computer, and when |
 | [Why VeeCut](docs/why.md) | How it compares, and what it does not do yet |
 | [Agents in a workspace](docs/harnesses.md) | Which agent reads which file, and what was verified |

@@ -19,7 +19,7 @@ use crate::{
 
 #[path = "generate_form.rs"]
 mod form;
-pub(crate) use form::Paint;
+pub(crate) use form::{Paint, price_words};
 
 /// What the account needs, with or without an open project.
 pub(crate) enum Account {
@@ -140,7 +140,7 @@ impl Default for GeneratePanel {
             check_due: false,
             models_due: false,
             media: Media::Image,
-            model: default_model(Media::Image).into(),
+            model: Media::Image.usual_model().into(),
             models: Vec::new(),
             params: Vec::new(),
             prompt: String::new(),
@@ -170,13 +170,6 @@ impl Default for GeneratePanel {
             shape: [0, 0],
             footer: 60.0,
         }
-    }
-}
-
-pub(crate) fn default_model(media: Media) -> &'static str {
-    match media {
-        Media::Image => "gpt_image_2_6",
-        Media::Video => "seedance_2_5",
     }
 }
 

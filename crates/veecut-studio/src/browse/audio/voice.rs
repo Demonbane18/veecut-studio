@@ -1,5 +1,7 @@
-//! A voice that reads what is typed: the words, whose voice, how fast, and captions that fit.
+//! A voice that reads what is typed: the words, whose voice, how fast, and captions that fit. One
+//! of Higgsfield says its price before it reads.
 use super::*;
+use crate::{generate_panel::price_words, services::Card};
 use veecut_engine::speak::{self, Engine, Speak, State};
 
 /// The seconds a voice needs for a word, about.
@@ -7,6 +9,9 @@ const WORD: f64 = 0.38;
 
 /// The height the words take at most.
 const LONGEST: f32 = 128.0;
+
+/// As many voices of Higgsfield show before somebody wants them all.
+const FIRST: usize = 5;
 
 pub(in crate::app) struct Voice {
     text: String,
@@ -23,6 +28,14 @@ pub(in crate::app) struct Voice {
     /// Sentences of the last one that a person should listen to.
     pub review: Vec<String>,
     pub(super) own: Option<own::Own>,
+    /// All voices of Higgsfield show.
+    theirs_open: bool,
+    /// A request was about them, so the list goes there once they are in it.
+    to_theirs: bool,
+    /// Asks Higgsfield which voices it has, once.
+    asked: Option<Job<()>>,
+    /// The credits for some words in a voice, by both. None in it: it costs nothing.
+    price: Option<([String; 2], Job<Option<f64>>)>,
 }
 
 impl Default for Voice {
@@ -38,6 +51,10 @@ impl Default for Voice {
             asking: None,
             review: Vec::new(),
             own: None,
+            theirs_open: false,
+            to_theirs: false,
+            asked: None,
+            price: None,
         }
     }
 }
@@ -58,7 +75,32 @@ impl Voice {
     }
 
     pub(super) fn ready(&self) -> bool {
-        self.list.is_some()
+        let priced = self.price.as_ref();
+        self.list.is_some() && priced.is_none_or(|(_, job)| job.result.is_some())
+    }
+
+    pub(super) fn poll(&mut self) {
+        if let Some((_, job)) = &mut self.price {
+            job.poll();
+        }
+        if let Some(asked) = &mut self.asked
+            && asked.result.is_none()
+        {
+            asked.poll();
+            if asked.result.is_some() {
+                self.refresh();
+            }
+        }
+    }
+
+    /// Puts words and a voice in, which a request named.
+    pub(in crate::app) fn prepare(&mut self, words: String, voice: Option<String>) {
+        if !words.is_empty() {
+            self.text = words;
+        }
+        self.chosen = voice.or(self.chosen.take());
+        (self.theirs_open, self.to_theirs) = (true, true);
+        self.refresh();
     }
 
     pub(super) fn type_in(&mut self, words: String) {
@@ -85,6 +127,9 @@ impl Voice {
         let language = self.language();
         let fresh = |list: &List| list.language == language && list.at.elapsed() < STALE;
         if !self.list.as_ref().is_some_and(fresh) {
+            if self.asked.is_none() && speak::voices_are_old() {
+                self.asked = Some(Job::spawn(|_| speak::refresh_voices()));
+            }
             let mut voices = speak::voices_in(language);
             // Voices of other companies are there for people who gave their key.
             voices.retain(|voice| !matches!(voice.state, State::NeedsKey { .. }));
@@ -113,6 +158,7 @@ fn sent_to(engine: Engine) -> Option<&'static str> {
     match engine {
         Engine::Gemini => Some("Your words go to Google, which may charge you."),
         Engine::ElevenLabs => Some("Your words go to ElevenLabs, which may charge you."),
+        Engine::Higgsfield => Some("Your words go to Higgsfield, also to say the price."),
         Engine::Phonon | Engine::Zonos => None,
     }
 }
@@ -221,8 +267,30 @@ impl Studio {
             });
         });
         let mut pick = None;
+        let connected = self.services.higgsfield_connected();
+        let own = &mut self.browse.audio.voice;
+        let theirs = |voice: &speak::Voice| voice.engine == Engine::Higgsfield;
+        let first = voices.iter().position(theirs).unwrap_or(voices.len());
+        let count = voices.len() - first;
+        let (mut connect, mut all) = (false, own.theirs_open);
+        let asked = own.asked.as_ref().map(|job| job.result.clone());
+        // To the chosen one, or else to where they begin.
+        let shown = if chosen > first { chosen } else { first };
+        let go = count > 0 && std::mem::take(&mut own.to_theirs);
         list(ui, |ui| {
             for (index, voice) in voices.iter().enumerate() {
+                if index == shown && go {
+                    ui.scroll_to_cursor(Some(egui::Align::TOP));
+                }
+                if index == first {
+                    title(ui, "Higgsfield");
+                    let words = "They cost credits, and you see the price first. Higgsfield gives no samples.";
+                    let words = egui::RichText::new(words).small().color(theme::TEXT_MUTED);
+                    ui.add(egui::Label::new(words).wrap());
+                }
+                if index >= first + FIRST && !all && index != chosen {
+                    continue;
+                }
                 let color = if voice.name == own::NAME {
                     theme::TRACK_STICKER
                 } else {
@@ -240,7 +308,30 @@ impl Studio {
                     pick = Some(voice.clone());
                 }
             }
+            if count > FIRST && !all {
+                all = ui.button(format!("Show all {count}")).clicked();
+            }
+            match (connected, asked) {
+                (false, _) => {
+                    let more = (Icon::PLUS, "More voices with Higgsfield");
+                    connect = ui.add(kit::quiet(more)).clicked();
+                }
+                (true, Some(None)) => {
+                    ui.horizontal(|ui| {
+                        theme::busy(ui);
+                        ui.weak("Asking Higgsfield for its voices");
+                    });
+                }
+                (true, Some(Some(Err(error)))) if count == 0 => {
+                    kit::finding(ui, kit::Tone::Warn, &error, |_| {});
+                }
+                _ => {}
+            }
         });
+        self.browse.audio.voice.theirs_open = all;
+        if connect {
+            self.services.open_connections(Some(Card::Higgsfield));
+        }
         if make_own {
             self.open_own_voice();
         }
@@ -277,6 +368,19 @@ impl Studio {
             _ if words == 0 => String::new(),
             _ => format!("About {}", length(words as f64 * WORD / speed)),
         };
+        let paid = chosen.engine == Engine::Higgsfield;
+        let of = [chosen.id.clone(), voice.text.trim().to_owned()];
+        voice.price.take_if(|(known, _)| *known != of);
+        // None while the price is asked for or not known yet.
+        let price = match voice.price.as_ref().map(|(_, job)| job.result.as_ref()) {
+            Some(Some(Ok(price))) => Some(*price),
+            _ => None,
+        };
+        let asking = matches!(&voice.price, Some((_, job)) if job.result.is_none());
+        let failed = match voice.price.as_ref().map(|(_, job)| job.result.as_ref()) {
+            Some(Some(Err(error))) => Some(error.clone()),
+            _ => None,
+        };
         let mut add = false;
         egui::Panel::bottom("voice add")
             .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 8)))
@@ -285,11 +389,21 @@ impl Studio {
                 if let Some(sent) = sent_to(chosen.engine) {
                     ui.add(egui::Label::new(egui::RichText::new(sent).color(theme::WARN)).wrap());
                 }
+                if let Some(error) = failed {
+                    kit::finding(ui, kit::Tone::Bad, &error, |_| {});
+                }
                 ui.horizontal(|ui| {
                     let right = egui::Layout::right_to_left(egui::Align::Center);
                     ui.with_layout(right, |ui| {
-                        let button = kit::filled((Icon::PLUS, "Add voice"));
-                        add = ui.add_enabled(words > 0, button).clicked();
+                        let button = match price {
+                            _ if asking => kit::filled("Asking for the price"),
+                            Some(Some(credits)) => {
+                                kit::filled(format!("Read it, {}", price_words(credits)))
+                            }
+                            None if paid => kit::filled("See the price"),
+                            _ => kit::filled((Icon::PLUS, "Add voice")),
+                        };
+                        add = ui.add_enabled(words > 0 && !asking, button).clicked();
                         let left = egui::Layout::left_to_right(egui::Align::Center);
                         ui.with_layout(left, |ui| {
                             let note = egui::RichText::new(note).small();
@@ -305,8 +419,28 @@ impl Studio {
             State::Download { bytes } => {
                 self.browse.audio.voice.asking = Some((chosen.name, bytes));
             }
-            _ => self.add_voice(false),
+            _ if paid && price.is_none() => {
+                if let Some(request) = self.voice_request() {
+                    let ask = Job::spawn_cancellable(move |_, stop| speak::price(&request, stop));
+                    self.browse.audio.voice.price = Some((of, ask));
+                }
+            }
+            _ => self.add_voice(false, price.flatten()),
         }
+    }
+
+    /// The words, in the voice that is chosen.
+    fn voice_request(&mut self) -> Option<Speak> {
+        let voice = &mut self.browse.audio.voice;
+        let language = voice.language();
+        let (voices, chosen) = voice.voices();
+        let chosen = voices.get(chosen)?.id.clone();
+        Some(Speak {
+            voice: Some(chosen),
+            language: Some(language.into()),
+            speed: voice.speed,
+            ..Speak::new(voice.text.trim())
+        })
     }
 
     /// Asks before the one download, with its size.
@@ -330,28 +464,26 @@ impl Studio {
             self.browse.audio.voice.asking = None;
         }
         if yes {
-            self.add_voice(true);
+            self.add_voice(true, None);
         }
     }
 
     /// Reads the words with the chosen voice and puts it at the playhead, or right behind a voice
-    /// that is there already.
-    fn add_voice(&mut self, download: bool) {
+    /// that is there already. `credits`: what the person agreed to.
+    fn add_voice(&mut self, download: bool, credits: Option<f64>) {
         self.browse.audio.player.stop();
-        let voice = &mut self.browse.audio.voice;
-        voice.review.clear();
-        let language = voice.language();
-        let (voices, chosen) = voice.voices();
-        let Some(chosen) = voices.get(chosen).cloned() else {
+        let Some(request) = self.voice_request() else {
             return;
         };
         let request = Speak {
-            voice: Some(chosen.id.clone()),
-            language: Some(language.into()),
-            speed: voice.speed,
             download,
-            ..Speak::new(voice.text.trim())
+            credits,
+            ..request
         };
+        let voice = &mut self.browse.audio.voice;
+        voice.review.clear();
+        // Once it is read, the same words cost nothing more.
+        voice.price = None;
         let (captions, playhead) = (voice.captions, self.playhead);
         if download {
             // The list knows once it is here.
@@ -364,7 +496,8 @@ impl Studio {
             let clip =
                 speak::add_voice_over(bench.ws, project, bench.dir, &spoken, Some(at), captions)?;
             let long = length(spoken.seconds);
-            let said = format!("{} reads it in {long}. Undo removes it.", chosen.name);
+            let name = &spoken.voice.name;
+            let said = format!("{name} reads it in {long}. Undo removes it.");
             Ok(Made {
                 clip: Some(clip),
                 review: spoken.review,

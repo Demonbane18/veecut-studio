@@ -86,7 +86,7 @@ The **Audio** tab has four parts. Click anything to hear it; its plus adds it. O
 
 - **Music** has your own songs, five that VeeCut makes itself (Calm, Gentle, Upbeat, Arcade and Night forest), and a search for free music on the web. **Chill**, **Happy**, **Epic**, **Lofi** and **Sad** under the search field each start one. Songs you put in `my-sounds/music` are there in every project. Music plays under the whole edit, repeats when it is short, ends with it, and gets quieter while someone speaks. **Cut to the beat** moves your cuts onto the nearest beats. With nothing selected, **Sound** at the right has **Clean voice** and how much the music goes down under speech.
 - **Sounds** has the [sound kit](recipes.md#the-sound-kit). Type to search it, and press **Find online** for free sounds from the web. The plus puts a sound at the playhead.
-- **AI voice** reads what you type or paste, in English, Filipino, Taglish and seven more languages. Each voice says hello before you choose it, without a download. The first time you use one, VeeCut says how large the download is (68 MB for the English voices, 2.0 GB for the others) and asks. After that they work without internet. With **Captions** on, your own words come along as captions. Sentences that did not come out clearly are named, so you can listen to them. **Add my voice** makes a voice of your own from twenty seconds of you reading aloud. It stays on your computer.
+- **AI voice** reads what you type or paste, in English, Filipino, Taglish and seven more languages. Each voice says hello before you choose it, without a download. The first time you use one, VeeCut says how large the download is (68 MB for the English voices, 2.0 GB for the others) and asks. After that they work without internet. With **Captions** on, your own words come along as captions. Sentences that did not come out clearly are named, so you can listen to them. **Add my voice** makes a voice of your own from twenty seconds of you reading aloud. It stays on your computer. With [Higgsfield](generate.md) connected, its voices are in the same list for credits.
 - **Record** counts to three, then records your microphone while the picture plays. You see how loud you are before it starts. Space or **Stop** ends it, and you hear the take over the picture. **Keep** puts it on the timeline, **Again** starts over. Takes you do not keep stay in the list, also after VeeCut was closed in the middle of one. Turn **Hear the video** on only with headphones.
 
 Songs and sounds from the web show one word about their licence: Free, Credit (VeeCut keeps the line for your description) or Check. Point at one for the whole licence.
@@ -133,7 +133,7 @@ Each result shows its licence, author, length and why it is flagged, if it is. *
 
 **Media > Rights** lists every found file with its provider, licence, author and a button to open its page. **Approve rights** clears a flag. **Flag for review** adds one with your reason. Credit lines for the video description sit below, with **Copy credits**. The rules are in [Found footage and rights](recipes.md#found-footage-and-rights).
 
-**Media > Generate** makes pictures and video with your Higgsfield account, if you connect it. See [Pictures and video with Higgsfield](generate.md).
+**Media > Generate** makes pictures and video with your Higgsfield account, if you connect it. **Make a song** and **Make a sound** at the end of the Audio lists do the same for what you hear. See [Higgsfield](generate.md).
 
 ## Saving and earlier versions
 

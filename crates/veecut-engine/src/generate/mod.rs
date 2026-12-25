@@ -7,7 +7,7 @@ use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,8 @@ use crate::footage::{self, MediaKind};
 use crate::fsutil;
 use crate::ops::{self, Op};
 use crate::project::{AssetRole, Canvas, Project, Source};
+use crate::recipes;
+use crate::speak;
 use crate::workspace::Workspace;
 
 mod pictures;
@@ -39,16 +41,78 @@ const AGAIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 4 });
 const TRIES: u32 = 6;
 const LEDGER: &str = "higgsfield-spend.jsonl";
 const JOBS: &str = "higgsfield-jobs.json";
+/// By then a job that was made is in Higgsfield's list.
+const SURE_AFTER: chrono::Duration = chrono::Duration::minutes(2);
+const UNSURE: &str = "Higgsfield did not say whether it took the last job. Try again in two minutes: its list shows it by then, and nothing is paid twice. `veecut generate jobs --reconcile` lets you look yourself.";
 const RECOVERY_CHANGED: &str = "The pending Higgsfield creation changed or was resolved; run `veecut generate jobs --reconcile` again for a fresh confirmation.";
-const LICENSE: &str = "Made with Higgsfield under your plan";
+pub(crate) const LICENSE: &str = "Made with Higgsfield under your plan";
 pub const IMAGE_MODEL: &str = "gpt_image_2_6";
 pub const VIDEO_MODEL: &str = "seedance_2_5";
+pub const SONG_MODEL: &str = "elevenlabs_music_v2_5";
+/// The shortest and the longest song it makes.
+pub const SONG_SECONDS: (f64, f64) = (3.0, 600.0);
+pub const SOUND_MODEL: &str = "mirelo_text_to_sfx_2";
+/// Reads words out loud. What it costs goes by the letter.
+pub const VOICE_MODEL: &str = "text2speech_v2";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Media {
     Video,
     Image,
+    Song,
+    /// A sound effect.
+    Sound,
+    Voice,
+}
+
+impl Media {
+    /// What a model makes. Higgsfield calls songs, sounds and voices all "audio", so the model's
+    /// name tells them apart.
+    fn of(kind: &str, model: &str) -> Option<Self> {
+        Some(match kind {
+            "video" => Self::Video,
+            "image" => Self::Image,
+            "audio" if model.contains("music") => Self::Song,
+            "audio" if model.contains("sfx") => Self::Sound,
+            "audio" => Self::Voice,
+            _ => return None,
+        })
+    }
+
+    /// Higgsfield's word for it.
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Video => "video",
+            Self::Image => "image",
+            Self::Song | Self::Sound | Self::Voice => "audio",
+        }
+    }
+
+    /// The model VeeCut uses when nobody chose one.
+    pub fn usual_model(self) -> &'static str {
+        match self {
+            Self::Video => VIDEO_MODEL,
+            Self::Image => IMAGE_MODEL,
+            Self::Song => SONG_MODEL,
+            Self::Sound => SOUND_MODEL,
+            Self::Voice => VOICE_MODEL,
+        }
+    }
+
+    /// Something to hear, not to see.
+    pub fn is_heard(self) -> bool {
+        self.kind() == "audio"
+    }
+
+    fn role(self) -> AssetRole {
+        match self {
+            Self::Video | Self::Image => AssetRole::Broll,
+            Self::Song => AssetRole::Music,
+            Self::Sound => AssetRole::Sfx,
+            Self::Voice => AssetRole::Voice,
+        }
+    }
 }
 
 impl From<Media> for MediaKind {
@@ -56,6 +120,8 @@ impl From<Media> for MediaKind {
         match value {
             Media::Video => Self::Video,
             Media::Image => Self::Image,
+            Media::Song => Self::Music,
+            Media::Sound | Media::Voice => Self::Sound,
         }
     }
 }
@@ -175,12 +241,20 @@ pub struct Higgsfield {
     blocked_shim: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone)]
 struct ModelInfo {
     display_name: String,
-    #[serde(rename = "type")]
     media: Media,
     params: Vec<Param>,
+}
+
+/// A voice of the person's Higgsfield account.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TheirVoice {
+    pub id: String,
+    pub name: String,
+    /// `preset` for one that everybody has, `element` for a copied one.
+    pub voice_type: String,
 }
 
 impl Higgsfield {
@@ -316,6 +390,16 @@ impl Higgsfield {
     }
 
     pub fn models(&self, media: Media) -> Result<Vec<Model>> {
+        let listed = self.listed_with(media)?.into_iter();
+        Ok(listed
+            .filter(|(made, _)| *made == media)
+            .map(|(_, model)| model)
+            .collect())
+    }
+
+    /// The models of the list that `media` is in, with what each makes. Higgsfield has one list for
+    /// everything that is heard.
+    pub fn listed_with(&self, media: Media) -> Result<Vec<(Media, Model)>> {
         #[derive(Deserialize)]
         struct Entry {
             #[serde(alias = "job_set_type")]
@@ -323,20 +407,56 @@ impl Higgsfield {
             #[serde(alias = "name")]
             display_name: String,
         }
-        let kind = match media {
-            Media::Video => "--video",
-            Media::Image => "--image",
-        };
-        let value = self.json(&["model", "list", kind], REQUEST_TIMEOUT)?;
+        let kind = format!("--{}", media.kind());
+        let value = self.json(&["model", "list", &kind], REQUEST_TIMEOUT)?;
         let rows: Vec<Entry> =
             serde_json::from_value(value).context("Higgsfield sent an unreadable model list")?;
         Ok(rows
             .into_iter()
-            .map(|m| Model {
-                id: m.job_type,
-                name: m.display_name,
+            .filter_map(|m| {
+                let made = Media::of(media.kind(), &m.job_type)?;
+                let (id, name) = (m.job_type, m.display_name);
+                Some((made, Model { id, name }))
             })
             .collect())
+    }
+
+    /// What the model with this id makes. `None` when Higgsfield has no such model.
+    pub fn media_of(&self, model: &str) -> Result<Option<Media>> {
+        for list in [Media::Video, Media::Image, Media::Song] {
+            let listed = self.listed_with(list)?;
+            if let Some((made, _)) = listed.into_iter().find(|(_, known)| known.id == model) {
+                return Ok(Some(made));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Every voice of the account. Asking is free.
+    pub fn voices(&self) -> Result<Vec<TheirVoice>> {
+        #[derive(Deserialize)]
+        struct Page {
+            items: Vec<TheirVoice>,
+            #[serde(default)]
+            cursor: Option<String>,
+        }
+        let mut all = Vec::new();
+        let mut cursor = String::new();
+        // More than anybody has. A cursor that never ends must not keep it asking.
+        for _ in 0..20 {
+            let mut argv = vec!["voices", "list", "--size", "100"];
+            if !cursor.is_empty() {
+                argv.extend(["--cursor", &cursor]);
+            }
+            let page: Page = serde_json::from_value(self.json(&argv, REQUEST_TIMEOUT)?)
+                .context("Higgsfield sent an unreadable list of voices")?;
+            all.extend(page.items);
+            match page.cursor.filter(|next| !next.is_empty()) {
+                Some(next) => cursor = next,
+                None => break,
+            }
+        }
+        Ok(all)
     }
 
     pub fn params(&self, model: &str) -> Result<Vec<Param>> {
@@ -344,14 +464,73 @@ impl Higgsfield {
     }
 
     fn model(&self, model: &str) -> Result<ModelInfo> {
+        #[derive(Deserialize)]
+        struct Described {
+            display_name: String,
+            #[serde(rename = "type")]
+            kind: String,
+            params: Vec<Param>,
+        }
+        /// A voice-over asks for the same one several times, and what a model takes stays the same.
+        static KNOWN: Mutex<Vec<(PathBuf, String, Instant, ModelInfo)>> = Mutex::new(Vec::new());
+        const FRESH: Duration = Duration::from_secs(600);
         identifier(model, "model")?;
-        serde_json::from_value(self.json(&["model", "get", model], REQUEST_TIMEOUT)?)
-            .context("Higgsfield sent an unreadable model description")
+        let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+        let this = |(program, id, at, _): &(PathBuf, String, Instant, ModelInfo)| {
+            *program == self.program && id == model && at.elapsed() < FRESH
+        };
+        if let Some((.., info)) = known().iter().find(|entry| this(entry)) {
+            return Ok(info.clone());
+        }
+        let about: Described =
+            serde_json::from_value(self.json(&["model", "get", model], REQUEST_TIMEOUT)?)
+                .context("Higgsfield sent an unreadable model description")?;
+        let info = ModelInfo {
+            media: Media::of(&about.kind, model)
+                .with_context(|| format!("VeeCut cannot use what {model} makes"))?,
+            display_name: about.display_name,
+            params: about.params,
+        };
+        let entry = (
+            self.program.clone(),
+            model.to_owned(),
+            Instant::now(),
+            info.clone(),
+        );
+        let mut known = known();
+        known.retain(|(program, id, ..)| *program != self.program || id != model);
+        known.push(entry);
+        Ok(info)
     }
 
     pub fn quote(&self, job: &Job) -> Result<f64> {
         let schema = self.model(&job.model)?;
         self.quote_with(job, &schema)
+    }
+
+    /// The price of each of several jobs of one model, asked at the same time.
+    pub(crate) fn quotes(&self, jobs: &[Job]) -> Result<Vec<f64>> {
+        let Some(first) = jobs.first() else {
+            return Ok(Vec::new());
+        };
+        let schema = &self.model(&first.model)?;
+        let mut prices = Vec::with_capacity(jobs.len());
+        for some in jobs.chunks(6) {
+            let asked: Vec<Result<f64>> = thread::scope(|scope| {
+                let ask = |job| scope.spawn(move || self.quote_with(job, schema));
+                let asked: Vec<_> = some.iter().map(ask).collect();
+                let answer = |asked: thread::ScopedJoinHandle<'_, _>| {
+                    asked
+                        .join()
+                        .unwrap_or_else(|_| Err(anyhow!("Higgsfield price check failed")))
+                };
+                asked.into_iter().map(answer).collect()
+            });
+            for price in asked {
+                prices.push(price?);
+            }
+        }
+        Ok(prices)
     }
 
     fn quote_with(&self, job: &Job, schema: &ModelInfo) -> Result<f64> {
@@ -386,8 +565,9 @@ impl Higgsfield {
 
     /// Asks something free. Some routes lose part of the new connections and the CLI waits 30
     /// seconds on a lost one, so a silent try gets another beside it and the first answer counts.
-    /// No try is cut short, because the CLI may be renewing its sign-in. Never use this for a
-    /// request that spends credits, uploads or changes the account.
+    /// No try is cut short, because the CLI may be renewing its sign-in. An answer that says only
+    /// that Higgsfield failed is asked for twice more. Never use this for a request that spends
+    /// credits, uploads or changes the account.
     fn ask(
         &self,
         argv: &[OsString],
@@ -398,6 +578,7 @@ impl Higgsfield {
         let start = Instant::now();
         let mut latest = start;
         let (mut begun, mut ended, mut unheard) = (0, 0, None);
+        let mut failed = 0;
         while ended < TRIES && start.elapsed() < timeout && !stop.is_some_and(Stop::is_stopped) {
             if begun < TRIES && (begun == ended || latest.elapsed() >= AGAIN) {
                 begun += 1;
@@ -406,8 +587,9 @@ impl Higgsfield {
                 thread::spawn(move || tx.send(hf.run(&argv, timeout, None)));
             }
             match rx.recv_timeout(Duration::from_millis(25)) {
-                Ok(Ok(Some(output))) if lost(&output) => {
+                Ok(Ok(Some(output))) if lost(&output) || stumbled(&output) && failed < 2 => {
                     ended += 1;
+                    failed += u32::from(stumbled(&output));
                     unheard = Some(output);
                 }
                 Ok(Ok(None)) => ended += 1,
@@ -546,6 +728,16 @@ fn lost(output: &Output) -> bool {
         && error_line(&String::from_utf8_lossy(&output.stderr)).is_some_and(unreachable)
 }
 
+/// Higgsfield failed without saying why. The same question mostly gets its answer a moment later.
+fn stumbled(output: &Output) -> bool {
+    !output.status.success()
+        && error_line(&String::from_utf8_lossy(&output.stderr)).is_some_and(says_nothing)
+}
+
+fn says_nothing(line: &str) -> bool {
+    line.ends_with("Higgsfield API request failed.")
+}
+
 /// Only the error line and hint reach the UI. Account JSON and sensitive lines never do.
 pub fn safe_error(stderr: &str) -> String {
     static EMAIL: LazyLock<Regex> =
@@ -590,6 +782,9 @@ pub fn safe_error(stderr: &str) -> String {
                     .trim_end_matches('.')
             )
         ),
+        Some(line) if says_nothing(line) => {
+            "Higgsfield failed without a reason. Try again in a minute.".into()
+        }
         Some(line) => clean(line),
         None => "Higgsfield could not complete this request; check again.".into(),
     };
@@ -635,10 +830,7 @@ pub fn prepare_job(
     mut params: BTreeMap<String, String>,
     canvas: Option<&Canvas>,
 ) -> Result<Job> {
-    let selected = model.unwrap_or(match media {
-        Media::Image => IMAGE_MODEL,
-        Media::Video => VIDEO_MODEL,
-    });
+    let selected = model.unwrap_or(media.usual_model());
     let models = hf.models(media)?;
     ensure!(
         models.iter().any(|m| m.id == selected),
@@ -663,6 +855,19 @@ pub fn prepare_job(
                 .entry("mode".into())
                 .or_insert_with(|| "omni_reference".into());
         }
+    }
+    let takes = |name: &str| schema.params.iter().any(|param| param.name == name);
+    if media.is_heard() && takes("duration") {
+        let usual = if media == Media::Song { "30" } else { "3" };
+        params
+            .entry("duration".into())
+            .or_insert_with(|| usual.into());
+    }
+    // Music under a video has no words of its own unless somebody asks for them.
+    if takes("force_instrumental") && !params.contains_key("lyrics") {
+        params
+            .entry("force_instrumental".into())
+            .or_insert_with(|| "true".into());
     }
     if let Some(canvas) = canvas
         && let Some(aspect) = schema.params.iter().find(|p| p.name == "aspect_ratio")
@@ -779,8 +984,8 @@ fn job_args(action: &str, job: &Job, schema: &[Param]) -> Result<Vec<OsString>> 
             "{name} is not one of this model's choices"
         );
         ensure!(
-            name != "batch_size" || value == "1",
-            "VeeCut generates one result at a time; batch_size must be 1"
+            !["batch_size", "num_variants"].contains(&name.as_str()) || value == "1",
+            "VeeCut generates one result at a time; {name} must be 1"
         );
         command.push(format!("--{}", name.replace('_', "-")).into());
         command.push(value.into());
@@ -923,11 +1128,20 @@ fn opened_path(file: &fs::File) -> Result<PathBuf> {
     }
 }
 
+/// How long a song is when nobody says it: as long as the edit, within what the model makes.
+pub fn song_seconds(project: &Project) -> f64 {
+    let (shortest, longest) = SONG_SECONDS;
+    match project.duration().ceil() {
+        long if long > 0.0 => long.clamp(shortest, longest),
+        _ => 30.0,
+    }
+}
+
 /// Rejects known impossible placements before a paid job. Import validates actual result duration.
 pub fn validate_placement(job: &Job, media: Media, at: f64) -> Result<()> {
     let duration = match media {
         Media::Image => 3.0,
-        Media::Video => job
+        _ => job
             .params
             .get("duration")
             .and_then(|s| s.parse::<f64>().ok())
@@ -939,7 +1153,7 @@ pub fn validate_placement(job: &Job, media: Media, at: f64) -> Result<()> {
             && duration.is_finite()
             && duration >= 0.0
             && at + duration <= 86_400.0,
-        "B-roll placement and its duration must fit within 86400 seconds; choose an earlier time before generating"
+        "The result and its length must fit within 86400 seconds; choose an earlier time before generating"
     );
     Ok(())
 }
@@ -1047,7 +1261,46 @@ pub fn has_pending_creation() -> bool {
     config::home().join("higgsfield-create.json").exists()
 }
 
-fn candidates(hf: &Higgsfield, pending: &PendingCreation) -> Result<Vec<RecoveryCandidate>> {
+/// As many of the newest jobs as VeeCut asks for.
+const LISTED: usize = 100;
+
+fn listed_jobs(hf: &Higgsfield) -> Result<Vec<Value>> {
+    let size = LISTED.to_string();
+    let response = hf.json(&["generate", "list", "--size", &size], REQUEST_TIMEOUT)
+        .context("Could not check an interrupted Higgsfield creation; run `veecut generate jobs --reconcile`")?;
+    match response {
+        Value::Array(rows) => Ok(rows),
+        _ => {
+            bail!("Higgsfield sent an unreadable job list; run `veecut generate jobs --reconcile`")
+        }
+    }
+}
+
+/// Whether Higgsfield's own list shows that nothing came of an interrupted creation, so that
+/// another one pays nothing twice. The list has to reach back past it, the creation has to be
+/// some minutes old, and no job for the same words may be near it that VeeCut does not know: two
+/// clocks can differ.
+fn made_nothing(home: &Path, pending: &PendingCreation, rows: &[Value]) -> Result<bool> {
+    let started = DateTime::parse_from_rfc3339(&pending.created_at)?;
+    let near = started - chrono::Duration::hours(1);
+    let known = spend_entries(home)?;
+    let time = |row: &Value| {
+        let date = row.get("created_at").and_then(Value::as_str)?;
+        DateTime::parse_from_rfc3339(date).ok()
+    };
+    let reaches = rows.len() < LISTED || rows.iter().any(|row| time(row).is_some_and(|t| t < near));
+    let ours = |row: &Value| {
+        let id = row.get("id").and_then(Value::as_str);
+        let known = known.iter().any(|spend| Some(&*spend.job_id) == id);
+        !known
+            && row.get("job_type").and_then(Value::as_str) == Some(&pending.job.model)
+            && row.pointer("/params/prompt").and_then(Value::as_str) == Some(&pending.job.prompt)
+            && time(row).is_none_or(|t| t >= near)
+    };
+    Ok(Utc::now() - started.to_utc() >= SURE_AFTER && reaches && !rows.iter().any(ours))
+}
+
+fn candidates(rows: &[Value], pending: &PendingCreation) -> Result<Vec<RecoveryCandidate>> {
     if !pending.job_ids.is_empty() {
         return Ok(pending
             .job_ids
@@ -1060,11 +1313,6 @@ fn candidates(hf: &Higgsfield, pending: &PendingCreation) -> Result<Vec<Recovery
             })
             .collect());
     }
-    let response = hf.json(&["generate", "list", "--size", "100"], REQUEST_TIMEOUT)
-        .context("Could not check an interrupted Higgsfield creation; run `veecut generate jobs --reconcile`")?;
-    let rows = response.as_array().context(
-        "Higgsfield sent an unreadable job list; run `veecut generate jobs --reconcile`",
-    )?;
     let after = DateTime::parse_from_rfc3339(&pending.created_at)?;
     let mut found = Vec::new();
     for row in rows {
@@ -1130,7 +1378,11 @@ pub fn recovery_candidates(hf: &Higgsfield) -> Result<Option<RecoveryReview>> {
             &serde_json::to_vec_pretty(&pending)?,
         )?;
     }
-    let (candidates, list_error) = match candidates(hf, &pending) {
+    let listed = match pending.job_ids.is_empty() {
+        true => listed_jobs(hf),
+        false => Ok(Vec::new()),
+    };
+    let (candidates, list_error) = match listed.and_then(|rows| candidates(&rows, &pending)) {
         Ok(rows) => (rows, None),
         Err(error) => (Vec::new(), Some(error.to_string())),
     };
@@ -1230,7 +1482,17 @@ fn reconcile_locked(
             pending.job_ids.clone()
         }
     } else {
-        let found = candidates(hf, &pending)?;
+        let rows = match pending.job_ids.is_empty() {
+            true => listed_jobs(hf)?,
+            false => Vec::new(),
+        };
+        let found = candidates(&rows, &pending)?;
+        if pending.job_ids.is_empty() && found.is_empty() {
+            ensure!(made_nothing(home, &pending, &rows)?, "{UNSURE}");
+            fs::remove_file(home.join("higgsfield-create.json"))?;
+            fsutil::sync_dir(home);
+            return Ok(Vec::new());
+        }
         ensure!(
             !pending.job_ids.is_empty() || (found.len() == 1 && found[0].inputs_match),
             "Interrupted Higgsfield creation has {} possible jobs but cannot be matched safely; run `veecut generate jobs --reconcile` to choose the result.",
@@ -1341,6 +1603,20 @@ fn check_limits(quote: f64, accepted: f64, spent: f64, limits: &Limits) -> Resul
     Ok(())
 }
 
+/// Refuses several jobs, together `total`, that the person's limits do not allow, before the first
+/// of them is paid. One job's limit is for each of them, as it is for pictures.
+pub(crate) fn allow_batch(prices: &[f64], total: f64, limits: &Limits) -> Result<()> {
+    let spent = read_spend(&config::home())?;
+    for price in prices {
+        check_limits(*price, *price, spent, limits)?;
+    }
+    let together = Limits {
+        per_job: total,
+        ..limits.clone()
+    };
+    check_limits(total, total, spent, &together)
+}
+
 pub fn jobs(ws: &Workspace) -> Result<Vec<JobRecord>> {
     let path = ws.root.join(".veecut").join(JOBS);
     match fs::read(&path) {
@@ -1404,6 +1680,10 @@ pub fn generate(
     if let Some(previous) = previous
         && let Some(id) = recovered.first()
     {
+        ensure!(
+            !speak::is_higgsfield_room(&previous.workspace),
+            "A voice-over was interrupted while Higgsfield made it. VeeCut has found it again, and nothing new was made. Try this again."
+        );
         bail!(
             "Recovered Higgsfield job {id} in {}. No new job was created; open that workspace and run `veecut generate wait {id}`.",
             previous.workspace.display()
@@ -1453,7 +1733,11 @@ pub fn generate(
     fsutil::write_atomic(&uncertain, &serde_json::to_vec_pretty(&pending)?)?;
     let output = hf.run(&argv, REQUEST_TIMEOUT, None)?
         .context("Higgsfield creation timed out; run `veecut generate jobs --reconcile` to recover it before generating again")?;
-    let value = decode(output)?;
+    let value = decode(output).map_err(|error| {
+        anyhow!(
+            "{error:#}\nIn case it was made after all, VeeCut looks for it before it makes another."
+        )
+    })?;
     let ids: Vec<String> = serde_json::from_value(value)
         .context("Higgsfield did not return job ids; run `veecut generate jobs --reconcile`")?;
     ensure!(
@@ -1577,13 +1861,19 @@ pub fn resume(
         .filter(|url| !url.is_empty())
         .context("Higgsfield completed the job without a downloadable result URL")?;
     progress("Downloading AI-generated media");
+    let model = &record.display_name;
+    // A list of songs shows no picture of them, so each is called what was asked for.
+    let (title, with) = match record.media.is_heard() {
+        true => (first_words(&record.prompt), format!(" ({model})")),
+        false => (model.clone(), String::new()),
+    };
     let source = Source {
         url: format!("https://higgsfield.ai/?job_id={job_id}"),
-        title: format!("{} (AI-generated)", record.display_name),
+        title: format!("{title} (AI-generated)"),
         license: LICENSE.into(),
         provider: "higgsfield".into(),
         credit: Some(format!(
-            "AI-generated with Higgsfield. Job {job_id}. Prompt: {}",
+            "AI-generated with Higgsfield{with}. Job {job_id}. Prompt: {}",
             record.prompt
         )),
         retrieved: record.created_at.chars().take(10).collect(),
@@ -1644,7 +1934,24 @@ pub fn resume(
     }))
 }
 
-/// Imports through the shared asset reader, then commits validated ops. None imports only.
+/// "A calm guitar song about…"
+fn first_words(prompt: &str) -> String {
+    const LONG: usize = 40;
+    let mut short = String::new();
+    for word in prompt.split_whitespace() {
+        if !short.is_empty() {
+            if short.chars().count() + word.chars().count() >= LONG {
+                return short + "…";
+            }
+            short.push(' ');
+        }
+        short.extend(word.chars().take(LONG));
+    }
+    short
+}
+
+/// Imports through the shared asset reader, then commits validated ops. None imports only. A song
+/// plays under the whole edit instead of the music there; anything else starts at `at`.
 pub fn import(
     ws: &Workspace,
     project: &mut Project,
@@ -1655,11 +1962,18 @@ pub fn import(
     if let Some(at) = at {
         ensure!(
             at.is_finite() && at >= 0.0,
-            "B-roll time must be finite and non-negative"
+            "The time must be finite and non-negative"
         );
     }
     let mut staged = project.clone();
-    let id = ws.asset_for(&mut staged, project_dir, &generated.path, AssetRole::Broll)?;
+    if at.is_some() && generated.media == Media::Song {
+        recipes::set_music(ws, &mut staged, project_dir, &generated.path)?;
+        let id = recipes::music(&staged).map(|song| song.id.clone());
+        *project = staged;
+        return id.context("the song is not on the timeline");
+    }
+    let role = generated.media.role();
+    let id = ws.asset_for(&mut staged, project_dir, &generated.path, role)?;
     if let Some(at) = at {
         ops::apply(
             &mut staged,

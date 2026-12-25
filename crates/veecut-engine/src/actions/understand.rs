@@ -284,7 +284,7 @@ fn behind(out: &mut [Lexeme], signs: &str) {
 
 /// The words of `range` as they were typed, with every sign between them and an opening bracket
 /// before them, but without the comma or the full stop that ends them.
-fn as_typed(words: &[Lexeme], range: std::ops::Range<usize>) -> String {
+pub(super) fn as_typed(words: &[Lexeme], range: std::ops::Range<usize>) -> String {
     let before = range.start.checked_sub(1).map(|i| words[i].after.as_str());
     let open = before.and_then(|after| after.rsplit_once(char::is_whitespace));
     let mut text = open.map_or("", |(_, sign)| sign).to_string();

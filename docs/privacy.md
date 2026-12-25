@@ -21,7 +21,7 @@ VeeCut works on your computer and has no account. This page lists what leaves it
 | You connect a coding agent and send it a note | Your note and what the agent reads: the project's text and timing, such as the transcript, command output, and any frame it looks at or you share | The company behind the agent's model |
 | You check a price or generate with Higgsfield | Your prompt, and a start picture or video if you add one, **even when you only check the price** | Higgsfield |
 | You use `--generate-pictures` or **Make missing pictures** | Script text, not your narration or local pictures | Higgsfield |
-| You search for footage, music or sounds (`veecut find`, `veecut fetch`, `veecut edit --find`, `veecut do "find pictures"`, Studio's **Find footage**, **Find free ones** and **Find pictures**) | Your search words. VeeCut downloads the files you choose and uploads nothing | The providers searched, and Wikipedia for pictures of things you name |
+| You search for footage, music or sounds (`veecut find`, `veecut fetch`, `veecut edit --find`, `veecut do "find pictures"`, Studio's **Find footage**, **Find free ones** and **Find pictures**) | Your search words. VeeCut downloads the files you choose and uploads nothing | The providers searched, and Wikipedia for what the names mean and for pictures of the things |
 
 Studio starts no agent and asks Higgsfield, Pexels or Groq nothing until you connect it. A `GROQ_API_KEY` that you set for another program does not count.
 

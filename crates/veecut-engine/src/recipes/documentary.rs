@@ -428,9 +428,9 @@ fn grade_for(words: &[&str], shot: usize, is_image: bool) -> Treatment {
     }
 }
 
-/// The grade for a picture that is no lighter than `light` in nine tenths of it. A look over a
-/// photo of the night leaves nothing to see, so that keeps its own colors, and its shadows open up.
-/// An asteroid before black space is light enough.
+/// The grade for a picture that is no lighter than `light` in all but a twentieth of it. A look over
+/// a photo of the night leaves nothing to see, so that keeps its own colors, and its shadows open
+/// up. A spacecraft before black space is light enough.
 fn lit_grade(grade: Treatment, light: f32) -> (Treatment, Option<Tune>) {
     if light >= 0.3 {
         return (grade, None);
@@ -1210,7 +1210,8 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         // A still is as light in every shot of it.
         let light = match m.light.filter(|_| m.is_image) {
             Some(light) => light,
-            None => light_at(&path, src_in + len / 2.0, 0.9).unwrap_or(1.0),
+            None if m.is_image => light_at(&path, 0.0, 0.95).unwrap_or(1.0),
+            None => light_at(&path, src_in + len / 2.0, 0.95).unwrap_or(1.0),
         };
         m.light = Some(light);
         let (grade, tune) = lit_grade(grade_for(&word_refs, shot, m.is_image), light);
@@ -2391,7 +2392,7 @@ mod tests {
             look: TreatLook::Mono,
             ..Treatment::default()
         };
-        let (grade, tune) = lit_grade(mono.clone(), light_at(&night, 0.0, 0.9).unwrap());
+        let (grade, tune) = lit_grade(mono.clone(), light_at(&night, 0.0, 0.95).unwrap());
         assert_eq!(grade, Treatment::default());
         assert!(tune.unwrap().shadows > 0.0);
         assert_eq!(lit_grade(mono.clone(), 0.5), (mono, None));

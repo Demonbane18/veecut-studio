@@ -989,6 +989,11 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
   action only picks the clips. Over several clips the ones with nothing to do are skipped.
 - `volume of=everything` moves the loudness the mix is brought to, since a gain on every clip would
   be undone by that.
+- `add_voice_over` in a video without a camera makes it longer: the voice is the video there.
+  `recipes::go_on` takes the background, the music and the end card along.
+- `change_voice` and `say_instead` (`reading.rs`) read the script again. `timemap::reshape` moves
+  captions, pictures and titles from the beginning of each old word to that of the new one. A voice that
+  costs money is only taken by its name. A script of 22 s took 14 s, one changed sentence 5 s.
 - `voice_over` returns `speak::NeedsDownload` unless its input `download` is `yes`. Ask the person,
   then run it again with that. `veecut do --download` and `download: true` over MCP set it.
 - `save_sound` writes a file to `outbox/` and leaves the project alone.
@@ -1764,30 +1769,49 @@ script pick the first arrangement, and the palette when nothing is named. The tr
 where no main clip plays and while the backdrop is a gradient, has no length (`Project::duration`
 leaves it out), records no click target, and its shapes are round in every canvas.
 Three flat shapes cost far less time and room than a light effect: 22 s in 1080x1920 is about 1.8 MB.
+`scenery::follow` lets it go on when the video gets longer. The action `moving_background` changes its
+colors, holds the discs still or takes them away.
 
 #### What to search for (`recipes/subjects.rs`, `recipes/finding.rs`)
 
-`subjects(words)` lists what is named that a picture can show, without a model: everyday things from
-`THINGS` in English and Tagalog with what to search for ("susi" is "key ring"), names by their capital
-letters, and other words that stand where a noun stands and are no verb, time, amount or idea. In
-Taglish an unlisted word counts only when it is spelled as Tagalog never is. A name or a thing of the sky
-that comes back anchors plain nouns ("moon craters"); a short script without one has no anchor. Each
-subject has one or two searches, best first, and an everyday thing or a name of several words also
-the article of the English Wikipedia about it: `footage::of_articles` gets the first picture of all of them in
-two calls, which is quicker than searches and shows the thing itself. Whoever adds a row to `THINGS` looks at
-that picture first, and leaves the article out where it is a drawing, a painting or a collage.
+`Story::of(words)` reads all that is said as one text, without a model. It lists what is named that a
+picture can show: everyday things from `THINGS` in English and Tagalog ("susi" is a key), names by
+their capital letters, and plain words that stand where a noun stands and are no verb ("farmers still
+plant rice"), time, amount or idea. In Taglish an unlisted word counts only when it is spelled as
+Tagalog never is. What is named most, and early, is what the video is `about`. That decides the rest:
 
-`finding::places` gives each its stretch: the first of a sentence from the sentence's start, the next
-from its own word, at least 0.5 s and at most 4.5 s. `Finder` asks nothing twice, 24 searches at most per
-video, leaves a site out after a rate limit, two timeouts or three other failures in a row, and
-waits and asks again when the connection itself was gone. A title has to name the thing, `UNFIT` words
-(charts, leaflets, awards), museum pieces for everyday things and unsafe titles are out, and short
-titles and upright pictures come first. `illustrate` downloads the best one for each place and lays it
-on an overlay track for that stretch only; what nobody found a picture for keeps its words on the
-background. Once there are pictures, `below_pictures` puts the words below the middle and makes them
-a quarter smaller. The action `find_pictures` does the same for an edit that is there already; with a
-speaker on camera it leaves the first 3 s and 3 s between pictures to them. Nothing is searched for unless `find`
-or that action asks.
+- A word can mean several things ("apoy" in a recipe is the stove): the row whose topic is that of the
+  whole script counts.
+- A plain word ("cone", "course", "path") means nothing alone. It goes out as "mayon volcano cone", or
+  not at all when there is no one thing the video is about, or only something that is everywhere (rain).
+- In a story about one person or place "the church" and "his mother" are not any church and any mother.
+- `archives`: NASA and the Internet Archive are asked only when the article about it, or every third
+  sentence, speaks of space, flight, the weather or the past.
+
+`footage/wikipedia.rs` answers most of it without a search. `articles` gives the beginning of the
+articles about the names, and `Story::settle` believes one only when it speaks of what the script
+speaks of: Bennu is also a god. When the name does not lead to the right one, `search` is asked once
+("bennu asteroid"). `pictures` gets the picture of each thing: the first of its article, or a
+"File:..." of Wikimedia Commons where that is a drawing, a painting or something else. Whoever adds
+a row to `THINGS` looks at the picture first. `in_article` gets every photo in the article about the
+subject; `finding::shows` leaves out the flags, maps and portraits among them.
+
+`finding::places` gives each thing its stretch: the first of a sentence from the sentence's start, the
+next from its own word, at least 0.5 s and at most 4.5 s. A sentence that names nothing shows the
+subject, when any picture of that suits (`Story::wide`), unless it asks the viewer to follow or comment.
+`Finder` chooses for the subject first. A thing gets a photo of the subject whose title names the
+thing, too ("Chicken adobo" for "manok"), else its own. A plain word gets a photo of the subject, best
+one that is described with the words around it. Only what is left is searched for: nothing twice, 24
+questions at most, no site after a rate limit, two timeouts or three other failures in a row, and
+again when the connection itself was gone. `fits` checks what comes back against the script: the
+title names the thing, in English, without charts, awards, museum pieces, old years or five words
+about something else; a name needs another word of the script beside it; a plain word needs the
+subject as well. What is not sure gets no picture and keeps its words on the background.
+`illustrate` lays each file on an overlay track for its stretch only, and `faces::aim` keeps faces in
+view. Once there are pictures, `below_pictures` puts the words below the middle and makes them a
+quarter smaller. The action `find_pictures` does the same for an edit that is there already; with a
+speaker on camera it leaves the first 3 s and 3 s between pictures to them. Nothing goes out unless
+`find` or that action asks.
 
 #### Missing pictures
 
@@ -2055,6 +2079,7 @@ opens on pictures and never places two face beats in a row; without material the
 takes at most 2 files per run. A found file is only shown in its own run, one still for as long as
 the run needs it. A run without one belongs to the speaker, or in a script to the moving background.
 A script whose pictures are all looked for has a run for each thing it names (`named_beats`).
+A photo that is nearly black keeps its own colors and gets its shadows opened (`lit_grade`).
 Video pictures start at `past_opening` (max of 10 % and min(10 s, 25 %)) and `lit_start` steps
 past starts whose middle frame is 95 % under 10 % luma. Each picture is an overlay clip on `broll`, muted, with a
 `grade` chosen from the line's words (warm, mono, cold, teal) or an eight-step rotation (natural 3, teal 2,

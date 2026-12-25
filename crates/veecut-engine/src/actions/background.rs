@@ -84,11 +84,10 @@ pub(super) fn own(edit: &mut Edit) -> Result<Report> {
         edit.warnings.push(say.into());
     }
     edit.look_at = Some(edit.scene.at);
-    let title = match (color, circles) {
-        (Some(color), _) => format!(
-            "Made the background {}",
-            super::understand::color_name(color)
-        ),
+    let title = match (color.map(super::understand::color_name), circles) {
+        // A shade has no name to say.
+        (Some(name), _) if name.starts_with('#') => "Changed the background color".into(),
+        (Some(name), _) => format!("Made the background {name}"),
         (None, "none") => "Took the circles off the background".into(),
         (None, _) => "The background stands still".into(),
     };

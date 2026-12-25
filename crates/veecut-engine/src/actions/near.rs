@@ -178,7 +178,7 @@ const GAPS: &[Gap] = &[
             "isalin",
             "i-translate",
         ]],
-        why: "VeeCut does not translate.",
+        why: "VeeCut can't translate by itself. Translate, under Captions, asks an AI agent.",
         ..NOTHING
     },
     Gap {
@@ -231,7 +231,7 @@ const GAPS: &[Gap] = &[
     },
     Gap {
         words: &[&["dramatic", "epic", "sad", "romantic", "malungkot"], MUSIC],
-        why: "Music by VeeCut is calm, gentle or upbeat. A song of yours goes in by its file name.",
+        why: "Music by VeeCut is calm, gentle or upbeat. Audio in the app finds free sad and epic songs.",
         say: "add calm music",
         ..NOTHING
     },

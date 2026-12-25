@@ -1,6 +1,7 @@
 //! Media: the project's files, free stock footage to find, pictures to generate, and the credits of
 //! what was found.
-use std::{collections::HashMap, sync::mpsc};
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc;
 
 use veecut_engine::strip::{self, Strip};
 
@@ -141,6 +142,8 @@ impl FileFilter {
         self.revision = Some(revision);
         self.matches.clear();
         let query = self.query.trim().to_lowercase();
+        // The sound of a camera is an asset of its own, but it is one file.
+        let mut listed = HashSet::new();
         for (index, asset) in project.assets.iter().enumerate() {
             let kind = match self.only {
                 Only::All => true,
@@ -152,7 +155,7 @@ impl FileFilter {
                 || filename(&asset.path).to_lowercase().contains(&query)
                 || generated_prompt(project, asset)
                     .is_some_and(|text| text.to_lowercase().contains(&query));
-            if kind && named && !own_business(asset) {
+            if kind && named && !own_business(asset) && listed.insert(&asset.path) {
                 self.matches.push(index);
             }
         }
@@ -629,6 +632,11 @@ mod tests {
         filter.sort = Sort::Name;
         filter.update(&project, 1, true);
         assert_eq!(filter.matches, [0, 2, 1], "Path, shot-4, Tent by name");
+        // One file is listed once, however often the edit uses it.
+        project.assets.push(picture("4", "inbox/Tent.png"));
+        filter.update(&project, 1, true);
+        assert_eq!(filter.matches, [0, 2, 1]);
+        project.assets.pop();
         // The mask of a blurred background is nobody's file.
         project.assets[2].role = AssetRole::Mask;
         (filter.only, filter.sort) = (Only::All, Sort::Added);

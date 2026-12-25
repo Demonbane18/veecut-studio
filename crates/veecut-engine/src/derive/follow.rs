@@ -4,6 +4,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
+use serde_json::json;
 
 use super::frames::Video;
 use super::made::{self, MadeFrom, Tool};
@@ -13,6 +14,7 @@ use super::{Job, Made, Shot, TimeMap, made_from, unwound};
 use crate::actions::NothingToDo;
 use crate::analyze;
 use crate::generate::Stop;
+use crate::ops::Op;
 use crate::project::{Asset, Clip, FaceSample, Fit, Item, Point, Project, Rect};
 use crate::workspace::Workspace;
 
@@ -532,6 +534,49 @@ pub fn follow(job: &mut Job, project: &Project, item: &str) -> Result<Made> {
     clip.crop = None;
     aim(clip, length, |t, p| into(&path, crop, lead + t, p));
     done(format!("The picture follows {what}"), &next)
+}
+
+/// Frozen pictures between or beside the clips `beside` framed as those are, so that nothing jumps
+/// where the picture stands still.
+pub(crate) fn stills(project: &Project, dir: &Path, beside: &[String]) -> Vec<Op> {
+    let items = &project.main().items;
+    let framed = |item: &Item, still: &MadeFrom| -> Option<(Fit, Option<Point>, Option<Rect>)> {
+        let clip = item.clip().filter(|_| beside.contains(&item.id))?;
+        if clip.asset == still.asset {
+            return Some((clip.fit, clip.focus, clip.crop));
+        }
+        let made = made_from(project, dir, &clip.asset).filter(|m| m.asset == still.asset)?;
+        match &made.tool {
+            Tool::Follow { way, crop, .. } => {
+                let at = middle(way, still.from - made.from);
+                Some((Fit::Cover, Some(at), *crop))
+            }
+            _ => None,
+        }
+    };
+    let mut ops = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let Some(asset) = item.clip().and_then(|clip| project.asset(&clip.asset)) else {
+            continue;
+        };
+        let still = made_from(project, dir, &asset.id);
+        let Some(still) = still.filter(|m| matches!(m.tool, Tool::Freeze { .. })) else {
+            continue;
+        };
+        // It has the whole frame unless that is very large.
+        let shape = |asset: &Asset| f64::from(asset.width) / f64::from(asset.height.max(1));
+        let whole = (project.asset(&still.asset))
+            .is_some_and(|source| (shape(source) / shape(asset) - 1.0).abs() < 0.01);
+        let near = [i.checked_sub(1), Some(i + 1)].into_iter().flatten();
+        let mut near = near.filter_map(|k| framed(items.get(k)?, &still));
+        if let Some((fit, focus, crop)) = near.next().filter(|_| whole) {
+            ops.push(Op::Patch {
+                item: item.id.clone(),
+                patch: json!({ "fit": fit, "focus": focus, "crop": crop }),
+            });
+        }
+    }
+    ops
 }
 
 /// The middle of the crop at each of `count` frames from source second `from` on, within `room`: it

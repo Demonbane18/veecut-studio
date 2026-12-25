@@ -764,7 +764,9 @@ pub(crate) fn recorded(
             let stops = on[camera].1;
             // It waits for the one that is wanted, or it stops.
             let begins = on[wanted].0;
-            let waits = camera != wanted && at + 0.001 < begins && begins < stops.min(to);
+            // Not for a moment of it.
+            let soon = begins < stops.min(to) && (to - begins >= LEAST || stops < to);
+            let waits = camera != wanted && at + 0.001 < begins && soon;
             let mut until = if waits { begins } else { stops.min(to) };
             if until < to - 1e-6 {
                 let reach = match waits {

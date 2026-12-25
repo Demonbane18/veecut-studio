@@ -371,6 +371,8 @@ pub(super) fn follow(edit: &mut Edit) -> Result<Report> {
     }
     let doing = "Finding you in the picture";
     let tally = each(edit, doing, &ids, derive::follow)?;
+    let stills = derive::stills(&edit.p, edit.scene.dir(), &edit.changed);
+    ops::apply_all(&mut edit.p, &stills)?;
     title(edit, tally, |n| format!("Followed you in {n}"))
 }
 

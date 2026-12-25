@@ -746,7 +746,7 @@ pub(super) fn podcast(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<(
         let last = on.iter().map(|on| on.1).fold(0.0, f64::max);
         if voice.is_none() && last - on[0].1 > 5.0 {
             job.report.review.push(format!(
-                "The sound comes from the first camera, which stopped {:.0} seconds before the other one. Put the longer one first to keep the end.",
+                "The sound comes from the first camera, which stopped {:.0} seconds before another one. Put the longer one first to keep the end.",
                 last - on[0].1
             ));
         }

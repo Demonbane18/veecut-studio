@@ -615,7 +615,10 @@ mod tests {
                 vec!["slow down the best moment"],
                 "Say which words, or give a time.\nTry: veecut do",
             ),
-            (vec!["add the music nothere.mp3"], "There is no nothere.mp3 here"),
+            (
+                vec!["add the music nothere.mp3"],
+                "There is no nothere.mp3 here",
+            ),
             // Words that work, to copy.
             (vec!["cut the middle"], "Try: veecut do 'cut 0:0"),
             (vec!["undo that"], "Try: veecut undo"),

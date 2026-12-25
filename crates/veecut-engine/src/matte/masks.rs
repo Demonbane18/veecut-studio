@@ -171,18 +171,9 @@ fn read_cover(mask: &Path) -> Option<Vec<u8>> {
     mask.is_file().then(read).flatten()
 }
 
-fn save(part: tempfile::TempPath, file: &Path, cover: &[u8]) -> Result<()> {
+fn save(part: made::Part, file: &Path, cover: &[u8]) -> Result<()> {
     fsutil::write_atomic(&cover_file(file), &serde_json::to_vec(cover)?)?;
-    made::keep(part, file)
-}
-
-fn part_in(folder: &Path) -> Result<tempfile::TempPath> {
-    Ok(tempfile::Builder::new()
-        .prefix(made::PART)
-        .suffix(".mov")
-        .tempfile_in(folder)
-        .with_context(|| format!("creating a file in {}", folder.display()))?
-        .into_temp_path())
+    part.keep(file)
 }
 
 /// Pieces that follow each other and become one file.
@@ -371,18 +362,15 @@ impl Plan {
             list.push_str(&format!("file {name}\nduration {seconds:.6}\n"));
             cover.extend(read_cover(&file).context("a piece of the mask is gone")?);
         }
-        let listed = tempfile::Builder::new()
-            .prefix(made::PART)
-            .tempfile_in(&self.folder)?
-            .into_temp_path();
-        fs::write(&listed, list)?;
-        let part = part_in(&self.folder)?;
+        let listed = made::Part::new(&self.folder, "")?;
+        fs::write(&*listed, list)?;
+        let part = made::Part::new(&self.folder, ".mov")?;
         media::run(
             media::ffmpeg_command()?
                 .args(["-y", "-f", "concat", "-i"])
-                .arg(&listed)
+                .arg(&*listed)
                 .args(["-c", "copy", "-f", "mov"])
-                .arg(&part),
+                .arg(&*part),
         )?;
         let Range { start, end } = run.pieces;
         let file = self.folder.join(format!("{}-{start}-{end}.mov", film.key));
@@ -517,7 +505,7 @@ impl Shop<'_> {
         let (mut oldest, mut newest) = (first, first);
         let mut out = vec![0; film.size.0 * film.size.1];
         for piece in pieces {
-            let part = part_in(&self.plan.folder)?;
+            let part = made::Part::new(&self.plan.folder, ".mov")?;
             let mut writer = write_mask(&part, film.video.fps, film.size)?;
             let mut cover = Vec::new();
             for at in film.frames_of(piece) {

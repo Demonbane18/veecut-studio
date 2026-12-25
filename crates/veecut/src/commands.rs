@@ -735,14 +735,18 @@ fn aspect_of(s: &str) -> Result<Canvas> {
         .ok_or_else(|| anyhow!("unknown aspect {s:?}; use 9:16, 16:9, 4:5 or 1:1"))
 }
 
+/// A path as people see it: from the workspace on when it is in there. With "/" on Windows too, which
+/// every program takes and no shell changes.
 pub(crate) fn rel(ws: &Workspace, path: &Path) -> String {
     // Outputs are resolved before writing; the workspace may still be spelled via a link.
-    path.strip_prefix(&ws.root)
+    let inside = path
+        .strip_prefix(&ws.root)
         .ok()
-        .or_else(|| path.strip_prefix(ws.root.canonicalize().ok()?).ok())
-        .unwrap_or(path)
-        .display()
-        .to_string()
+        .or_else(|| path.strip_prefix(ws.root.canonicalize().ok()?).ok());
+    match inside {
+        Some(inside) if cfg!(windows) => inside.display().to_string().replace('\\', "/"),
+        _ => inside.unwrap_or(path).display().to_string(),
+    }
 }
 
 /// `path` made absolute with every existing part resolved, so a symlink cannot hide where a file

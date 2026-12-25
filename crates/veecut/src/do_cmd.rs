@@ -666,7 +666,14 @@ mod tests {
                 "There is no nothere.mp3 here",
             ),
             // Words that work, to copy.
-            (vec!["cut the middle"], "Try: veecut do 'cut 0:0"),
+            (
+                vec!["cut the middle"],
+                if cfg!(windows) {
+                    "Try: veecut do \"cut 0:0"
+                } else {
+                    "Try: veecut do 'cut 0:0"
+                },
+            ),
             (vec!["undo that"], "Try: veecut undo"),
             (vec!["translate the captions"], "can't translate by itself"),
             (vec!["cut_pauses", "tight"], "pace=tight"),

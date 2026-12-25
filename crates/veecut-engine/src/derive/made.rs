@@ -154,12 +154,7 @@ pub(super) fn make(
     if !file.is_file() || read(&file).is_none() {
         fs::create_dir_all(&folder).with_context(|| format!("creating {}", folder.display()))?;
         sweep(&folder);
-        let part = tempfile::Builder::new()
-            .prefix(PART)
-            .suffix(&format!(".{extension}"))
-            .tempfile_in(&folder)
-            .with_context(|| format!("creating a file in {}", folder.display()))?
-            .into_temp_path();
+        let part = Part::new(&folder, &format!(".{extension}"))?;
         let tool = build(job, &part, tool)?;
         job.check()?;
         let origin = MadeFrom {
@@ -171,7 +166,7 @@ pub(super) fn make(
         };
         // The record first: a file without one counts as unfinished.
         fsutil::write_atomic(&record(&file), &serde_json::to_vec_pretty(&origin)?)?;
-        keep(part, &file)?;
+        part.keep(&file)?;
     }
     adopt(job, project, &shot.asset.id, &file, id, role)
 }
@@ -179,15 +174,54 @@ pub(super) fn make(
 /// Begins the name of a file that is still being made.
 pub(crate) const PART: &str = ".making-";
 
-/// Gives a finished file its name.
-pub(crate) fn keep(part: tempfile::TempPath, file: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&part, fs::Permissions::from_mode(0o644))?;
+/// A file that is still being made. It goes with its owner, unless somebody keeps it.
+pub(crate) struct Part(Option<tempfile::TempPath>);
+
+impl Part {
+    pub fn new(folder: &Path, suffix: &str) -> Result<Self> {
+        let file = tempfile::Builder::new()
+            .prefix(PART)
+            .suffix(suffix)
+            .tempfile_in(folder)
+            .with_context(|| format!("creating a file in {}", folder.display()))?;
+        Ok(Self(Some(file.into_temp_path())))
     }
-    part.persist(file)
-        .with_context(|| format!("saving {}", file.display()))
+
+    /// Gives a finished file its name.
+    pub fn keep(mut self, file: &Path) -> Result<()> {
+        let part = self.0.take().expect("nobody took it");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&part, fs::Permissions::from_mode(0o644))?;
+        }
+        part.persist(file)
+            .with_context(|| format!("saving {}", file.display()))
+    }
+}
+
+impl std::ops::Deref for Part {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        self.0.as_ref().expect("nobody took it")
+    }
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let Some(part) = self.0.take() else { return };
+        let path = part.to_path_buf();
+        drop(part);
+        // Windows holds on to a file for a moment after the program that wrote it has ended.
+        for _ in 0..40 {
+            if !path.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            let _ = fs::remove_file(&path);
+        }
+    }
 }
 
 /// Removes what killed runs left behind.

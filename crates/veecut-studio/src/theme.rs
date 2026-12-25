@@ -400,6 +400,9 @@ fn fonts() -> FontDefinitions {
 
 pub fn apply(ctx: &egui::Context) {
     ctx.options_mut(|options| options.zoom_with_keyboard = false);
+    // A press in a test is a click, however long a slow computer takes to let go.
+    #[cfg(test)]
+    ctx.options_mut(|options| options.input_options.max_click_duration = 60.0);
     ctx.set_theme(egui::Theme::Dark);
     ctx.set_fonts(fonts());
     ctx.replace_widget_theme::<ButtonStyle>(Widgets);

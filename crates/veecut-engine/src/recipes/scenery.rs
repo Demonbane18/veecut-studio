@@ -131,8 +131,12 @@ fn keys(starts: &[f64], total: f64, layer: usize, first: usize, aspect: f32) -> 
 /// sentences begin at `starts`.
 pub(crate) fn lay(p: &mut Project, words: &[&str], starts: &[f64], total: f64) -> Result<()> {
     let own = own(words);
-    let topic = subjects::topic(words).unwrap_or(PALETTES[own / 16 % PALETTES.len()].0);
-    let palette = palette(topic).expect("every topic has its colors");
+    let palette = match subjects::topic(words) {
+        Some(topic) => PALETTES.iter().find(|(of, _)| *of == topic),
+        None => None,
+    };
+    let palette = palette.unwrap_or(&PALETTES[own / 16 % PALETTES.len()]).1;
+    let palette: Palette = palette.map(|(from, to)| (rgb(from), rgb(to)));
     let aspect = p.canvas.width as f32 / p.canvas.height as f32;
     let first = own % (PLACES.len() * 2);
     let items = palette[1..].iter().enumerate().map(|(layer, &(from, to))| {
@@ -140,7 +144,12 @@ pub(crate) fn lay(p: &mut Project, words: &[&str], starts: &[f64], total: f64) -
             kind: ShapeKind::Ellipse,
             // The whole canvas, so that nothing else makes room for it. Drawing makes it round.
             frame: None,
-            fill: Some(fill(from, to)),
+            fill: Some(Fill::Gradient {
+                from,
+                to,
+                angle: 90.0,
+                radial: false,
+            }),
             stroke: None,
             radius: 0.0,
             anim: None,
@@ -166,15 +175,6 @@ pub(crate) fn lay(p: &mut Project, words: &[&str], starts: &[f64], total: f64) -
     let mut tracks = p.tracks.clone();
     tracks.retain(|track| track.id != SCENERY);
     tracks.insert(1, track);
-    ops::apply_all(p, &behind(&palette))?;
-    let path = "/tracks".into();
-    let value = json!(tracks);
-    ops::apply(p, &Op::Set { path, value })?;
-    Ok(())
-}
-
-/// The two colors of a backdrop that runs from one to the other.
-fn behind(palette: &Palette) -> [Op; 2] {
     let (from, to) = palette[0];
     let set = |path: &str, value| Op::Set {
         path: path.into(),
@@ -185,78 +185,20 @@ fn behind(palette: &Palette) -> [Op; 2] {
         to,
         angle: 90.0,
     };
-    [
-        set("/canvas/background", json!(from)),
-        set("/canvas/backdrop", json!(backdrop)),
-    ]
-}
-
-fn palette(topic: Topic) -> Option<Palette> {
-    let known = PALETTES.iter().find(|(of, _)| *of == topic)?;
-    Some(known.1.map(|(from, to)| (rgb(from), rgb(to))))
-}
-
-/// Gives the background the colors of `topic`, with or without its discs.
-pub(crate) fn recolor(p: &mut Project, topic: Topic) -> Result<()> {
-    let Some(palette) = palette(topic) else {
-        return Ok(());
-    };
-    let mut tracks = p.tracks.clone();
-    let discs = tracks.iter_mut().filter(|track| track.id == SCENERY);
-    for (item, &(from, to)) in discs.flat_map(|track| &mut track.items).zip(&palette[1..]) {
-        if let ItemBody::Shape(shape) = &mut item.body {
-            shape.fill = Some(fill(from, to));
-        }
-    }
-    let path = "/tracks".into();
-    let value = json!(tracks);
-    ops::apply_all(p, &[Op::Set { path, value }])?;
-    ops::apply_all(p, &behind(&palette))?;
+    ops::apply_all(
+        p,
+        &[
+            set("/canvas/background", json!(from)),
+            set("/canvas/backdrop", json!(backdrop)),
+            set("/tracks", json!(tracks)),
+        ],
+    )?;
     Ok(())
-}
-
-/// Lets the discs stand where they are at the beginning.
-pub(crate) fn hold(p: &mut Project) -> Result<()> {
-    let mut tracks = p.tracks.clone();
-    let discs = tracks.iter_mut().filter(|track| track.id == SCENERY);
-    for item in discs.flat_map(|track| &mut track.items) {
-        if let Some(motion) = &mut item.motion {
-            motion.keys.truncate(1);
-        }
-    }
-    let path = "/tracks".into();
-    let value = json!(tracks);
-    ops::apply(p, &Op::Set { path, value })?;
-    Ok(())
-}
-
-/// Takes the discs away. The two colors behind them stay.
-pub(crate) fn clear(p: &mut Project) -> Result<()> {
-    let mut tracks = p.tracks.clone();
-    tracks.retain(|track| track.id != SCENERY);
-    let path = "/tracks".into();
-    let value = json!(tracks);
-    ops::apply(p, &Op::Set { path, value })?;
-    Ok(())
-}
-
-fn fill(from: Color, to: Color) -> Fill {
-    Fill::Gradient {
-        from,
-        to,
-        angle: 90.0,
-        radial: false,
-    }
 }
 
 /// Lets the background go on until `total`, moving with the sentences that begin at `starts`, in
-/// the colors it has. One that stands still goes on standing still, unless it `starts_again`.
-pub(crate) fn follow(
-    p: &mut Project,
-    starts: &[f64],
-    total: f64,
-    starts_again: bool,
-) -> Result<()> {
+/// the colors it has. One that stands still goes on standing still.
+pub(crate) fn follow(p: &mut Project, starts: &[f64], total: f64) -> Result<()> {
     let aspect = p.canvas.width as f32 / p.canvas.height as f32;
     let mut tracks = p.tracks.clone();
     let Some(track) = tracks.iter_mut().find(|track| track.id == SCENERY) else {
@@ -279,7 +221,7 @@ pub(crate) fn follow(
         .unwrap_or(0);
     for (layer, item) in track.items.iter_mut().enumerate().take(MOVES.len()) {
         item.duration = total - item.start;
-        let moves = |motion: &&mut Motion| starts_again || motion.keys.len() > 1;
+        let moves = |motion: &&mut Motion| motion.keys.len() > 1;
         if let Some(motion) = item.motion.as_mut().filter(moves) {
             motion.keys = keys(starts, total, layer, first, aspect);
         }

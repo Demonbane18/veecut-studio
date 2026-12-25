@@ -26,7 +26,6 @@ mod pictures;
 mod place;
 mod reading;
 mod said;
-mod scenery;
 mod shorter;
 mod sound;
 mod spoken;
@@ -368,7 +367,6 @@ fn run_after(
         "picture_here" => picture::here(&mut edit),
         "add_broll" => picture::broll(&mut edit),
         "find_pictures" => pictures::find(&mut edit),
-        "moving_background" => scenery::dress(&mut edit),
         "hide_this" => picture::hide(&mut edit),
         "blur_background" => background::blur(&mut edit),
         "remove_background" => background::remove(&mut edit),

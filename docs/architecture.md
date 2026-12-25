@@ -1769,8 +1769,7 @@ script pick the first arrangement, and the palette when nothing is named. The tr
 where no main clip plays and while the backdrop is a gradient, has no length (`Project::duration`
 leaves it out), records no click target, and its shapes are round in every canvas.
 Three flat shapes cost far less time and room than a light effect: 22 s in 1080x1920 is about 1.8 MB.
-`scenery::follow` lets it go on when the video gets longer. The action `moving_background` changes its
-colors, holds the discs still or takes them away.
+`scenery::follow` lets it go on when the video gets longer.
 
 #### What to search for (`recipes/subjects.rs`, `recipes/finding.rs`)
 

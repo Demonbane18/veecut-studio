@@ -24,7 +24,6 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - A faceless video without pictures stands on a background that moves gently all the time, in colors that suit what it is about.
 - **Find pictures**, or `veecut do "hanapan ng pictures"`, looks for free pictures of what a script is about and of the things it names, in English or Taglish. Each one shows only while its thing is talked about, and what is not sure to fit is left out.
 - **Another voice** has a script read again by somebody else, and **Say it differently** changes what the voice says. Captions, pictures and titles stay on their words.
-- **Moving background** gives a faceless video another color, holds the background still or takes the circles away.
 - Hear who reads your script and choose another voice right on the first screen.
 - **Recent recordings** on the first screen shows the newest files of your workspace with a picture and their length.
 - An empty project shows where to drop your videos. Several at once lie on the timeline one after another.

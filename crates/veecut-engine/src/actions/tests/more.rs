@@ -513,7 +513,7 @@ fn a_voice_over_starts_where_it_was_asked_for_and_the_next_one_waits() {
 #[test]
 fn without_a_camera_one_more_sentence_makes_the_video_longer() {
     let mut desk = script();
-    crate::recipes::scenery::lay(&mut desk.p, &["money"], &[0.0, 9.0], 28.0).unwrap();
+    crate::recipes::lay_scenery(&mut desk.p, &["money"], &[0.0, 9.0], 28.0).unwrap();
     desk.keep("add_music bed=pads");
     desk.keep("end_card");
     let was = desk.p.duration();
@@ -570,7 +570,7 @@ fn a_script_read_by_somebody_else_keeps_everything_on_its_words() {
     let mut p = Project::new("Script", VideoKind::Explainer, Canvas::vertical());
     let first = crate::speak::tests::spoken(&dir, text);
     crate::speak::add_voice_over(&desk.ws, &mut p, &dir, &first, Some(0.0), true).unwrap();
-    crate::recipes::scenery::lay(&mut p, &["keys"], &[0.0], first.seconds).unwrap();
+    crate::recipes::lay_scenery(&mut p, &["keys"], &[0.0], first.seconds).unwrap();
     let phone = first
         .transcript
         .words
@@ -651,36 +651,6 @@ fn a_correction_says_that_the_voice_still_says_the_old_word() {
         "{:?}",
         done.warnings
     );
-}
-
-#[test]
-fn the_moving_background_takes_a_color_and_stands_still_or_goes() {
-    let mut desk = script();
-    crate::recipes::scenery::lay(&mut desk.p, &["money"], &[0.0, 9.0], 28.0).unwrap();
-    let discs = |p: &Project| {
-        p.track(crate::project::SCENERY)
-            .map(|track| track.items.clone())
-    };
-    let keys = |p: &Project| discs(p).unwrap()[0].motion.as_ref().unwrap().keys.len();
-    let green = desk.p.canvas.background;
-    desk.keep("moving_background color=blue");
-    assert_ne!(desk.p.canvas.background, green);
-    assert!(keys(&desk.p) > 1);
-    nothing(&desk, "moving_background color=blue");
-    desk.keep("moving_background motion=still");
-    assert_eq!(keys(&desk.p), 1);
-    desk.keep("moving_background motion=moving");
-    assert!(keys(&desk.p) > 1);
-    desk.keep("moving_background motion=off");
-    assert_eq!(discs(&desk.p), None);
-    // Without them it stays without them in another color, and black is plain.
-    desk.keep("moving_background color=red");
-    assert_eq!(discs(&desk.p), None);
-    desk.keep("moving_background motion=moving");
-    assert_eq!(discs(&desk.p).unwrap().len(), 3);
-    desk.keep("moving_background color=black");
-    assert_eq!((discs(&desk.p), &desk.p.canvas.backdrop), (None, &None));
-    nothing(&super::desk(), "moving_background color=blue");
 }
 
 #[test]

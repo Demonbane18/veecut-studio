@@ -2612,7 +2612,7 @@ mod tests {
         let flat = RgbaImage::from_pixel(64, 64, image::Rgba([0, 250, 0, 255]));
         let mut p = still(dir.path(), (64, 64), &flat);
         let ends = p.main().items[0].end();
-        crate::recipes::scenery::lay(&mut p, &["money"], &[0.0], ends + 2.0).unwrap();
+        crate::recipes::lay_scenery(&mut p, &["money"], &[0.0], ends + 2.0).unwrap();
         assert_eq!(rgb(&frame(&p, dir.path(), 0.5), 32, 32), [0, 250, 0]);
         let after = |p: &Project| frame(p, dir.path(), ends + 1.0);
         assert_ne!(rgb(&after(&p), 32, 32), [0, 250, 0]);

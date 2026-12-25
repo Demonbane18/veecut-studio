@@ -625,6 +625,9 @@ mod tests {
                     veecut_engine::actions::restyle_captions(&self.project, look).unwrap();
                 self.steps += 1;
                 self.state.wish = None;
+                // The words stand in new captions.
+                let page = veecut_engine::captions::current(&self.project).first();
+                self.selection.extend(page.map(|page| page.id.clone()));
             }
             ops
         }

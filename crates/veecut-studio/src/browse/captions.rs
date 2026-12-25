@@ -148,18 +148,31 @@ impl Studio {
         self.poll_words(ctx);
     }
 
-    /// Puts `next` in place of the edit, as one step to undo.
+    /// Puts `next` in place of the edit, as one step to undo. Its words can stand in other captions,
+    /// so the one at the time of a selected caption is selected after it.
     fn replace_edit(&mut self, next: Result<Project>) -> bool {
-        match next {
-            Ok(next) => self.apply(vec![Op::Set {
-                path: "/".into(),
-                value: json!(next),
-            }]),
+        let next = match next {
+            Ok(next) => next,
             Err(error) => {
                 self.refused(&error);
-                false
+                return false;
             }
+        };
+        let old = self.document.as_ref().map(|doc| &doc.project);
+        let mut old = old.map_or(&[][..], pages::current).iter();
+        let selected = old.find(|page| self.selection.contains(&page.id));
+        let selected = selected.map(|page| page.start + page.duration / 2.0);
+        let there = |page: &&Item| selected.is_some_and(|at| page.start <= at && at < page.end());
+        let page = pages::current(&next).iter().find(there);
+        let page = page.map(|page| page.id.clone());
+        let done = self.apply(vec![Op::Set {
+            path: "/".into(),
+            value: json!(next),
+        }]);
+        if done && self.selection.is_empty() {
+            self.selection.extend(page);
         }
+        done
     }
 
     /// The other things to do with captions, under a button at the right of a part's first row.
@@ -577,6 +590,8 @@ mod tests {
         assert_eq!(rig.project().captions, wanted.captions);
         assert_eq!(pages::to_srt(rig.project()), pages::to_srt(&wanted));
         assert!(lines(&rig).len() < pages::current(&before).len());
+        assert!(rig.sees("Style"), "the settings of the caption stay open");
+        assert_eq!(rig.studio.selection.len(), 1);
     }
 
     #[test]

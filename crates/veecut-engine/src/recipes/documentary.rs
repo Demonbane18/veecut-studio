@@ -1479,7 +1479,7 @@ fn least_used(materials: &[Material]) -> usize {
 }
 
 /// Where to start a `len`-second shot in a video at or after `start`: the first of four tries,
-/// a step apart, whose middle frame does not read as black. Found videos open on slates and
+/// a step apart, whose middle frame is neither black nor an empty page. Found videos open on slates and
 /// fades, and space footage is often nearly black; a black picture beat looks like a fault and
 /// fails the render check. Falls back to `start`.
 pub(super) fn lit_start(path: &Path, start: f64, len: f64, duration: f64) -> f64 {
@@ -1493,7 +1493,7 @@ pub(super) fn lit_start(path: &Path, start: f64, len: f64, duration: f64) -> f64
                 0.0
             }
         })
-        .find(|&t| !black_at(path, t + len / 2.0))
+        .find(|&t| shows_at(path, t + len / 2.0))
         .unwrap_or(start)
 }
 
@@ -1503,16 +1503,35 @@ pub(super) fn black_at(path: &Path, t: f64) -> bool {
     light_at(path, t, 0.95).is_some_and(|light| light < 0.1)
 }
 
+/// Whether there is something to see at `t`: no black, and no empty page. A frame that nobody can
+/// read counts.
+fn shows_at(path: &Path, t: f64) -> bool {
+    let Some(lumas) = lumas(path, t) else {
+        return true;
+    };
+    let at = |of: f32| light(&lumas, of);
+    at(0.95) >= 0.1 && at(0.98) - at(0.02) > 0.05
+}
+
 /// How bright, from 0 to 1, the frame at `t` is where the share `of` of its pixels is darker.
 fn light_at(path: &Path, t: f64, of: f32) -> Option<f32> {
+    Some(light(&lumas(path, t)?, of))
+}
+
+fn light(lumas: &[f32], of: f32) -> f32 {
+    let at = (lumas.len() as f32 * of) as usize;
+    lumas.get(at).map_or(0.0, |luma| luma / 255.0)
+}
+
+/// The brightness of the pixels at `t`, the darkest first.
+fn lumas(path: &Path, t: f64) -> Option<Vec<f32>> {
     let img = media::frame_rgba(path, t, 96).ok()?;
     let luma = |p: &image::Rgba<u8>| {
         0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2])
     };
     let mut lumas: Vec<f32> = img.pixels().map(luma).collect();
     lumas.sort_by(f32::total_cmp);
-    let at = (lumas.len() as f32 * of) as usize;
-    Some(lumas.get(at)? / 255.0)
+    Some(lumas)
 }
 
 /// Sentences with their timeline start and end, for the ones that play.

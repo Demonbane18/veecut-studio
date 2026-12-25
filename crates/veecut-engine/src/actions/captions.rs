@@ -934,7 +934,7 @@ pub(super) fn fix_word(edit: &mut Edit) -> Result<Report> {
     }
     if super::reading::still_says(edit, &wrong) {
         edit.warnings.push(format!(
-            "The voice still says {}. Try: say {right} instead of {wrong}.",
+            "The voice still says {}. “Say it differently” has it read again.",
             quote(&wrong, 30)
         ));
     }

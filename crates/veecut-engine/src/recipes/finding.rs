@@ -41,7 +41,7 @@ const UNFIT: &str = "logo icon map locator chart graph diagram infographic stati
     presentation screenshot poster leaflet brochure flyer pamphlet stamp seal flag patch plaque \
     award prize winner ceremony conference wikimania workshop lecture seminar cover sign signage \
     advertisement patent font alphabet manuscript coat emblem svg pdf governor mayor senator politician \
-    election campaign elect member signature montage collage";
+    election campaign elect member signature montage collage briefing graphics";
 
 /// Words of museums and old places. Somebody who speaks of a bowl means one from the kitchen.
 const OLD: &str = "museum century ancient antique roman medieval dynasty tomb excavation \

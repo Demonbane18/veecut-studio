@@ -1285,66 +1285,6 @@ mod tests {
         Story::of(&words)
     }
 
-    /// Prints what is read in the scripts of a folder: `STORY=folder cargo test -- told --ignored`.
-    #[test]
-    #[ignore = "prints what is read in scripts"]
-    fn told() {
-        let mut files: Vec<_> = std::fs::read_dir(std::env::var("STORY").unwrap())
-            .unwrap()
-            .map(|f| f.unwrap().path())
-            .collect();
-        files.sort();
-        for file in files {
-            let text = std::fs::read_to_string(&file).unwrap();
-            let words: Vec<&str> = text.split_whitespace().collect();
-            let mut story = Story::of(&words);
-            println!(
-                "\n== {} {:?} archives {}",
-                file.file_name().unwrap().display(),
-                story.topic,
-                story.archives
-            );
-            let titles = story.titles();
-            println!("  look up {titles:?}");
-            let told = crate::footage::wikipedia::articles(&titles[..titles.len().min(20)])
-                .unwrap_or_else(|e| {
-                    println!("{e:#}");
-                    vec![]
-                });
-            let context = story.context();
-            println!("  context {context:?}");
-            for a in &told {
-                println!(
-                    "  article {} -> {} agrees {} {:?}",
-                    a.asked,
-                    a.title,
-                    story.agrees(&context, a),
-                    a.picture
-                );
-            }
-            story.settle(&told);
-            println!(
-                "  about {:?} unclear {:?}",
-                story
-                    .about
-                    .as_ref()
-                    .map(|a| (a.name(), a.articles.clone(), a.names.clone())),
-                story.unclear()
-            );
-            for s in &story.subjects {
-                println!(
-                    "  {:12} {:?} {} {:?} {:?} {:?}",
-                    words[s.word],
-                    s.kind,
-                    if s.main { "MAIN" } else { "" },
-                    s.tries,
-                    s.pictures,
-                    s.names
-                );
-            }
-        }
-    }
-
     /// The word and the first thing to search for.
     fn asks(story: &Story) -> Vec<(&str, &str)> {
         let found = story.subjects.iter();

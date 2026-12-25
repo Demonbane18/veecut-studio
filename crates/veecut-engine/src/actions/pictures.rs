@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 use super::{Edit, Report, cuts, nothing, picture};
 use crate::project::{AssetKind, Clip, Item, Project, TrackKind, VideoKind};
 use crate::recipes::finding::{self, Share};
-use crate::recipes::{below_pictures, count};
+use crate::recipes::{below_pictures, count, faces};
 use crate::stickers;
 
 /// Every picture and video people see, but no stickers.
@@ -90,6 +90,7 @@ pub(super) fn find(edit: &mut Edit) -> Result<Report> {
     }
     // And off the faces in the new pictures.
     edit.find_faces()?;
+    faces::aim(&mut edit.p, &made.items)?;
     picture::raise_bars(&mut edit.p)?;
     edit.look_at = made
         .items

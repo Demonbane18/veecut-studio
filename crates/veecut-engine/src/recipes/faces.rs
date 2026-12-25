@@ -77,6 +77,28 @@ pub(crate) fn find(
     Ok(())
 }
 
+/// Keeps the faces in the pictures of `clips` in view where the screen cuts something off.
+pub(crate) fn aim(project: &mut Project, clips: &[String]) -> Result<()> {
+    let screen = project.canvas.width as f32 / project.canvas.height as f32;
+    let aims = clips.iter().filter_map(|id| {
+        let clip = project
+            .item(id)?
+            .clip()
+            .filter(|clip| clip.focus.is_none())?;
+        let asset = project.asset(&clip.asset)?;
+        let shape = asset.width as f32 / asset.height.max(1) as f32;
+        let cut = asset.kind == AssetKind::Image && (shape / screen - 1.0).abs() > 0.1;
+        let focus = analyze::focus(project.faces.get(&clip.asset).filter(|_| cut)?)?;
+        Some(Op::Patch {
+            item: id.clone(),
+            patch: serde_json::json!({ "focus": focus }),
+        })
+    });
+    let aims: Vec<Op> = aims.collect();
+    ops::apply_all(project, &aims)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

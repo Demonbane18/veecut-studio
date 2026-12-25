@@ -9,7 +9,7 @@ use anyhow::Result;
 use serde_json::json;
 
 use super::speech::lay_explainer_visuals;
-use super::subjects::{Kind, Story, Subject, Topic, akin, singular};
+use super::subjects::{Kind, Story, Subject, Topic, akin, is_food, singular};
 use super::{EditReport, ExplainerMotion, count, documentary};
 use crate::fix::Fix;
 use crate::footage::wikipedia::{self, Article};
@@ -329,7 +329,7 @@ fn shows(c: &Candidate, about: &Subject) -> bool {
         about.names.iter().any(of)
     };
     usable(c)
-        && words().any(named)
+        && title.iter().chain(&begins).any(named)
         && !words().any(|word| {
             UNSAFE.iter().any(|no| word.starts_with(no)) || listed(UNFIT, word) || old(word)
         })
@@ -377,6 +377,8 @@ pub(crate) struct Finder<'a> {
     pool: Vec<Candidate>,
     /// Any of those suits any sentence.
     wide: bool,
+    /// It is a person, a place or a work.
+    named: bool,
     /// What the whole video speaks of.
     context: Vec<String>,
     /// NASA and the Internet Archive have something about it.
@@ -409,6 +411,7 @@ impl<'a> Finder<'a> {
             pictures: HashMap::new(),
             pool: Vec::new(),
             wide: false,
+            named: false,
             context: Vec::new(),
             archives: false,
             sites,
@@ -489,6 +492,7 @@ impl<'a> Finder<'a> {
         let Some(about) = story.about.clone().filter(|_| self.wide) else {
             return;
         };
+        self.named = about.kind == Kind::Name;
         if let Some(article) = about.articles.first() {
             self.pool = self.look(|web| web.in_article(article));
             self.pool.retain(|c| shows(c, &about));
@@ -525,8 +529,8 @@ impl<'a> Finder<'a> {
     }
 
     /// The best picture of what all is about that this video does not have yet: one that shows what
-    /// is said `near`, too. With `names` only one that shows that.
-    fn from_pool(&self, names: Option<&[String]>, near: &[String]) -> Option<&Candidate> {
+    /// is said `near`, too. With `of` only one that shows that.
+    fn from_pool(&self, of: Option<&Subject>, near: &[String]) -> Option<&Candidate> {
         let score = |(at, c): (usize, &'_ Candidate)| {
             let words = split(&format!("{} {}", c.title, c.about));
             let has = |wanted: &String| words.iter().any(|word| akin(word, wanted));
@@ -537,11 +541,22 @@ impl<'a> Finder<'a> {
                     .is_ok_and(|year: u32| (1000..1980).contains(&year))
                     && !near.contains(word)
             });
-            let bad = shape(c, self.upright, self.film) + 6 * i32::from(old) + (at / 4) as i32;
-            (
-                8 * same + 2 * known.min(4) - bad,
-                names.is_none_or(|names| names.iter().any(has)),
-            )
+            // What a town eats is no picture of the town.
+            let title = split(&c.title);
+            let eaten =
+                |word: &String| is_food(word) && !self.context.iter().any(|w| akin(w, word));
+            let odd = self.named && title.iter().any(eaten);
+            let bad = shape(c, self.upright, self.film)
+                + 6 * i32::from(old)
+                + 9 * i32::from(odd)
+                + (at / 4) as i32;
+            let shows = of.is_none_or(|of| match of.kind {
+                // Its title says so: much is said of rain beside "water".
+                Kind::Thing(_) => (of.names[..of.names.len() - 1].iter())
+                    .any(|name| title.iter().any(|word| singular(word) == singular(name))),
+                _ => of.names.iter().any(has),
+            });
+            (8 * same + 2 * known.min(4) - bad, shows)
         };
         let free = self.pool.iter().enumerate();
         let free = free.filter(|(_, c)| !self.used.contains(&c.id));
@@ -666,7 +681,7 @@ impl<'a> Finder<'a> {
             };
         }
         // Its own picture, or one of the subject with it: chicken adobo for "chicken".
-        let both = self.from_pool(Some(&subject.names), near).cloned();
+        let both = self.from_pool(Some(subject), near).cloned();
         let first = match subject.kind {
             Kind::Name => own.or(both),
             _ => both.or(own),

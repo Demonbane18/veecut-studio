@@ -1635,6 +1635,7 @@ pub(crate) fn find_picture_faces(job: &mut Job, project: &mut Project) -> Result
     };
     let clips = faces::pictures(project);
     faces::find(project, &dir, &clips, &mut || job.gate())?;
+    faces::aim(project, &clips)?;
     let texts = project.tracks.iter().flat_map(|track| &track.items);
     let texts = texts.filter(|item| matches!(item.body, ItemBody::Text(_)));
     let texts: Vec<String> = texts.map(|item| item.id.clone()).collect();

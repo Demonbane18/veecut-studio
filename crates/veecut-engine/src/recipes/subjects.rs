@@ -62,12 +62,13 @@ const THINGS: &[(Topic, &[Thing])] = &[
         ("gift gifts regalo", "wrapped gift", "Gift"),
     ]),
     (Topic::Money, &[
-        ("money cash pera salapi bayad gastos kita sweldo sahod", "cash money", "Cash"),
-        ("peso pesos piso ₱", "philippine peso", "Philippine peso|File:Philngc5pisoobv.jpg"),
+        ("money cash", "cash money", "Cash"),
+        ("payment pera salapi bayad gastos kita sweldo sahod", "philippine peso", "File:Philngc5pisoobv.jpg"),
+        ("peso pesos piso ₱", "philippine peso", "Philippine peso|File:08 Philippine peso PHP currency - banknotes and coins of Philippine money.jpg"),
         ("dollar dollars $", "dollar bills", "File:Reverse of the $100 Federal Reserve Note.jpg"),
         ("coin coins barya sukli", "coins", "Coin"),
         ("savings piggy alkansya ipon mag-ipon nag-iipon makaipon makapag-ipon pag-iipon", "piggy bank", "Piggy bank"),
-        ("bank banks bangko", "bank building", "Bank"),
+        ("bank banks bangko", "bank building", "Bank of the Philippine Islands"),
         ("credit utang", "credit card", "Credit card"),
         ("gold ginto", "gold bars", "Gold bar"),
         ("market palengke merkado", "street market", "Street market"),
@@ -110,7 +111,7 @@ const THINGS: &[(Topic, &[Thing])] = &[
     ]),
     (Topic::Nature, &[
         ("ocean oceans sea waves dagat alon", "ocean waves", "Wind wave"),
-        ("beach beaches", "beach", "Beach"),
+        ("beach beaches", "beach", "Beach|File:Malapascua Island, Sunset on the beach, Philippines.jpg"),
         ("mountain mountains bundok", "mountain", "Mountain"),
         ("volcano volcanoes bulkan", "volcano", "Volcano"),
         ("river rivers ilog", "river", "River"),
@@ -262,7 +263,7 @@ const THINGS: &[(Topic, &[Thing])] = &[
         ("bus buses", "bus", "Bus"),
         ("motorcycle motorcycles motorsiklo motor mag-motor", "motorcycle", "File:2009-02-14 Kawasaki Vulcan 900 Custom and Yamaha FZ6.jpg"),
         ("bicycle bike bikes bisikleta", "bicycle", "Bicycle"),
-        ("traffic trapik", "traffic jam", "Traffic congestion"),
+        ("traffic trapik", "traffic jam", "File:EDSA-Reliance, Ortigas view (Mandaluyong; 03-21-2021).jpg"),
         ("road roads street kalsada kalye", "street", "Street"),
         ("airplane airplanes plane planes eroplano", "airplane", "Airplane|File:American Boeing 737-800 N923NN DCA VA1.jpg"),
         ("airport paliparan", "airport", "Airport terminal"),
@@ -375,6 +376,10 @@ const SKY: &str = "space spaceflight nasa rocket moon planet star galaxy telesco
 /// Words of the past, of which the Internet Archive has films.
 const PAST: &str = "war battle soldier army empire king queen revolution colonial colony ancient \
     century medieval kasaysayan digmaan bayani";
+
+/// Things that are everywhere: a picture of the rain says nothing of how clouds are made.
+const EVERYWHERE: &str = "rain sun cloud water drop snow lightning fire ocean storm flood sleep \
+    stars";
 
 /// What people ask of who watches.
 const CALLS: &str = "comment comments follow subscribe share save i-save i-share i-follow i-like \
@@ -789,7 +794,13 @@ impl Story {
                     .names
                     .iter()
                     .any(|name| called.contains(&name.as_str()));
-            subject.main = wide && (that || subject.is(&about));
+            if that && subject.kind != Kind::Name {
+                *subject = Subject {
+                    word: subject.word,
+                    ..about.clone()
+                };
+            }
+            subject.main = wide && subject.is(&about);
             // "The church" and "his mother" in such a story are not any church and any mother.
             let own = match subject.kind {
                 Kind::Thing(Topic::People) => true,
@@ -808,6 +819,9 @@ impl Story {
                 subject.tries[0] = format!("{} {}", about.name(), subject.tries[0]);
             }
         }
+        // The dust of the rain is any dust.
+        self.subjects
+            .retain(|subject| wide || subject.kind != Kind::Plain);
     }
 
     /// Whom or what it is about when no article was sure to be about that.
@@ -933,7 +947,10 @@ impl Story {
     pub fn wide(&self) -> bool {
         self.about.as_ref().is_some_and(|about| match about.kind {
             Kind::Name => true,
-            Kind::Thing(topic) => matches!(topic, Topic::Food | Topic::Nature | Topic::Sky),
+            Kind::Thing(topic) => {
+                matches!(topic, Topic::Food | Topic::Nature | Topic::Sky)
+                    && !listed(EVERYWHERE, &about.names[0])
+            }
             Kind::Plain => false,
         })
     }
@@ -1057,6 +1074,11 @@ fn tells(word: &str) -> bool {
         ]
         .iter()
         .any(|list| listed(list, word))
+}
+
+/// Whether a word is something to eat or drink.
+pub(super) fn is_food(word: &str) -> bool {
+    thing(word, None).is_some_and(|(topic, _)| topic == Topic::Food)
 }
 
 /// Whether two words have one root: "erupted" and "eruption", "volcano" and "volcanic".

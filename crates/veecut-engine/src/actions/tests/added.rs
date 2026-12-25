@@ -566,6 +566,12 @@ fn what_is_wrong_with_a_request_is_said() {
             "Smoothing the skin",
             Some("smooth my skin"),
         ),
+        (
+            "change moon to Mars",
+            "“moon” is not in the captions or titles",
+            None,
+        ),
+        ("cut here", "Say how much goes", Some("cut 2 seconds here")),
     ] {
         assert!(understand(text, &scene).is_empty(), "{text}");
         let near = closest(text, &scene, 3);

@@ -3,7 +3,7 @@
 use super::*;
 use crate::generate::Stop;
 use crate::graphics;
-use crate::project::{Item, Rect, TrackKind};
+use crate::project::{Item, ItemBody, Rect, TrackKind};
 use crate::render;
 
 const SIZE: (u32, u32) = (180, 320);

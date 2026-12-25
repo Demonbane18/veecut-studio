@@ -13,6 +13,7 @@ mod openverse;
 mod pexels;
 mod rights;
 mod sheet;
+pub(crate) mod wikipedia;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -186,6 +187,9 @@ pub struct Candidate {
     pub provider: Provider,
     pub kind: MediaKind,
     pub title: String,
+    /// What else its page says of it: a description, categories, tags. Only for choosing.
+    #[serde(skip)]
+    pub about: String,
     /// The page that describes the file.
     pub page_url: String,
     /// A small picture of it. For music and sounds the file itself, to listen to it first.
@@ -259,6 +263,7 @@ impl Candidate {
             provider,
             kind,
             title: String::new(),
+            about: String::new(),
             page_url: String::new(),
             thumb_url: String::new(),
             width: 0,
@@ -358,17 +363,6 @@ pub fn search(query: &str, opts: &SearchOptions) -> Result<SearchResult> {
         }
     }
     Ok(out)
-}
-
-/// The first picture of each of these articles of the English Wikipedia, with its rights as Wikimedia
-/// Commons has them. Surer than a search where the article is known to be about the thing.
-pub fn of_articles(titles: &[String]) -> Result<Vec<(String, Candidate)>> {
-    let mut found = Vec::new();
-    for some in titles.chunks(50) {
-        let answer = commons::of_articles(some)?.into_iter();
-        found.extend(answer.map(|(title, c)| (title, c.tidy())));
-    }
-    Ok(found)
 }
 
 /// A downloaded file with its provenance.

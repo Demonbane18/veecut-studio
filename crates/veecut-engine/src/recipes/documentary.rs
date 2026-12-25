@@ -13,7 +13,7 @@ use super::finding::{self, Finder, MOST, Share};
 use super::speech::{
     cut_summary, lay_voice, narration_cuts, note_reviews, set_focus, source_video,
 };
-use super::subjects::{Subject, subjects};
+use super::subjects::{Story, Subject};
 use super::{Job, add_captions, pcm, scenery, track_face};
 use crate::analyze;
 use crate::fix::{Fix, Stuck};
@@ -150,7 +150,7 @@ fn without_face(beats: &mut [Beat]) {
 
 /// The beats of a script whose pictures are all looked for: one for each thing it names, which is a
 /// run of its own, and the moving background between them.
-fn named_beats(said: &Transcript, total: f64) -> Vec<Beat> {
+fn named_beats(story: &Story, said: &Transcript, total: f64) -> Vec<Beat> {
     let mut beats = Vec::new();
     let mut at = 0.0;
     let mut add = |kind, end, run| {
@@ -165,7 +165,7 @@ fn named_beats(said: &Transcript, total: f64) -> Vec<Beat> {
             at = end;
         }
     };
-    let places = finding::places(said, total, Share::WORDS);
+    let places = finding::places(story, said, total, Share::WORDS);
     for (run, place) in places.iter().enumerate() {
         add(BeatKind::Face, place.from, run);
         add(BeatKind::Material, place.to, run);
@@ -1014,8 +1014,15 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         !materials.is_empty() || job.req.find || make_pictures,
     );
     let all_found = narrated && job.req.find && user_files == 0 && !make_pictures;
+    let said = finding::timeline(&transcript, &p);
+    let mut story = finding::story(&said);
+    let mut finder = Finder::new(&p, true);
+    if job.req.find && materials.len() < beats.len() {
+        progress("Finding footage for the pictures");
+        finder.read(&mut story, progress);
+    }
     if all_found {
-        beats = named_beats(&finding::timeline(&transcript, &p), total);
+        beats = named_beats(&story, &said, total);
     } else if narrated {
         without_face(&mut beats);
     }
@@ -1028,10 +1035,17 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         .count();
     if all_found || (job.req.find || make_pictures) && materials.len() < picture_beats {
         if job.req.find {
-            progress("Finding footage for the pictures");
-            let unanswered;
-            (by_run, unanswered) =
-                find_material(job, &dir, &mut p, &beats, &words, &mut materials, progress)?;
+            by_run = find_material(
+                job,
+                &dir,
+                &mut p,
+                &beats,
+                (&story, &said),
+                &mut materials,
+                &mut finder,
+                progress,
+            )?;
+            let unanswered = finder.unanswered();
             if materials.is_empty() && narrated && !make_pictures {
                 let why = if unanswered {
                     "The free picture sites did not answer. Try again in a few minutes, or add your own."
@@ -1528,18 +1542,19 @@ fn documentary_captions(p: &mut Project) {
     c.max_chars = if landscape { 32 } else { 20 };
 }
 
-/// Finds pictures for the runs that have none, each for what is said in it, and says which run
-/// each file of `materials` is for, and whether no site answered.
+/// Finds pictures for the runs that have none, each for what is said in it, or else of what all of
+/// it is about, and says which run each file of `materials` is for.
 #[allow(clippy::too_many_arguments)]
 fn find_material(
     job: &mut Job,
     dir: &Path,
     p: &mut Project,
     beats: &[Beat],
-    words: &[PlacedWord],
+    (story, words): (&Story, &Transcript),
     materials: &mut Vec<Material>,
+    finder: &mut Finder,
     progress: &mut dyn FnMut(&str),
-) -> Result<(BTreeMap<usize, Vec<usize>>, bool)> {
+) -> Result<BTreeMap<usize, Vec<usize>>> {
     let mut by_run: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     let mut runs: Vec<(usize, f64, f64, usize)> = Vec::new();
     for b in beats.iter().filter(|b| b.kind == BeatKind::Material) {
@@ -1551,19 +1566,18 @@ fn find_material(
             _ => runs.push((b.run, b.start, b.end, 1)),
         }
     }
-    let texts: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
-    let said = subjects(&texts);
+    let about = story.about.as_ref().filter(|_| story.wide());
     // The person's own files cover the first runs.
     let own = materials.len().div_ceil(3).min(runs.len());
-    let mut wanted: Vec<(usize, usize, &Subject)> = (runs[own..].iter())
+    let mut wanted: Vec<(usize, usize, &Subject, Vec<String>)> = (runs[own..].iter())
         .filter_map(|&(run, from, to, shots)| {
-            let here = said.iter().filter(|subject| {
-                let at = words[subject.word].timeline_start;
-                at >= from && at < to
-            });
+            let at = |time: f64| words.words.partition_point(|word| word.start < time);
+            let (first, end) = (at(from), at(to));
+            let here = story.subjects.iter();
+            let here = here.filter(|subject| (first..end).contains(&subject.word));
             // The first of the ones that are easiest to find.
-            let best = here.max_by_key(|s| (s.score, std::cmp::Reverse(s.word)))?;
-            Some((run, shots, best))
+            let best = here.max_by_key(|s| (s.score, std::cmp::Reverse(s.word)));
+            Some((run, shots, best.or(about)?, story.near(first, end)))
         })
         .collect();
     let all = wanted.len();
@@ -1578,13 +1592,13 @@ fn find_material(
     // Two of the same thing where there is room for them.
     let each = if wanted.len() * 2 <= MOST { 2 } else { 1 };
     // Moving footage first (Editor V1: 50 to 75 percent of the runtime moves), then stills.
-    let mut finder = Finder::new(p, true);
-    finder.look_up(wanted.iter().map(|(.., subject)| *subject), progress);
+    // What it is about chooses first.
+    wanted.sort_by_key(|(_, _, subject, _)| !subject.main);
     let mut found = Vec::new();
-    for (run, shots, subject) in wanted {
+    for (run, shots, subject, near) in wanted {
         for _ in 0..each.min(shots) {
             job.gate()?;
-            let Some(id) = finder.bring(job.ws, dir, p, subject, progress) else {
+            let Some(id) = finder.bring(job.ws, dir, p, subject, &near, progress) else {
                 break;
             };
             materials.push(material(p, &id));
@@ -1596,8 +1610,9 @@ fn find_material(
         }
     }
     let unanswered = finder.unanswered();
-    finding::report(&mut job.report, &found, unanswered, finder.warnings);
-    Ok((by_run, unanswered))
+    let warnings = std::mem::take(&mut finder.warnings);
+    finding::report(&mut job.report, &found, unanswered, warnings);
+    Ok(by_run)
 }
 
 /// One picture for as long as its run needs it: beats that would show the same still follow each
@@ -2033,7 +2048,7 @@ mod tests {
             duration: 14.0,
             words: words.collect(),
         };
-        let beats = named_beats(&said, 14.0);
+        let beats = named_beats(&finding::story(&said), &said, 14.0);
         let pictures: Vec<_> = (beats.iter())
             .map(|beat| {
                 (

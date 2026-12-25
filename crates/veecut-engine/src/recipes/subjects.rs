@@ -4,6 +4,12 @@
 //! Everyday things are in [`THINGS`], with what to search for, because the word itself is often a
 //! poor search ("keys" finds keyboards) and picture sites know no Tagalog. Other words count when
 //! they are names, or stand where a noun stands and do not look like a verb, a time or an amount.
+//! What all of it is about decides what a plain word means, and an article of the encyclopedia is
+//! only believed when it speaks of the same things ([`Story`]).
+
+use std::iter;
+
+use crate::footage::wikipedia::Article;
 
 /// What a video is about, for its colors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -19,12 +25,12 @@ pub(crate) enum Topic {
     Work,
 }
 
-/// What people say, what to search for, and an article.
+/// What people say, what to search for, and what shows it: an article whose first picture does, a
+/// "File:..." of Wikimedia Commons, or "Article|File:..." where the first picture does not.
 type Thing = (&'static str, &'static str, &'static str);
 
-/// Words people say, in English then Tagalog, what to search for, and the article of the English
-/// Wikipedia whose first picture shows it, if there is one: each was looked at in December 2026.
-/// The first word names it.
+/// Words people say, in English then Tagalog. The first one names it. Every picture was looked at in
+/// December 2026.
 #[rustfmt::skip]
 const THINGS: &[(Topic, &[Thing])] = &[
     (Topic::Home, &[
@@ -32,13 +38,13 @@ const THINGS: &[(Topic, &[Thing])] = &[
         ("wallet wallets pitaka", "leather wallet", "Wallet"),
         ("bag bags backpack purse", "backpack", "Backpack"),
         ("door doors doorway pinto", "wooden door", "Door handle"),
-        ("window windows bintana", "house window", ""),
+        ("window windows bintana", "house window", "Window|File:WaterMill Window LymeRegis.jpg"),
         ("bowl bowls mangkok", "empty bowl", "Bowl"),
         ("bed beds bedroom kama kwarto", "bedroom", "Pillow"),
         ("pillow pillows unan", "pillow", "Pillow"),
-        ("house houses home bahay tahanan", "house", ""),
+        ("house houses home bahay tahanan", "house", "House|File:Big single-family home 2.jpg"),
         ("kitchen kusina", "kitchen", "Kitchen"),
-        ("bathroom shower banyo", "bathroom", ""),
+        ("bathroom shower banyo", "bathroom", "Bathroom|File:A good lighting in a Bathroom.jpg"),
         ("table tables mesa lamesa", "wooden table", "Dining table"),
         ("chair chairs sofa couch upuan", "chair", "Chair"),
         ("clock alarm orasan relo", "alarm clock", "Alarm clock"),
@@ -57,7 +63,7 @@ const THINGS: &[(Topic, &[Thing])] = &[
     (Topic::Money, &[
         ("money cash pera salapi bayad gastos kita sweldo sahod", "cash money", "Cash"),
         ("peso pesos piso ₱", "philippine peso banknote", ""),
-        ("dollar dollars $", "dollar bills", ""),
+        ("dollar dollars $", "dollar bills", "File:Reverse of the $100 Federal Reserve Note.jpg"),
         ("coin coins barya sukli", "coins", "Coin"),
         ("savings piggy alkansya ipon mag-ipon nag-iipon makaipon makapag-ipon pag-iipon", "piggy bank", "Piggy bank"),
         ("bank banks bangko", "bank building", "Bank"),
@@ -66,14 +72,14 @@ const THINGS: &[(Topic, &[Thing])] = &[
         ("market palengke merkado", "street market", "Street market"),
         ("shop store stores tindahan sari-sari negosyo", "small shop", "Sari-sari store"),
         ("groceries grocery supermarket", "supermarket", "Supermarket"),
-        ("receipt receipts resibo", "receipt", ""),
+        ("receipt receipts resibo", "receipt", "File:ReceiptSwiss.jpg"),
         ("calculator calculators budget badyet", "calculator", "Calculator"),
     ]),
     (Topic::Tech, &[
         ("phone phones cellphone smartphone smartphones iphone selpon telepono", "smartphone", "Smartphone"),
         ("laptop laptops", "laptop", "MacBook Air"),
         ("computer computers pc kompyuter", "computer", "Personal computer"),
-        ("keyboard keyboards", "computer keyboard", ""),
+        ("keyboard keyboards", "computer keyboard", "File:QWERTY keyboard.jpg"),
         ("earphones earphone earbuds headphones headset", "earphones", "Headphones"),
         ("charger chargers cable", "phone charger", "Battery charger"),
         ("battery batteries baterya", "battery", ""),
@@ -84,6 +90,9 @@ const THINGS: &[(Topic, &[Thing])] = &[
         ("wifi router internet", "wifi router", "Wireless router"),
         ("server servers", "server room", "Server room"),
         ("electricity kuryente", "power lines", "Overhead power line"),
+        ("bulb bulbs bumbilya", "light bulb", "Incandescent light bulb"),
+        ("drone drones", "drone", ""),
+        ("smartwatch", "smartwatch", "Smartwatch"),
     ]),
     (Topic::Sky, &[
         ("moon", "moon", "Moon"),
@@ -106,7 +115,7 @@ const THINGS: &[(Topic, &[Thing])] = &[
         ("river rivers ilog", "river", "River"),
         ("rain ulan", "rain", "Rain"),
         ("storm storms typhoon bagyo", "typhoon", "Typhoon"),
-        ("flood floods baha", "flood street", ""),
+        ("flood floods flooded baha", "flood street", "Flood|File:Flood102405.JPG"),
         ("tree trees punongkahoy", "tree", "Tree"),
         ("forest forests gubat", "forest", "Forest"),
         ("plant plants halaman tanim", "potted plant", "Houseplant"),
@@ -115,6 +124,30 @@ const THINGS: &[(Topic, &[Thing])] = &[
         ("island islands isla", "island", "Island"),
         ("fire apoy", "fire flames", "Fire"),
         ("sunrise sunset", "sunset", "Sunset"),
+        ("sun sunlight", "sun over a beach", "File:Spring Lake, New Jersey Beach at Sunrise.jpg"),
+        ("cloud clouds ulap", "clouds", "Cloud|File:Cumulus clouds in fair weather.jpeg"),
+        ("lightning kidlat", "lightning", "Lightning"),
+        ("snow niyebe", "snow", "Snow"),
+        ("water tubig", "body of water", "Body of water"),
+        ("drop drops droplet droplets patak", "water drops", "Drop (liquid)"),
+        ("lake lakes lawa", "lake", "Lake"),
+        ("waterfall waterfalls talon", "waterfall", "Waterfall"),
+        ("lava magma", "lava", "Lava"),
+        ("reef reefs coral corals", "coral reef", "Coral reef"),
+        ("desert deserts disyerto", "desert", "Desert"),
+        ("bee bees honey bubuyog", "honey bee", "Honey bee"),
+        ("butterfly butterflies paru-paro", "butterfly", "Butterfly"),
+        ("whale whales balyena", "whale", "Whale"),
+        ("shark sharks pating", "shark", "Shark"),
+        ("elephant elephants elepante", "elephant", "Elephant"),
+        ("horse horses kabayo", "horse", "Horse"),
+        ("cow cows cattle baka", "cow", "Cattle"),
+        ("carabao kalabaw", "carabao", "Carabao"),
+        ("pig pigs", "pig", "Domestic pig"),
+        ("snake snakes ahas", "snake", "Snake"),
+        ("eagle eagles agila", "eagle", "File:Noblest Flyer Philippine Eagle.jpg"),
+        ("turtle turtles pawikan pagong", "sea turtle", "Sea turtle"),
+        ("fish fishes isda", "fish in water", "Fish"),
         ("dog dogs aso", "dog", "Dog"),
         ("cat cats pusa", "cat", "Cat"),
         ("bird birds ibon", "bird", "Bird"),
@@ -129,15 +162,47 @@ const THINGS: &[(Topic, &[Thing])] = &[
         ("milk gatas", "milk glass", "Milk"),
         ("bread tinapay pandesal", "bread", "Bread"),
         ("egg eggs itlog", "eggs", "Egg as food"),
-        ("chicken manok", "chicken dish", "Fried chicken"),
+        ("chicken manok", "chicken meat", "File:Chickens in market.jpg"),
+        ("adobo adobong", "adobo", "Philippine adobo"),
+        ("sinigang", "sinigang", "Sinigang"),
+        ("lumpia", "lumpia", "Lumpia|File:Lumpia.JPG"),
+        ("pancit", "pancit", "Pancit"),
+        ("sisig", "sisig", "Sisig"),
+        ("tinola tinolang", "tinola", "Tinola"),
+        ("bibingka", "bibingka", "Bibingka"),
+        ("kare-kare", "kare-kare", "Kare-kare"),
+        ("halo-halo", "halo-halo", "Halo-halo"),
+        ("vinegar suka sukang", "vinegar", "File:Coconut Vinegar (8681608491).jpg"),
+        ("soy toyo", "soy sauce", "Soy sauce"),
+        ("garlic bawang", "garlic", "File:Opened garlic bulb with garlic clove.jpg"),
+        ("onion onions sibuyas", "onion", "Onion"),
+        ("ginger luya", "ginger", "File:Ginger in China 01.jpg"),
+        ("tomato tomatoes kamatis", "tomato", "Tomato"),
+        ("chili chilies chile sili", "chili pepper", "Chili pepper"),
+        ("pepper peppercorn peppercorns paminta", "peppercorns", "File:4 color mix of peppercorns.jpg"),
+        ("oil mantika", "cooking oil", "Cooking oil"),
+        ("laurel", "bay leaf", "Bay leaf"),
+        ("stove fire kalan apoy", "gas stove flame", "File:Gas flame.jpg"),
+        ("pan wok kawali", "wok", "Wok"),
+        ("knife knives kutsilyo", "kitchen knife", "Kitchen knife"),
+        ("soup sabaw", "soup", "Soup"),
+        ("stew nilaga nilagang", "stew", "Stew"),
+        ("pizza", "pizza", "Pizza"),
+        ("burger burgers hamburger", "hamburger", "Hamburger"),
+        ("cheese keso", "cheese", "Cheese"),
+        ("chocolate tsokolate", "chocolate", "Chocolate"),
+        ("cake cakes", "cake", "Cake"),
+        ("potato potatoes patatas", "potatoes", "Potato"),
+        ("corn mais", "corn", "File:GEM corn.jpg"),
+        ("coconut coconuts niyog buko gata", "coconut", "File:Brokencoconut.jpg"),
         ("fish isda", "fish", "Fish as food"),
         ("meat karne pork baboy beef", "meat", "Meat"),
         ("vegetable vegetables gulay", "vegetables", "Vegetable"),
         ("fruit fruits prutas", "fruit", "Fruit"),
         ("mango mangoes mangga", "mango", "Mango"),
-        ("banana bananas saging", "banana", ""),
+        ("banana bananas saging", "banana", "Banana|File:Bananas.jpg"),
         ("sugar asukal", "sugar", "Sugar"),
-        ("salt asin", "salt", ""),
+        ("salt asin", "salt", "File:Comparison of Table Salt with Kitchen Salt.png"),
         ("breakfast almusal", "breakfast", "Breakfast"),
         ("restaurant restaurants karinderya", "restaurant", "Restaurant"),
         ("recipe luto magluto nagluluto", "cooking pan", "Cooking"),
@@ -148,23 +213,27 @@ const THINGS: &[(Topic, &[Thing])] = &[
         ("hands kamay", "hands", "Hand"),
         ("teeth ngipin toothbrush sipilyo", "toothbrush", "Toothbrush"),
         ("skin balat", "skin care", ""),
-        ("hair buhok", "hair", ""),
+        ("hair buhok", "hair", "File:Brown hair.jpg"),
         ("gym exercise ehersisyo workout", "gym exercise", "Gym"),
         ("running jogging takbo", "running shoes", "Running"),
+        ("basketball", "basketball game", "Basketball"),
+        ("football soccer", "football game", "Association football"),
+        ("volleyball", "volleyball game", "Volleyball"),
+        ("swimming langoy", "swimming pool", "Swimming (sport)"),
         ("doctor doctors doktor", "doctor", "Stethoscope"),
         ("nurse nurses nars", "nurse", "Nursing"),
         ("hospital hospitals ospital", "hospital", "Hospital"),
         ("medicine medicines pills gamot", "medicine pills", "Tablet (pharmacy)"),
-        ("blood dugo", "blood test", ""),
+        ("blood dugo", "blood test", "File:Venous and arterial blood.jpg"),
     ]),
     (Topic::People, &[
-        ("family pamilya", "family", ""),
+        ("family pamilya", "family", "File:Coloured-family.jpg"),
         ("children child kids bata anak", "children playing", "Child"),
         ("baby sanggol", "baby", "Infant"),
-        ("mother mom nanay", "mother and child", ""),
+        ("mother mom nanay", "mother and child", "File:Mother and child. Gandola Monastery. Lahaul, India. 2004.jpg"),
         ("father dad tatay", "father and child", "Father"),
         ("friends barkada kaibigan", "friends", ""),
-        ("crowd", "crowd of people", ""),
+        ("crowd", "crowd of people", "File:July 4 crowd at Vienna Metro station.jpg"),
         ("wedding kasal", "wedding", "Wedding"),
         ("church simbahan", "church", "Church (building)"),
         ("birthday kaarawan", "birthday cake", "Birthday cake"),
@@ -174,15 +243,15 @@ const THINGS: &[(Topic, &[Thing])] = &[
         ("book books libro aklat", "books", "Bookcase"),
         ("notebook notes kuwaderno notbuk", "notebook", "Notebook"),
         ("paper papers papel", "paper", "Paper"),
-        ("pen pens bolpen ballpen", "pen", ""),
-        ("pencil pencils lapis", "pencil", ""),
+        ("pen pens bolpen ballpen", "pen", "File:GelPen.jpg"),
+        ("pencil pencils lapis", "pencil", "File:Colored-Pencils.jpg"),
         ("list checklist listahan", "checklist", "Checklist"),
         ("calendar kalendaryo", "calendar", ""),
         ("school schools paaralan eskwela", "classroom", "Classroom"),
         ("teacher teachers guro titser", "teacher classroom", "Teacher"),
         ("student students estudyante", "students", "Student"),
         ("office offices opisina trabaho", "office desk", "Cubicle"),
-        ("desk desks", "office desk", ""),
+        ("desk desks", "office desk", "File:Desk333.JPG"),
         ("meeting meetings pulong", "business meeting", "Meeting"),
         ("factory factories pabrika", "factory", "Factory"),
         ("car cars kotse sasakyan", "car", "Car"),
@@ -192,8 +261,16 @@ const THINGS: &[(Topic, &[Thing])] = &[
         ("bicycle bike bikes bisikleta", "bicycle", "Bicycle"),
         ("traffic trapik", "traffic jam", "Traffic congestion"),
         ("road roads street kalsada kalye", "street", "Street"),
-        ("airplane plane planes eroplano", "airplane", ""),
-        ("airport", "airport", "Airport terminal"),
+        ("airplane airplanes plane planes eroplano", "airplane", "Airplane|File:American Boeing 737-800 N923NN DCA VA1.jpg"),
+        ("airport paliparan", "airport", "Airport terminal"),
+        ("tricycle traysikel", "motorized tricycle", "Motorized tricycle (Philippines)"),
+        ("taxi taxis", "taxi", "Taxi"),
+        ("ferry ferries", "ferry", "Ferry"),
+        ("suitcase luggage maleta bagahe", "suitcase", "Suitcase"),
+        ("hotel hotels", "hotel", "Hotel"),
+        ("park parks parke", "city park", "Park"),
+        ("mall malls", "shopping mall", "Shopping mall"),
+        ("apartment apartments condo condominium rent renta upa", "apartment building", "Apartment"),
         ("train trains tren", "train", "Train"),
         ("ship ships boat boats barko bangka", "ship", "Ship"),
         ("map maps mapa", "paper map", "Map"),
@@ -269,6 +346,35 @@ const BEFORE_VERB: &str = "i you we they he she it who to can will would could s
 const AFTER_VERB: &str =
     "a an the this that these those my your our his her their its me him them us it";
 
+/// Things that are also something people do: "farmers still plant rice", "we ship it".
+const ALSO_VERBS: &str = "plant plants ship ships book books phone phones water waters shop shops \
+    store stores cook cooks rock rocks run train trains fish fire fires milk map maps list lists \
+    table house bank banks bag bags park parks coin count camera gift light lamp bike board dress \
+    match fan farm farms film salt bus paper pen clock cloud clouds rain rains storm storms snow \
+    flood floods pencil cable";
+
+/// Words between somebody and what they do.
+const ADVERBS: &str = "still often usually always never also really even only sometimes rarely \
+    together already soon once actually now just";
+
+/// Words that a sentence begins with before a name: "Visit Cebu".
+const HELLOS: &str = "visit see hello hi hey dear thanks thank moving living going making growing \
+    cooking inside outside maybe perhaps according legend legends rumor welcome discover explore \
+    remembering introducing today why how what when where who which did does kung bakit paano ano \
+    sino saan kailan kumusta";
+
+/// Words of space, flight, the weather and the past.
+const ARCHIVES: &str = "space spaceflight nasa rocket moon planet star galaxy telescope asteroid \
+    comet meteor astronaut orbit satellite spacecraft mars venus jupiter saturn neptune uranus \
+    mercury pluto solar lunar eclipse aurora nebula universe cosmos apollo hubble launch lander \
+    airplane aircraft airline pilot jet aviation helicopter runway wright hurricane typhoon storm \
+    climate weather tornado thunderstorm rain cloud bagyo ulan war battle soldier army empire king \
+    queen revolution colonial colony ancient century medieval kasaysayan digmaan bayani";
+
+/// What people ask of who watches.
+const CALLS: &str = "comment comments follow subscribe share save i-save i-share i-follow i-like \
+    i-try i-comment tag tell link bio";
+
 /// Tagalog words nearly every Taglish sentence has.
 const TAGALOG: &str = "ang ng sa mga na mo ko ka ba lang yung 'yung hindi huwag wag para kasi pero \
     kung ay si ni natin namin niyo nila siya sila kami tayo ito eto iyan yan iyon po rin din naman \
@@ -309,12 +415,20 @@ pub(super) fn singular(word: &str) -> &str {
     }
 }
 
-/// The everyday thing a word names. "perang" is "pera" with the little word "na" on it.
-fn thing(word: &str) -> Option<(Topic, Thing)> {
+/// The everyday thing a word names, first the one that suits what all of it is about: "apoy" in a
+/// recipe is the stove. "perang" is "pera" with the little word "na" on it.
+fn thing(word: &str, about: Option<Topic>) -> Option<(Topic, &'static Thing)> {
     let find = |word: &str| {
-        THINGS.iter().find_map(|(topic, rows)| {
-            let row = rows.iter().find(|(said, ..)| listed(said, word))?;
-            Some((*topic, *row))
+        let rows = THINGS
+            .iter()
+            .flat_map(|(topic, rows)| rows.iter().map(|row| (*topic, row)));
+        let mut rows = rows.filter(|(_, row)| listed(row.0, word));
+        let first = rows.next()?;
+        let suits = |row: &(Topic, &Thing)| Some(row.0) == about;
+        Some(if suits(&first) {
+            first
+        } else {
+            rows.find(suits).unwrap_or(first)
         })
     };
     let linked = word
@@ -326,6 +440,17 @@ fn thing(word: &str) -> Option<(Topic, Thing)> {
         .or_else(|| sign.and_then(|sign| find(sign.encode_utf8(&mut [0; 4]))))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// A person, a place or a work.
+    Name,
+    /// An everyday thing of [`THINGS`].
+    Thing(Topic),
+    /// Any other word. It says something only together with what all of it is about: the slopes of
+    /// Mayon, the boulders of Bennu.
+    Plain,
+}
+
 /// Something a picture can show, where it is said.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Subject {
@@ -333,35 +458,69 @@ pub(crate) struct Subject {
     pub word: usize,
     /// How sure it is that a picture of it can be found; higher comes first.
     pub score: u8,
-    /// The Wikipedia article about it, where that is sure to be about the same thing.
-    pub article: Option<String>,
-    /// What to search for, best first: one or two tries.
-    pub tries: Vec<Query>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Query {
-    pub ask: String,
-    /// The title of a picture has to have one of these words. None: the words of `ask`.
+    pub kind: Kind,
+    /// Words that say what it is. A picture of it has one of them in its title.
     pub names: Vec<String>,
-    /// Something of every day, which the archives of NASA have no pictures of.
-    pub everyday: bool,
-}
-
-impl Query {
-    fn plain(ask: String) -> Self {
-        Self {
-            ask,
-            names: Vec::new(),
-            everyday: false,
-        }
-    }
+    /// Titles that the English Wikipedia may have an article about it under, best first.
+    pub articles: Vec<String>,
+    /// The article, or the "File:..." of Wikimedia Commons, whose picture shows it.
+    pub picture: Option<String>,
+    /// What to search for, best first.
+    pub tries: Vec<String>,
+    /// What all of it is about.
+    pub main: bool,
 }
 
 impl Subject {
     /// What it is called, in English.
     pub fn name(&self) -> &str {
-        self.tries.last().map_or("", |query| query.ask.as_str())
+        self.tries.last().map_or("", String::as_str)
+    }
+
+    fn thing(word: usize, topic: Topic, row: &Thing) -> Self {
+        let (all, ask, article) = *row;
+        let own = all.split(' ').next().unwrap_or(ask);
+        let names = all.split(' ').chain(ask.split(' ').next_back());
+        let (article, file) = article.split_once('|').unwrap_or((article, ""));
+        let picture = if file.is_empty() { article } else { file };
+        Self {
+            word,
+            score: 10,
+            kind: Kind::Thing(topic),
+            names: (names.filter(|name| name.chars().count() > 1))
+                .map(str::to_owned)
+                .collect(),
+            articles: (!article.is_empty())
+                .then(|| article.into())
+                .into_iter()
+                .collect(),
+            picture: (!picture.is_empty()).then(|| picture.into()),
+            tries: (iter::once(ask).chain(Some(own).filter(|own| *own != ask)))
+                .map(str::to_owned)
+                .collect(),
+            main: false,
+        }
+    }
+
+    fn named(word: usize, titles: Vec<String>, names: Vec<String>) -> Self {
+        Self {
+            word,
+            score: NAME,
+            kind: Kind::Name,
+            names,
+            tries: vec![titles[0].to_lowercase()],
+            articles: titles,
+            picture: None,
+            main: false,
+        }
+    }
+
+    /// Whether two of them are about the same.
+    fn is(&self, other: &Subject) -> bool {
+        match (self.kind, other.kind) {
+            (Kind::Thing(_), Kind::Thing(_)) => self.names[0] == other.names[0],
+            _ => self.names.iter().any(|name| other.names.contains(name)),
+        }
     }
 }
 
@@ -369,134 +528,452 @@ impl Subject {
 const NAME: u8 = 8;
 const NOUN: u8 = 5;
 
-/// What is said that a picture can show, in the order it is said.
-pub(crate) fn subjects(words: &[&str]) -> Vec<Subject> {
-    let said: Vec<String> = words.iter().map(|word| bare(word)).collect();
-    let tagalog = said.iter().filter(|word| listed(TAGALOG, word)).count() * 12 > said.len();
-    let names = names(words, &said);
-    // What keeps coming back says what a plain word is about: the boulders of Bennu, the craters of
-    // the moon.
-    let returns = (0..words.len()).filter(|i| {
-        let far = thing(&said[*i]).is_some_and(|(topic, _)| topic == Topic::Sky);
-        far || names.iter().any(|(at, _)| at == i)
-    });
-    let anchor = (returns.clone())
-        .map(|i| {
-            (
-                returns
-                    .clone()
-                    .filter(|other| said[*other] == said[i])
-                    .count(),
-                i,
-            )
-        })
-        .filter(|(times, _)| *times >= 2)
-        .min_by_key(|(times, i)| (std::cmp::Reverse(*times), *i))
-        .map(|(_, i)| said[i].as_str());
-    let mut found: Vec<Subject> = Vec::new();
-    let mut i = 0;
-    while i < words.len() {
-        let next = i + 1;
-        let name = names.iter().find(|(at, _)| *at == i).map(|(_, name)| name);
-        let known = thing(&said[i]).filter(|_| !acts(words, &said, i));
-        // "GOLD" is a mission, "Gold" is gold.
-        if let Some((topic, (all, ask, article))) =
-            known.filter(|_| name.is_none() || !capitals(words[i]))
-        {
-            let own = all.split(' ').next().unwrap_or(ask);
-            let names = (all.split(' '))
-                .chain(ask.split(' ').next_back())
-                .filter(|word| word.chars().count() > 1)
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            let query = |ask: &str| Query {
-                ask: ask.into(),
-                names: names.clone(),
-                everyday: topic != Topic::Sky,
-            };
-            let own = Some(own).filter(|own| *own != ask);
-            // Which one it is: a geomagnetic storm looks like no other storm.
-            let which = i.checked_sub(1).filter(|&before| {
-                !stops(words[before])
-                    && thing(&said[before]).is_none()
-                    && (!tagalog || foreign(&said[before]))
-                    && says_which(&said[before])
+/// The words of a video, read as one text: what it is about, and what it names that a picture can
+/// show, in the order it is said.
+#[derive(Clone, Debug)]
+pub(crate) struct Story {
+    words: Vec<String>,
+    said: Vec<String>,
+    topic: Option<Topic>,
+    tagalog: bool,
+    /// Everything that is named, before anybody knows what all of it is about.
+    named: Vec<Subject>,
+    pub subjects: Vec<Subject>,
+    /// Words of the first sentences that may be the name of what it is about, to be looked up.
+    maybe: Vec<Subject>,
+    /// What all of it is about, when there is one such thing.
+    pub about: Option<Subject>,
+}
+
+impl Story {
+    pub fn of(words: &[&str]) -> Self {
+        let said: Vec<String> = words.iter().map(|word| bare(word)).collect();
+        let mut story = Self {
+            words: words.iter().map(|word| (*word).to_owned()).collect(),
+            tagalog: said.iter().filter(|word| listed(TAGALOG, word)).count() * 12 > said.len(),
+            said,
+            topic: topic(words),
+            named: Vec::new(),
+            subjects: Vec::new(),
+            maybe: Vec::new(),
+            about: None,
+        };
+        story.read(words);
+        story.settle(&[]);
+        story
+    }
+
+    fn read(&mut self, words: &[&str]) {
+        let said = &self.said;
+        let names = names(words, said);
+        let is_name = |at: usize| names.iter().any(|(name, _)| *name == at);
+        let first_sentences = {
+            let mut ends = (0..words.len()).filter(|&i| ends_sentence(words[i]));
+            ends.next();
+            ends.next().unwrap_or(words.len())
+        };
+        let mut i = 0;
+        while i < words.len() {
+            let next = i + 1;
+            let starts = i == 0 || ends_sentence(words[i - 1]);
+            let known = thing(&said[i], self.topic).filter(|_| !acts(words, said, i));
+            let span = is_name(i).then(|| span(words, said, i));
+            // "Mayon Volcano" is no volcano like any other, and "GOLD" is a mission.
+            let known = known.filter(|_| {
+                span.as_ref()
+                    .is_none_or(|span| span.len() == 1 && !capitals(words[i]))
             });
-            found.push(Subject {
-                word: i,
-                score: 10,
-                article: (which.is_none() && !article.is_empty()).then(|| article.into()),
-                tries: match which {
-                    Some(which) => vec![Query::plain(format!("{} {}", said[which], said[i]))],
-                    None => [Some(ask), own].into_iter().flatten().map(query).collect(),
-                },
-            });
-        } else if let Some(name) = name {
-            // "Kennedy Space Center" and "Lunar Reconnaissance Orbiter" are one name each.
-            let capital = |at: usize| words[at].starts_with(char::is_uppercase);
-            let (mut first, mut last) = (i, i);
-            let number = |at: usize| said[at].parse::<u8>().is_ok();
-            while last + 1 < words.len()
-                && !stops(words[last])
-                && (capital(last + 1) || number(last + 1))
-            {
-                last += 1;
-            }
-            while first > 1
-                && !stops(words[first - 1])
-                && capital(first - 1)
-                && !ends_sentence(words[first - 2])
-            {
-                first -= 1;
-            }
-            let whole = said[first..=last].join(" ");
-            let query = |ask: &str| Query::plain(ask.into());
-            let mut tries = vec![query(&whole)];
-            tries.extend((whole != *name).then(|| query(name)));
-            found.push(Subject {
-                word: i,
-                score: NAME,
-                // "Mercury" alone is a planet, a metal or a god.
-                article: (last > first).then(|| {
-                    let name = words[first..=last].iter();
+            if let Some((topic, row)) = known {
+                // Which one it is: a geomagnetic storm looks like no other storm.
+                let which = i.checked_sub(1).filter(|&before| {
+                    !stops(words[before])
+                        && thing(&said[before], None).is_none()
+                        && (!self.tagalog || foreign(&said[before]))
+                        && says_which(&said[before])
+                });
+                self.named.push(match which {
+                    Some(which) => plain(i, &said[which..=i]),
+                    None => Subject::thing(i, topic, row),
+                });
+            } else if let Some(span) = span {
+                let title = |at: std::ops::Range<usize>| {
+                    let name = words[at].iter();
                     let name = name.map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()));
                     name.collect::<Vec<_>>().join(" ")
-                }),
-                tries,
-            });
-            i = last;
-        } else if (!tagalog || foreign(&said[i])) && noun(words, &said, i) {
-            // "landing site", "plasma bubbles": the last word is what it is.
-            let pair = !stops(words[i])
-                && next < words.len()
-                && thing(&said[next]).is_none()
-                && names.iter().all(|(at, _)| *at != next)
-                && looks_like_noun(&said[next]);
-            let last = if pair { next } else { i };
-            // "landing site", "geomagnetic field"
-            let first = match i.checked_sub(1) {
-                Some(before) if !stops(words[before]) && says_which(&said[before]) => before,
-                _ => i,
-            };
-            let own = said[first..=last].join(" ");
-            let about = anchor.map(|name| Query::plain(format!("{name} {own}")));
-            found.push(Subject {
-                word: i,
-                score: NOUN + u8::from(pair) + u8::from(anchor.is_some()),
-                article: None,
-                tries: about.into_iter().chain([Query::plain(own)]).collect(),
-            });
-            i = last;
+                };
+                // "Visit Cebu" begins with a word that may not belong to the name.
+                let rest = || {
+                    span.clone()
+                        .skip(1)
+                        .any(|at| thing(&said[at], None).is_none())
+                };
+                let unsure = span.len() > 1
+                    && (span.start == 0 || ends_sentence(words[span.start - 1]))
+                    && rest();
+                let mut titles = vec![title(span.clone())];
+                titles.extend(unsure.then(|| title(span.start + 1..span.end)));
+                let own = |at: &usize| {
+                    said[*at].chars().count() > 2
+                        && thing(&said[*at], None).is_none()
+                        && !listed(DOINGS, &said[*at])
+                };
+                let mut own: Vec<String> = (span.clone().filter(own))
+                    .map(|at| said[at].clone())
+                    .collect();
+                if own.is_empty() {
+                    own = said[span.clone()].to_vec();
+                }
+                self.named.push(Subject::named(i, titles, own));
+                i = span.end - 1;
+            } else if (!self.tagalog || foreign(&said[i])) && noun(words, said, i) {
+                // "landing site", "plasma bubbles": the last word is what it is.
+                let pair = !stops(words[i])
+                    && next < words.len()
+                    && thing(&said[next], None).is_none()
+                    && !is_name(next)
+                    && looks_like_noun(&said[next]);
+                let last = if pair { next } else { i };
+                // "landing site", "geomagnetic field"
+                let first = match i.checked_sub(1) {
+                    Some(before) if !stops(words[before]) && says_which(&said[before]) => before,
+                    _ => i,
+                };
+                self.named.push(plain(i, &said[first..=last]));
+                i = last;
+            } else if i < first_sentences
+                && looks_like_noun(&said[i])
+                && (starts && words[i].starts_with(char::is_uppercase)
+                    || self.tagalog && !starts && listed("ang ng sa yung si ni", &said[i - 1]))
+            {
+                // "Mayon erupted in 2018", "bakit maasim ang sinigang"
+                let title = vec![words[i].trim_matches(|c: char| !c.is_alphanumeric()).into()];
+                let own = vec![said[i].clone()];
+                self.maybe.push(Subject::named(i, title, own));
+            }
+            i += 1;
         }
-        i += 1;
+        let nouns = self.named.iter().filter(|s| s.kind == Kind::Plain);
+        let nouns = nouns.filter(|noun| noun.word < first_sentences);
+        let nouns = nouns.map(|noun| {
+            let title = noun.tries[0].clone();
+            Subject::named(noun.word, vec![title], noun.names.clone())
+        });
+        self.maybe.extend(nouns.collect::<Vec<_>>());
     }
-    found
+
+    /// What to look up to know which names are what: people, places, and what may be one. Those
+    /// that are said most come first.
+    pub fn titles(&self) -> Vec<String> {
+        let names = self.named.iter().filter(|s| s.kind == Kind::Name);
+        let mut names: Vec<&Subject> = names.collect();
+        names.sort_by_key(|name| std::cmp::Reverse(self.times(name)));
+        let mut titles: Vec<String> = Vec::new();
+        for title in names
+            .into_iter()
+            .chain(&self.maybe)
+            .flat_map(|s| &s.articles)
+        {
+            if !titles.contains(title) {
+                titles.push(title.clone());
+            }
+        }
+        titles
+    }
+
+    /// Takes in what the encyclopedia says of [`Story::titles`], and settles what all of it is about.
+    /// An article counts only when it speaks of what the video speaks of: Bennu is also a god.
+    pub fn settle(&mut self, articles: &[Article]) {
+        let context = self.context();
+        let checked = |subject: &Subject, sure: bool| {
+            subject.articles.iter().find_map(|title| {
+                let article = articles.iter().find(|article| article.asked == *title)?;
+                let need = if sure && title.contains(' ') { 1 } else { 2 };
+                (self.agrees(&context, article) >= need).then_some(article)
+            })
+        };
+        let mut subjects = self.named.clone();
+        for subject in subjects.iter_mut().filter(|s| s.kind == Kind::Name) {
+            match checked(subject, true) {
+                Some(article) => subject.know(article),
+                None => subject.articles.clear(),
+            }
+        }
+        for maybe in &self.maybe {
+            let Some(article) = checked(maybe, false) else {
+                continue;
+            };
+            let word = &self.said[maybe.word];
+            for at in (0..self.said.len()).filter(|at| self.said[*at] == *word) {
+                let mut subject = maybe.clone();
+                subject.word = at;
+                subject.know(article);
+                subjects.retain(|known| known.word != at || known.kind == Kind::Name);
+                if subjects.iter().all(|known| known.word != at) {
+                    subjects.push(subject);
+                }
+            }
+        }
+        subjects.sort_by_key(|subject| subject.word);
+        self.subjects = subjects;
+        self.about = self.about();
+        let Some(about) = self.about.clone() else {
+            // "The slopes" of nothing in particular are the slopes of anything.
+            self.subjects.retain(|subject| subject.kind != Kind::Plain);
+            return;
+        };
+        for subject in &mut self.subjects {
+            subject.main = subject.is(&about);
+            // "The church" in a story about one place is one church, not any.
+            let one = about.kind == Kind::Name
+                && matches!(subject.kind, Kind::Thing(_))
+                && subject.word > 0
+                && listed("the its his her their our", &self.said[subject.word - 1]);
+            if one && !subject.main {
+                subject.kind = Kind::Plain;
+                subject.score = NOUN;
+                (subject.articles, subject.picture) = (Vec::new(), None);
+                subject.tries.truncate(1);
+            }
+            if subject.kind == Kind::Plain && !subject.tries[0].contains(about.name()) {
+                subject.tries[0] = format!("{} {}", about.name(), subject.tries[0]);
+            }
+        }
+    }
+
+    /// A search for the article about what all of it is about, when its own name does not lead there:
+    /// "bennu asteroid".
+    pub fn unclear(&self) -> Option<String> {
+        let about = self.about.as_ref()?;
+        if about.kind != Kind::Name || about.picture.is_some() || !about.articles.is_empty() {
+            return None;
+        }
+        let near = self.subjects.iter().filter(|s| !s.main);
+        let near = near.filter(|s| matches!(s.kind, Kind::Thing(_)));
+        let near = near.max_by_key(|s| (self.times(s), std::cmp::Reverse(s.word)));
+        let near = near.map_or("", |s| s.names[0].as_str());
+        Some(format!("{} {near}", about.name()).trim().to_owned())
+    }
+
+    /// The one of the articles a search found that is about it.
+    pub fn found(&mut self, articles: &[Article]) {
+        let Some(about) = &self.about else { return };
+        let context = self.context();
+        let own = |article: &&Article| {
+            let title = article.title.to_lowercase();
+            about.names.iter().any(|name| title.contains(name.as_str()))
+                && self.agrees(&context, article) >= 2
+        };
+        let Some(article) = articles.iter().find(own).cloned() else {
+            return;
+        };
+        let mains = self.subjects.iter_mut().filter(|subject| subject.main);
+        for subject in mains.chain(&mut self.about) {
+            subject.picture = article.picture.clone();
+            subject.articles = vec![article.title.clone()];
+        }
+    }
+
+    /// What the words from `from` to `to` speak of, in English.
+    pub fn near(&self, from: usize, to: usize) -> Vec<String> {
+        let mut near: Vec<String> = Vec::new();
+        for word in &self.said[from.min(to)..to.min(self.said.len())] {
+            let year = word
+                .parse()
+                .is_ok_and(|year: u32| (1000..2100).contains(&year));
+            if let Some((_, row)) = thing(word, self.topic) {
+                near.extend(row.0.split(' ').next().map(str::to_owned));
+            } else if year || tells(word) && (!self.tagalog || foreign(word)) {
+                near.push(word.clone());
+            }
+        }
+        near.sort();
+        near.dedup();
+        near
+    }
+
+    fn context(&self) -> Vec<String> {
+        self.near(0, self.said.len())
+    }
+
+    /// How many things that the video speaks of an article speaks of, too.
+    fn agrees(&self, context: &[String], article: &Article) -> usize {
+        let split = |text: &str| -> Vec<String> {
+            let words = text.split(|c: char| !c.is_alphanumeric());
+            words.map(str::to_lowercase).collect()
+        };
+        let (title, text) = (split(&article.asked), split(&article.text));
+        let own = |word: &&String| !title.iter().any(|title| akin(title, word));
+        let context = context.iter().filter(own);
+        let same = context.filter(|word| text.iter().any(|other| akin(other, word)));
+        // A video in Tagalog names things of the Philippines without saying so.
+        let home = self.tagalog
+            && text
+                .iter()
+                .any(|w| w.starts_with("philippin") || w.starts_with("filipin"));
+        same.count() + usize::from(home)
+    }
+
+    /// How often it is named.
+    fn times(&self, subject: &Subject) -> usize {
+        let named = |word: &&String| match subject.kind {
+            Kind::Thing(_) => {
+                let row = thing(word, self.topic).map(|(_, row)| row.0);
+                row.and_then(|all| all.split(' ').next()) == Some(subject.names[0].as_str())
+            }
+            _ => (subject.names.iter()).any(|name| singular(name) == singular(word)),
+        };
+        self.said.iter().filter(named).count().max(1)
+    }
+
+    /// What is named most, and early: a video says soon what it is about.
+    fn about(&self) -> Option<Subject> {
+        let first = self.words.iter().position(|word| ends_sentence(word));
+        let first = first.unwrap_or(self.words.len());
+        let weight = |subject: &Subject| {
+            let early = if subject.word <= first { 3 } else { 0 };
+            let sure = usize::from(!subject.articles.is_empty() && subject.kind == Kind::Name);
+            2 * self.times(subject) + early + 2 * sure
+        };
+        let named = self.subjects.iter().filter(|s| s.kind != Kind::Plain);
+        let best = named.max_by_key(|s| (weight(s), std::cmp::Reverse(s.word)))?;
+        (weight(best) >= 5).then(|| Subject {
+            main: true,
+            ..best.clone()
+        })
+    }
+
+    /// Whether any picture of what it is about suits any of its sentences. One of a phone does not.
+    pub fn wide(&self) -> bool {
+        self.about.as_ref().is_some_and(|about| match about.kind {
+            Kind::Name => true,
+            Kind::Thing(topic) => matches!(topic, Topic::Food | Topic::Nature | Topic::Sky),
+            Kind::Plain => false,
+        })
+    }
+
+    /// Whether it is about space, flight, the weather or the past, which NASA and the Internet
+    /// Archive have pictures of. One word is not enough: a volcano has a cone, and so has a rocket.
+    pub fn archives(&self) -> bool {
+        let mut sentences = 1;
+        let mut speak: Vec<usize> = Vec::new();
+        let mut words: Vec<&str> = Vec::new();
+        for (word, said) in self.words.iter().zip(&self.said) {
+            if listed(ARCHIVES, said) || listed(ARCHIVES, singular(said)) {
+                speak.push(sentences);
+                words.push(singular(said));
+            }
+            sentences += usize::from(ends_sentence(word));
+        }
+        speak.dedup();
+        words.sort_unstable();
+        words.dedup();
+        words.len() >= 2 && speak.len() * 3 >= sentences
+    }
+
+    /// Whether the words from `from` to `to` ask the viewer for something.
+    pub fn calls(&self, from: usize, to: usize) -> bool {
+        self.said[from..to].iter().any(|word| listed(CALLS, word))
+    }
+}
+
+impl Subject {
+    fn know(&mut self, article: &Article) {
+        self.picture = article.picture.clone();
+        self.articles = vec![article.title.clone()];
+        self.tries = vec![article.asked.to_lowercase()];
+        // Without the word before it that was no part of the name.
+        let asked = self.tries[0].clone();
+        self.names.retain(|name| asked.contains(name.as_str()));
+        if self.names.is_empty() {
+            self.names = vec![asked];
+        }
+    }
+}
+
+/// Something that is in no list. What it belongs to comes in front of it later.
+fn plain(word: usize, said: &[String]) -> Subject {
+    Subject {
+        word,
+        score: NOUN + u8::from(said.len() > 1),
+        kind: Kind::Plain,
+        names: said.last().cloned().into_iter().collect(),
+        articles: Vec::new(),
+        picture: None,
+        tries: vec![said.join(" ")],
+        main: false,
+    }
+}
+
+/// The words of the name that word `i` is a part of: "Kennedy Space Center", "Apollo 11".
+fn span(words: &[&str], said: &[String], i: usize) -> std::ops::Range<usize> {
+    let capital = |at: usize| words[at].starts_with(char::is_uppercase);
+    let number = |at: usize| said[at].parse::<u8>().is_ok();
+    let (mut first, mut last) = (i, i);
+    while last + 1 < words.len() && !stops(words[last]) && (capital(last + 1) || number(last + 1)) {
+        last += 1;
+    }
+    while first > 0 && !stops(words[first - 1]) && capital(first - 1) {
+        let starts = first == 1 || ends_sentence(words[first - 2]);
+        if starts && !may_be_name(&said[first - 1]) {
+            break;
+        }
+        first -= 1;
+    }
+    first..last + 1
+}
+
+/// Whether a word that has a capital only because a sentence begins could be a name.
+fn may_be_name(word: &str) -> bool {
+    word.chars().count() >= 3
+        && !word.contains('\'')
+        && ![
+            TIMES,
+            DOINGS,
+            PLAIN,
+            BEFORE_NOUN,
+            BEFORE_VERB,
+            TAGALOG,
+            HELLOS,
+        ]
+        .iter()
+        .any(|list| listed(list, word))
+        && !super::documentary::filler(word)
+}
+
+/// Whether a word says what a text is about.
+fn tells(word: &str) -> bool {
+    word.chars().count() >= 4
+        && word.chars().all(char::is_alphabetic)
+        && !super::documentary::filler(word)
+        && ![
+            TIMES,
+            DOINGS,
+            PLAIN,
+            BEFORE_NOUN,
+            BEFORE_VERB,
+            AFTER_VERB,
+            TAGALOG,
+        ]
+        .iter()
+        .any(|list| listed(list, word))
+}
+
+/// Whether two words have one root: "erupted" and "eruption", "volcano" and "volcanic".
+pub(super) fn akin(a: &str, b: &str) -> bool {
+    const ENDS: &str =
+        "s es ed ing ion ions er ers or al ally ic y ies ly ity ment ist o os oes e a an";
+    let same: usize = (a.chars().zip(b.chars()))
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    let end = |end: &str| end.is_empty() || listed(ENDS, end);
+    a == b || same >= 4 && end(&a[same..]) && end(&b[same..])
 }
 
 /// What the whole of it is about, by the things that are named.
 pub(crate) fn topic(words: &[&str]) -> Option<Topic> {
     let mut times: Vec<(Topic, usize)> = Vec::new();
-    for (topic, _) in words.iter().filter_map(|word| thing(&bare(word))) {
+    for (topic, _) in words.iter().filter_map(|word| thing(&bare(word), None)) {
         match times.iter_mut().find(|(known, _)| *known == topic) {
             Some((_, times)) => *times += 1,
             None => times.push((topic, 1)),
@@ -551,17 +1028,26 @@ fn capitals(word: &str) -> bool {
         && letters().filter(|c| c.is_uppercase()).count() * 4 > letters().count() * 3
 }
 
-/// Whether a word is what somebody does: "I book a flight", "Phone your mother".
+/// Whether a word is what somebody does: "I book a flight", "Phone your mother", "farmers still
+/// plant rice".
 fn acts(words: &[&str], said: &[String], i: usize) -> bool {
     let before = i.checked_sub(1).filter(|&before| !stops(words[before]));
     let before = before.map(|before| said[before].as_str());
     let after = said.get(i + 1).filter(|_| !stops(words[i]));
-    if before.is_some_and(|word| listed(BEFORE_NOUN, word)) {
+    if before.is_some_and(|word| listed(BEFORE_NOUN, word)) && before != Some("to") {
         return false;
     }
-    before.is_some_and(|word| listed(BEFORE_VERB, word))
-        && after.is_some_and(|word| listed(AFTER_VERB, word))
-        || before.is_none() && after.is_some_and(|word| listed(AFTER_VERB, word))
+    let taken = |word: &String| listed(AFTER_VERB, word);
+    if let Some(after) = after.filter(|_| listed(ALSO_VERBS, &said[i])) {
+        let something = taken(after) || thing(after, None).is_some();
+        let Some(before) = before else {
+            return something;
+        };
+        let somebody = before.len() > 3 && before.ends_with('s') && !before.ends_with("ss");
+        return (something || after.ends_with('s') && looks_like_noun(after))
+            && (somebody || listed(BEFORE_VERB, before) || listed(ADVERBS, before));
+    }
+    before.is_none_or(|word| listed(BEFORE_VERB, word)) && after.is_some_and(taken)
 }
 
 /// Whether a word is spelled as Tagalog never is, so that it is an English word in Taglish.
@@ -656,17 +1142,94 @@ mod tests {
         Pangalawa, ilagay mo sa hiwalay na bank account para hindi mo magalaw. Pangatlo, huwag \
         mong i-check araw-araw. After one year, may ₱18,250 ka na. Follow for more tipid tips!";
 
-    /// The word and the first thing to search for.
-    fn asks(text: &str) -> Vec<(String, String)> {
+    fn story(text: &str) -> Story {
         let words: Vec<&str> = text.split_whitespace().collect();
-        subjects(&words)
-            .into_iter()
-            .map(|s| (bare(words[s.word]), s.tries[0].ask.clone()))
+        Story::of(&words)
+    }
+
+    /// Prints what is read in the scripts of a folder: `STORY=folder cargo test -- told --ignored`.
+    #[test]
+    #[ignore = "prints what is read in scripts"]
+    fn told() {
+        let mut files: Vec<_> = std::fs::read_dir(std::env::var("STORY").unwrap())
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .collect();
+        files.sort();
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            let words: Vec<&str> = text.split_whitespace().collect();
+            let mut story = Story::of(&words);
+            println!(
+                "\n== {} {:?} archives {}",
+                file.file_name().unwrap().display(),
+                story.topic,
+                story.archives()
+            );
+            let titles = story.titles();
+            println!("  look up {titles:?}");
+            let told = crate::footage::wikipedia::articles(&titles[..titles.len().min(20)])
+                .unwrap_or_else(|e| {
+                    println!("{e:#}");
+                    vec![]
+                });
+            let context = story.context();
+            println!("  context {context:?}");
+            for a in &told {
+                println!(
+                    "  article {} -> {} agrees {} {:?}",
+                    a.asked,
+                    a.title,
+                    story.agrees(&context, a),
+                    a.picture
+                );
+            }
+            story.settle(&told);
+            println!(
+                "  about {:?} unclear {:?}",
+                story
+                    .about
+                    .as_ref()
+                    .map(|a| (a.name(), a.articles.clone(), a.names.clone())),
+                story.unclear()
+            );
+            for s in &story.subjects {
+                println!(
+                    "  {:12} {:?} {} {:?} {:?} {:?}",
+                    words[s.word],
+                    s.kind,
+                    if s.main { "MAIN" } else { "" },
+                    s.tries,
+                    s.picture,
+                    s.names
+                );
+            }
+        }
+    }
+
+    /// The word and the first thing to search for.
+    fn asks(story: &Story) -> Vec<(&str, &str)> {
+        let found = story.subjects.iter();
+        found
+            .map(|s| (story.said[s.word].as_str(), s.tries[0].as_str()))
             .collect()
     }
 
     fn said(text: &str) -> Vec<String> {
-        asks(text).into_iter().map(|(word, _)| word).collect()
+        let story = story(text);
+        asks(&story)
+            .into_iter()
+            .map(|(word, _)| word.to_owned())
+            .collect()
+    }
+
+    fn article(asked: &str, text: &str) -> Article {
+        Article {
+            asked: asked.into(),
+            title: format!("{asked} (article)"),
+            text: text.into(),
+            picture: Some(format!("File:{asked}.jpg")),
+        }
     }
 
     #[test]
@@ -683,28 +1246,27 @@ mod tests {
                 "bed"
             ]
         );
-        let words: Vec<&str> = EN.split_whitespace().collect();
-        assert_eq!(topic(&words), Some(Topic::Home));
-        for subject in subjects(&words) {
-            assert!((1..=3).contains(&subject.tries.len()));
-        }
+        let story = story(EN);
+        assert_eq!(story.topic, Some(Topic::Home));
+        assert_eq!(story.about, None, "about many things");
+        assert!(!story.archives());
     }
 
     #[test]
     fn taglish_is_searched_in_english_and_its_verbs_are_left_out() {
-        let asks = asks(TL);
+        let saving = story(TL);
         let of = |word: &str| {
+            let asks = asks(&saving);
             asks.iter()
-                .find(|(said, _)| said == word)
-                .map(|a| a.1.as_str())
+                .find(|(said, _)| *said == word)
+                .map(|a| a.1.to_owned())
         };
-        assert_eq!(of("₱50"), Some("philippine peso banknote"));
-        assert_eq!(of("mag-ipon"), Some("piggy bank"));
-        assert_eq!(of("bayad"), Some("cash money"));
-        assert_eq!(of("bank"), Some("bank building"));
-        assert_eq!(asks.len(), 6, "{asks:?}");
-        let words: Vec<&str> = TL.split_whitespace().collect();
-        assert_eq!(topic(&words), Some(Topic::Money));
+        assert_eq!(of("₱50").as_deref(), Some("philippine peso banknote"));
+        assert_eq!(of("mag-ipon").as_deref(), Some("piggy bank"));
+        assert_eq!(of("bayad").as_deref(), Some("cash money"));
+        assert_eq!(of("bank").as_deref(), Some("bank building"));
+        assert_eq!(saving.subjects.len(), 6);
+        assert_eq!(saving.topic, Some(Topic::Money));
         // The little words hang on: perang papel, teleponong luma.
         assert_eq!(
             said("Itago mo ang perang papel sa ilalim ng unan."),
@@ -713,35 +1275,110 @@ mod tests {
     }
 
     #[test]
-    fn an_article_is_named_only_where_it_is_sure_to_be_about_the_same() {
-        let words =
-            "My keys. The first Apollo 11 crew saw the Apollo program and geomagnetic storms.";
-        let words: Vec<&str> = words.split_whitespace().collect();
-        let found = subjects(&words);
-        let articles: Vec<Option<&str>> = found.iter().map(|s| s.article.as_deref()).collect();
+    fn a_recipe_is_about_its_dish_and_its_fire_is_the_stove() {
+        let adobo = story(
+            "Bakit matabang ang adobo mo? Hinahalo mo agad ang suka. Kulang sa bawang. Pakuluan mo \
+             sa mahinang apoy. Kalahating kilo ng manok, ₱120 lang.",
+        );
+        assert_eq!(adobo.about.as_ref().unwrap().names[0], "adobo");
+        assert!(adobo.wide() && adobo.subjects[0].main);
+        assert!(asks(&adobo).contains(&("suka", "vinegar")));
+        assert!(asks(&adobo).contains(&("bawang", "garlic")));
+        assert!(asks(&adobo).contains(&("apoy", "gas stove flame")));
+        let camp = story("The forest was dark. We lit a fire by the river.");
+        assert!(asks(&camp).contains(&("fire", "fire flames")));
+    }
+
+    #[test]
+    fn a_name_that_begins_a_sentence_is_a_name() {
+        let mayon = story(
+            "Mayon Volcano looks perfect. The cone is 2,462 meters high. Farmers still plant rice on \
+             the slopes. Would you live next to a volcano?",
+        );
+        let about = mayon.about.as_ref().unwrap();
         assert_eq!(
-            articles,
-            [Some("Key (lock)"), Some("Apollo 11"), None, None],
-            "Apollo alone is a god: {found:?}"
+            (about.name(), about.names.as_slice()),
+            ("mayon volcano", &["mayon".to_owned()][..])
+        );
+        let asks = asks(&mayon);
+        assert!(asks.contains(&("cone", "mayon volcano cone")), "{asks:?}");
+        assert!(
+            asks.contains(&("slopes", "mayon volcano slopes")),
+            "{asks:?}"
+        );
+        assert!(!asks.iter().any(|(said, _)| *said == "plant"), "{asks:?}");
+        assert!(!mayon.archives(), "a cone is no spaceship");
+        assert_eq!(
+            said("Visit Cebu before you buy a house."),
+            ["cebu", "house"]
         );
     }
 
     #[test]
-    fn a_verb_is_no_thing_and_a_name_that_returns_says_what_a_word_is_about() {
+    fn a_plain_word_of_nothing_in_particular_is_not_searched_for() {
+        assert_eq!(said("I book a flight. Phone your mother."), ["mother"]);
         assert_eq!(
-            said("I book a flight. Phone your mother."),
-            ["flight", "mother"]
+            said("We had to correct the course. Here is the path."),
+            [""; 0]
         );
-        let talk = "Bennu has a lot of challenges for sample collection. We have huge boulders the \
-            size of three-story buildings parked on the edge of that landing site. The dust of \
-            Bennu gets into a vacuum cleaner.";
-        let asks = asks(talk);
-        let searched: Vec<&str> = asks.iter().map(|(_, ask)| ask.as_str()).collect();
-        assert!(searched.contains(&"bennu"), "{searched:?}");
-        assert!(searched.contains(&"bennu boulders"), "{searched:?}");
-        assert!(searched.contains(&"bennu vacuum cleaner"), "{searched:?}");
-        for no in ["challenges", "collection", "focused", "size", "edge"] {
-            assert!(!searched.iter().any(|ask| ask.contains(no)), "{searched:?}");
-        }
+        assert_eq!(
+            said("We ship it. They plant rice. Some plants need water."),
+            ["rice", "plants", "water"]
+        );
+    }
+
+    #[test]
+    fn an_article_counts_only_when_it_speaks_of_the_same() {
+        let mut talk = story(
+            "Bennu is an asteroid. We have huge boulders parked on the edge of that landing site. The \
+             spacecraft took a sample of Bennu back to Earth. NASA is happy.",
+        );
+        assert!(talk.archives());
+        assert!(
+            asks(&talk)
+                .iter()
+                .any(|(_, ask)| *ask == "bennu landing site")
+        );
+        assert!(talk.titles().contains(&"Bennu".to_owned()));
+        let god = article(
+            "Bennu",
+            "Ancient Egyptian deity linked with the Sun and rebirth.",
+        );
+        talk.settle(std::slice::from_ref(&god));
+        assert_eq!(talk.about.as_ref().unwrap().picture, None);
+        assert_eq!(talk.unclear().as_deref(), Some("bennu asteroid"));
+        let rock = Article {
+            title: "101955 Bennu".into(),
+            ..article(
+                "",
+                "A near-Earth asteroid with boulders. A spacecraft took a sample.",
+            )
+        };
+        talk.found(&[god, rock]);
+        assert_eq!(talk.about.as_ref().unwrap().articles, ["101955 Bennu"]);
+        assert!(
+            talk.subjects
+                .iter()
+                .filter(|s| s.main)
+                .all(|s| s.picture.is_some())
+        );
+    }
+
+    #[test]
+    fn what_no_list_knows_is_looked_up() {
+        let mut soup =
+            story("Bakit maasim ang batchoy mo? Kulang sa sabaw at sibuyas ang batchoy.");
+        assert_eq!(soup.about, None);
+        assert!(
+            soup.titles().contains(&"batchoy".to_owned()),
+            "{:?}",
+            soup.titles()
+        );
+        soup.settle(&[
+            article("batchoy", "Filipino noodle soup with pork and onion."),
+            article("maasim", "A town in Sarangani."),
+        ]);
+        assert_eq!(soup.about.as_ref().unwrap().name(), "batchoy");
+        assert_eq!(soup.subjects.iter().filter(|s| s.main).count(), 2);
     }
 }

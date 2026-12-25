@@ -1156,10 +1156,19 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
             ..Share::WORDS
         };
         progress("Finding footage for the pictures");
-        let places = finding::places(&said, total, share);
         let motion = job.req.motion;
         let gate = || job.gate();
-        let made = finding::illustrate(job.ws, &dir, &mut p, places, motion, progress, &gate)?;
+        let made = finding::illustrate(
+            job.ws,
+            &dir,
+            &mut p,
+            &said,
+            share,
+            &[],
+            motion,
+            progress,
+            &gate,
+        )?;
         finding::report(&mut job.report, &made.found, made.unanswered, made.warnings);
         if own == 0 && made.items.is_empty() {
             job.report.check(NO_PICTURES, Fix::Pictures);

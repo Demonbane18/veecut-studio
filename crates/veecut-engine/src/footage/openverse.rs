@@ -16,12 +16,18 @@ struct Page {
     results: Vec<Item>,
 }
 
+#[derive(Deserialize)]
+struct Tag {
+    name: String,
+}
+
 /// A picture or a sound.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Item {
     id: String,
     title: Option<String>,
+    tags: Option<Vec<Tag>>,
     foreign_landing_url: Option<String>,
     url: Option<String>,
     thumbnail: Option<String>,
@@ -108,6 +114,8 @@ fn sound(i: &Item, kind: MediaKind) -> Option<(Candidate, Vec<String>)> {
 /// What pictures and sounds have in common.
 fn describe(c: &mut Candidate, i: &Item, kind: &str) {
     c.title = clip_text(&plain(i.title.as_deref().unwrap_or("Untitled")), 120);
+    let tags = i.tags.iter().flatten().map(|tag| tag.name.as_str());
+    c.about = tags.collect::<Vec<_>>().join(" ");
     c.page_url = i
         .foreign_landing_url
         .clone()

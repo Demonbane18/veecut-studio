@@ -8,7 +8,7 @@ use super::{Edit, Report, clock, nothing, text};
 use crate::analyze::{self, MIN_PIECE};
 use crate::derive;
 use crate::ops::{self, Op};
-use crate::project::{Camera, Clip, Item, KenBurns, Point, Turn, Zoom};
+use crate::project::{Camera, Clip, Item, KenBurns, Point, TrackKind, Turn, Zoom};
 use crate::recipes::{self, count, speaker};
 use crate::transcript::TranscriptWord;
 
@@ -193,25 +193,57 @@ fn filmed(edit: &Edit, clip: &Clip, wanted: impl Fn(&str) -> bool) -> Option<(St
     Some((asset, at))
 }
 
-/// Which camera a clip shows, and the second of the talk it starts with.
-fn camera_of(edit: &Edit, cameras: &[Angle], clip: &Clip) -> Option<(usize, f64)> {
-    let number = |asset: &str| cameras.iter().position(|camera| camera.asset == asset);
-    let (asset, at) = filmed(edit, clip, |asset| number(asset).is_some())?;
-    let camera = number(&asset)?;
-    Some((camera, at - cameras[camera].offset))
+/// A clip on the main track of an edit with several cameras.
+struct Shot {
+    camera: usize,
+    /// The second of the talk its picture starts with.
+    shows: f64,
+    /// The one people hear then, on the voice's own track. A clip that slipped shows another.
+    hears: f64,
+}
+
+impl Shot {
+    fn of(edit: &Edit, cameras: &[Angle], item: &Item) -> Option<Shot> {
+        let clip = item.clip()?;
+        let number = |asset: &str| cameras.iter().position(|camera| camera.asset == asset);
+        let (asset, at) = filmed(edit, clip, |asset| number(asset).is_some())?;
+        let camera = number(&asset)?;
+        let shows = at - cameras[camera].offset;
+        let voice = recipes::speakers(&edit.p).first().map(|asset| &asset.id);
+        let middle = item.duration / 2.0;
+        let tracks = edit.p.tracks.iter().skip(1);
+        let mut sounds = tracks
+            .filter(|track| track.kind == TrackKind::Audio && !track.hidden)
+            .flat_map(|track| &track.items);
+        let hears = sounds.find_map(|sound| {
+            let heard = sound.clip().filter(|clip| Some(&clip.asset) == voice)?;
+            let into = item.start + middle - sound.start;
+            let within = (0.0..sound.duration).contains(&into) && !heard.muted;
+            within.then(|| heard.src_in + into * heard.speed - middle * clip.speed)
+        });
+        Some(Shot {
+            camera,
+            shows,
+            hears: hears.unwrap_or(shows),
+        })
+    }
+
+    /// Whether the picture is so far from the sound that people notice.
+    fn slipped(&self) -> bool {
+        (self.shows - self.hears).abs() > 0.08
+    }
 }
 
 fn shown(edit: &Edit, cameras: &[Angle]) -> Vec<Shown> {
     let items = edit.p.main().items.iter();
     let shots = items.filter_map(|item| {
-        let clip = item.clip()?;
-        let (camera, talk) = camera_of(edit, cameras, clip)?;
+        let shot = Shot::of(edit, cameras, item)?;
         Some(Shown {
             start: item.start,
             end: item.end(),
-            camera,
-            talk,
-            speed: clip.speed,
+            camera: shot.camera,
+            talk: shot.hears,
+            speed: item.clip()?.speed,
         })
     });
     shots.collect()
@@ -413,19 +445,20 @@ fn lay(
         .collect();
     ops::apply_all(&mut edit.p, &splits)?;
     let (mut ops, mut missed) = (Vec::new(), None);
-    let (mut gone, mut cut_out) = (Vec::new(), Vec::new());
+    let (mut gone, mut cut_out, mut slipped) = (Vec::new(), Vec::new(), 0);
     for item in &edit.p.main().items {
         let middle = (item.start + item.end()) / 2.0;
         let Some(clip) = item.clip().filter(|_| from <= middle && middle <= to) else {
             continue;
         };
-        let Some((now, talk)) = camera_of(edit, cameras, clip) else {
+        let Some(shot) = Shot::of(edit, cameras, item) else {
             continue;
         };
+        let talk = shot.hears;
         // Next to a cut the camera changes with the cut.
         let long = item.duration * clip.speed;
         let camera = planned(talk + MIN_PIECE.min(long / 2.0));
-        if camera == now {
+        if camera == shot.camera && !shot.slipped() {
             continue;
         }
         let Angle { asset, offset } = &cameras[camera];
@@ -433,6 +466,17 @@ fn lay(
         let recorded = lengths[camera];
         if src_in < -0.05 || src_in + long > recorded + 0.05 {
             missed.get_or_insert(item.start);
+            continue;
+        }
+        slipped += usize::from(shot.slipped());
+        if camera == shot.camera {
+            let back = clip.src_in + shot.hears - shot.shows;
+            let long = edit.p.asset(&clip.asset).map_or(0.0, |a| a.duration) - long;
+            ops.push(Op::Patch {
+                item: item.id.clone(),
+                patch: json!({ "src_in": back.clamp(0.0, long.max(0.0)) }),
+            });
+            edit.changed.push(item.id.clone());
             continue;
         }
         // How the one before was framed says nothing about this one. It looks as in the other
@@ -482,6 +526,12 @@ fn lay(
     }
     ops.extend(gone.into_iter().map(|item| Op::Delete { item }));
     ops::apply_all(&mut edit.p, &ops)?;
+    if slipped > 0 {
+        let clips = count(slipped, "clip");
+        (edit.warnings).push(format!(
+            "{clips} had slipped. The picture fits the voice again."
+        ));
+    }
     if let Some(at) = cut_out.first() {
         edit.warnings.push(format!(
             "The other camera shows its own background from {} on. Blur it or take it away there again.",

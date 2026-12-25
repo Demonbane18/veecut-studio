@@ -65,7 +65,7 @@ fn search_from(cursor: f64, len: f64, duration: f64, fresh: bool) -> f64 {
 /// Where a `len`-second shot can start at or after `from` in a video of `duration` seconds without
 /// a black frame in it; None when the rest of the video has no such place. Fades and slates are
 /// black, and black on a beat looks like a fault.
-fn lit_run(path: &Path, from: f64, len: f64, duration: f64) -> Option<f64> {
+pub(super) fn lit_run(path: &Path, from: f64, len: f64, duration: f64) -> Option<f64> {
     /// The frames beside the shot count too: rounding can show them.
     const BESIDE: f64 = 0.04;
     let mut at = from;

@@ -1629,7 +1629,7 @@ pub(crate) fn place_broll(
     let placed = ids.len().min(moments.len());
     for (k, id) in ids.iter().take(placed).enumerate() {
         let (a, b) = moments[k * moments.len() / placed];
-        cut_away(project, id, "broll", a, (b - a).clamp(1.5, 3.0))?;
+        cut_away(dir, project, id, "broll", a, (b - a).clamp(1.5, 3.0))?;
     }
     if placed < ids.len() {
         job.report.review.push(format!(
@@ -1646,9 +1646,20 @@ pub(crate) fn place_broll(
     Ok(())
 }
 
+/// Where in `source`, a video of `duration` seconds, to begin with `len` seconds of it: at or after
+/// `from`, past the slate or title card it opens with, and without a black frame.
+pub(crate) fn shows_from(source: &Path, duration: f64, from: f64, len: f64) -> f64 {
+    let last = (duration - len).max(0.0);
+    let from = from.max(edges::past_card(source)).min(last);
+    beat::lit_run(source, from, len, duration)
+        .or_else(|| beat::lit_run(source, 0.0, len, duration))
+        .unwrap_or(from)
+}
+
 /// One full-frame cutaway over `track` from `start`, for `len` seconds or as long as the footage
 /// lasts. Footage plays muted; stills get a slow push-in. Returns the new item's id.
 pub(crate) fn cut_away(
+    dir: &Path,
     project: &mut Project,
     asset: &str,
     track: &str,
@@ -1660,13 +1671,9 @@ pub(crate) fn cut_away(
     let (len, src_in) = if is_image {
         (len, 0.0)
     } else {
-        let len = len.min(footage.duration);
-        (
-            len,
-            (footage.duration * 0.1)
-                .min(footage.duration - len)
-                .max(0.0),
-        )
+        let (long, file) = (footage.duration, project.asset_path(dir, footage));
+        let len = len.min(long);
+        (len, shows_from(&file, long, long * 0.1, len))
     };
     let done = ops::apply(
         project,

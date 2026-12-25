@@ -171,7 +171,7 @@ fn another_camera_brings_its_own_framing() {
     desk.p.faces.insert("asset-2".into(), vec![face]);
     let clip = desk.p.main().items[1].id.clone();
     let own = json!({
-        "mask": { "asset": "asset-1", "src_in": 10.0, "blur": 0.5 },
+        "mask": { "asset": "asset-1", "offset": 10.0, "blur": 0.5 },
         "crop": { "x": 0.0, "y": 0.0, "w": 0.5, "h": 0.5 },
         "turn": 1,
         "zooms": [{ "at": 1.0, "duration": 2.0, "scale": 1.3, "focus": { "x": 0.1, "y": 0.1 } }],
@@ -257,4 +257,28 @@ fn a_name_goes_to_the_one_who_speaks_and_the_next_to_somebody_else() {
     let done = desk.run("name_tag name=Bea Cruz");
     assert_eq!(tag(&done.project, "Bea"), (from, to));
     assert!(done.warnings.is_empty(), "{:?}", done.warnings);
+}
+
+#[test]
+fn a_clip_that_slipped_is_in_step_again() {
+    let mut desk = podcast();
+    desk.keep("switch_camera camera=speaker");
+    let slip = |p: &mut Project| {
+        for i in [1, 2] {
+            let item = &p.main().items[i];
+            let (id, at) = (item.id.clone(), item.clip().unwrap().src_in + 0.8);
+            apply(
+                p,
+                json!({ "op": "patch", "item": id, "patch": { "src_in": at } }),
+            );
+        }
+    };
+    slip(&mut desk.p);
+    for ask in [
+        "switch_camera camera=speaker",
+        "switch_camera camera=2 from=0 to=24.5",
+    ] {
+        // `on` checks that every picture is of the moment people hear.
+        assert!(!on(&desk.run(ask).project).is_empty());
+    }
 }

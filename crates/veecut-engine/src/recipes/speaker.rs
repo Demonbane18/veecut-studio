@@ -387,6 +387,13 @@ pub(crate) fn note_people(
     words: &[TranscriptWord],
     range: (f64, f64),
 ) -> Result<()> {
+    // One of several cameras: who speaks when was told by all of them.
+    let several = project.cameras.get(asset);
+    if let Some(camera) = several.filter(|camera| camera.offset.is_some()).cloned() {
+        let mut faces = seen.largest();
+        faces.retain(|face| range.0 <= face.t && face.t <= range.1);
+        return note(project, asset, faces, camera);
+    }
     let mut turns = turns(seen, words);
     let mut faces = speaker_faces(seen, &turns);
     turns.retain(|turn| turn.from < range.1 && turn.to > range.0);

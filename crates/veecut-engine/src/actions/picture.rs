@@ -126,6 +126,15 @@ pub(super) fn when(edit: &mut Edit, lasts: f64) -> Result<(f64, f64)> {
     Ok((from, to.min(end)))
 }
 
+/// Where a video laid over the edit begins: past the slate and the black it opens with.
+pub(super) fn opening(edit: &Edit, asset: &str) -> f64 {
+    let video = edit.p.asset(asset).filter(|a| a.kind == AssetKind::Video);
+    video.map_or(0.0, |video| {
+        let file = edit.p.asset_path(edit.scene.dir(), video);
+        recipes::shows_from(&file, video.duration, 0.0, video.duration.min(1.0))
+    })
+}
+
 pub(super) fn here(edit: &mut Edit) -> Result<Report> {
     let asset = edit.file("file", AssetRole::Image)?.expect("required");
     let (from, to) = when(edit, 3.0)?;
@@ -145,10 +154,13 @@ pub(super) fn here(edit: &mut Edit) -> Result<Report> {
     } else {
         footage.width as f32 / footage.height as f32
     };
-    let to = if kind == AssetKind::Image {
-        to
-    } else {
-        to.min(from + longest)
+    let (begins, to) = match kind {
+        AssetKind::Image => (0.0, to),
+        _ if full => (0.0, to.min(from + longest)),
+        _ => {
+            let begins = opening(edit, &asset);
+            (begins, to.min(from + longest - begins))
+        }
     };
     let canvas = (edit.p.canvas.width, edit.p.canvas.height);
     let mut graphics = edit.graphics();
@@ -167,7 +179,14 @@ pub(super) fn here(edit: &mut Edit) -> Result<Report> {
                 "There is no room beside the face there, so the picture fills the screen.".into(),
             );
         }
-        let id = recipes::cut_away(&mut edit.p, &asset, &track, from, to - from)?;
+        let id = recipes::cut_away(
+            edit.scene.dir(),
+            &mut edit.p,
+            &asset,
+            &track,
+            from,
+            to - from,
+        )?;
         raise_bars(&mut edit.p)?;
         edit.changed.push(id);
         return Ok((
@@ -182,7 +201,7 @@ pub(super) fn here(edit: &mut Edit) -> Result<Report> {
             track: Some(track),
             start: Some(from),
             index: None,
-            src_in: 0.0,
+            src_in: begins,
             duration: Some(to - from),
             frame: Some(frame),
             volume: None,
@@ -273,7 +292,14 @@ pub(super) fn broll(edit: &mut Edit) -> Result<Report> {
     for (k, asset) in files.iter().take(n).enumerate() {
         let (from, to) = spots[k * spots.len() / n];
         let track = free_track(&mut edit.p, "B-roll", from, to)?;
-        let id = recipes::cut_away(&mut edit.p, asset, &track, from, to - from)?;
+        let id = recipes::cut_away(
+            edit.scene.dir(),
+            &mut edit.p,
+            asset,
+            &track,
+            from,
+            to - from,
+        )?;
         edit.changed.push(id);
         edit.look_at.get_or_insert(from + 0.5);
     }

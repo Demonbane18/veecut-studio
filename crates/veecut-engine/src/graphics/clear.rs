@@ -57,6 +57,15 @@ pub(crate) fn below_forehead(face: Rect) -> Rect {
     }
 }
 
+/// The eyes and the mouth of a detected face, which nothing may cover.
+pub(crate) fn eyes_to_mouth(face: Rect) -> Rect {
+    Rect {
+        y: face.y + 0.2 * face.h,
+        h: 0.68 * face.h,
+        ..face
+    }
+}
+
 fn lies_on(place: Rect, faces: &[Rect]) -> bool {
     (faces.iter()).any(|&face| {
         let smaller = (face.w * face.h).min(place.w * place.h);
@@ -400,14 +409,23 @@ pub(crate) fn clear_of(
     )
 }
 
+/// A font with narrow letters, for a title that would have to be small or in many lines, and how
+/// large they are set for capitals as tall as those of the others.
+const NARROW: (&str, f32) = ("Anton", 0.82);
+
 /// The smallest letters of a title over the captions of `project`, which are never the larger ones.
-fn over_captions(project: &Project, preset: TextPreset) -> f32 {
+fn over_captions(project: &Project, text: &Text) -> f32 {
     use TextPreset::{Cta, Hook, Title};
     let shown = project.captions.mode != CaptionMode::Off
         && (project.tracks.iter())
             .any(|t| t.kind == TrackKind::Captions && !t.hidden && !t.items.is_empty());
-    match preset {
-        Title | Hook | Cta if shown => LARGER * super::asked_size(&project.captions),
+    let narrow = match &text.style.font {
+        Some(font) => font == NARROW.0,
+        None => text.preset == Hook,
+    };
+    let tall = if narrow { NARROW.1 } else { 1.0 };
+    match text.preset {
+        Title | Hook | Cta if shown => tall * LARGER * super::asked_size(&project.captions),
         // Whoever looks at a phone has to read what somebody does, too.
         TextPreset::LowerThird => {
             let (w, h) = (project.canvas.width, project.canvas.height);
@@ -450,13 +468,12 @@ fn clear_within(
     };
     taken.layers.extend(writing);
     let canvas = &project.canvas;
-    let least = over_captions(project, text.preset);
+    let least = over_captions(project, text);
     if resize && Graphics::text_size(text, canvas) < least {
         text.style.size = Some((least * 1000.0).ceil() / 1000.0);
     }
     // Beside the speaker there is room on a wide picture.
     let ways = (canvas.width > canvas.height, true);
-    let own = Graphics::text_size(text, canvas);
     let Some(seen) = measure(text, canvas) else {
         return Covers::Nothing;
     };
@@ -469,40 +486,24 @@ fn clear_within(
     let anywhere = text.position.is_none() && middle && !faces.is_empty();
     // Plain letters have the whole width once they have a place.
     text.position.get_or_insert(seen.at);
-    let mut best: Option<(f32, Text, Rect)> = None;
-    // With less room to the captions rather than on them.
-    let tries = [APART, GAP, 0.007]
-        .into_iter()
-        .flat_map(|apart| SIZES.map(|part| (apart, part)));
-    for (apart, part) in tries {
-        if apart < taken.apart {
-            if best.as_ref().is_some_and(|best| best.0 < taken.weight) {
-                break;
-            }
-            taken.apart = apart;
-        }
-        if part < 1.0 && (!resize || own * part < SMALLEST.max(least)) {
-            continue;
-        }
-        let mut trial = text.clone();
-        if part < 1.0 {
-            trial.style.size = Some((own * part * 1000.0).round() / 1000.0);
-        }
-        let Some(seen) = measure(&trial, canvas) else {
-            return Covers::Nothing;
-        };
-        let mut wanted = seen.frame;
-        if anywhere {
-            // Over the head, where a title belongs, rather than under the chin.
-            wanted.y = safe.y + 0.25 * safe.h - wanted.h / 2.0;
-        }
-        let (cost, place) = taken.place(wanted, seen.moves, ways);
-        // Somewhat smaller where it belongs is better than large at the other end.
-        let cost = cost + 0.6 * (1.0 - part);
-        if best.as_ref().is_none_or(|best| cost < best.0) {
-            let (dx, dy) = (place.x - seen.frame.x, place.y - seen.frame.y);
-            trial.position = Some(Point::new(seen.at.x + dx, seen.at.y + dy));
-            best = Some((cost, trial, place));
+    let mut find = |text: &Text| {
+        let least = resize.then(|| over_captions(project, text).max(SMALLEST));
+        best_place(&mut taken, text, canvas, least, anywhere, ways)
+    };
+    let mut best = find(text);
+    let on_face = |best: &Option<(f32, Text, Rect)>| {
+        best.as_ref()
+            .is_some_and(|(.., place)| lies_on(*place, &faces))
+    };
+    let title = matches!(text.preset, TextPreset::Title | TextPreset::Cta);
+    if on_face(&best) && resize && title && text.style.font.is_none() {
+        // A close face: narrow letters take fewer lines.
+        let mut narrow = text.clone();
+        narrow.style.font = Some(NARROW.0.into());
+        narrow.style.uppercase.get_or_insert(true);
+        let other = find(&narrow);
+        if other.as_ref().map(|found| found.0) < best.as_ref().map(|found| found.0) {
+            best = other;
         }
     }
     let Some((_, trial, place)) = best else {
@@ -516,6 +517,57 @@ fn clear_within(
     } else {
         Covers::Nothing
     }
+}
+
+/// The best place for `text`, in letters down to `least` where they may get smaller, with what it
+/// costs. `anywhere`: nobody said where, so that a title goes over a head.
+fn best_place(
+    taken: &mut Taken,
+    text: &Text,
+    canvas: &Canvas,
+    least: Option<f32>,
+    anywhere: bool,
+    ways: (bool, bool),
+) -> Option<(f32, Text, Rect)> {
+    let safe = taken.safe;
+    let own = Graphics::text_size(text, canvas);
+    let smaller = (SIZES.iter())
+        .map(|part| own * part)
+        .filter(|size| least.is_some_and(|least| *size >= least));
+    let mut sizes = vec![own];
+    sizes.extend(smaller.filter(|size| *size < own));
+    // And the one that is just larger than the captions, but never tiny.
+    let last = sizes[sizes.len() - 1];
+    sizes.extend(least.filter(|least| (SIZES[4] * own..0.99 * last).contains(least)));
+    let mut best: Option<(f32, Text, Rect)> = None;
+    // With less room to the captions rather than on them.
+    for apart in [APART, GAP, 0.007] {
+        if apart < APART && best.as_ref().is_some_and(|best| best.0 < taken.weight) {
+            break;
+        }
+        taken.apart = apart;
+        for &size in &sizes {
+            let mut trial = text.clone();
+            if size < own {
+                trial.style.size = Some((size * 1000.0).ceil() / 1000.0);
+            }
+            let seen = measure(&trial, canvas)?;
+            let mut wanted = seen.frame;
+            if anywhere {
+                // Over the head, where a title belongs, rather than under the chin.
+                wanted.y = safe.y + 0.25 * safe.h - wanted.h / 2.0;
+            }
+            let (cost, place) = taken.place(wanted, seen.moves, ways);
+            // Somewhat smaller where it belongs is better than large at the other end.
+            let cost = cost + 0.6 * (1.0 - size / own);
+            if best.as_ref().is_none_or(|best| cost < best.0) {
+                let (dx, dy) = (place.x - seen.frame.x, place.y - seen.frame.y);
+                trial.position = Some(Point::new(seen.at.x + dx, seen.at.y + dy));
+                best = Some((cost, trial, place));
+            }
+        }
+    }
+    best
 }
 
 /// Where a picture goes that came with a size and no place: `x`, `y` or both are not a number
@@ -575,7 +627,11 @@ pub fn covered_faces(project: &Project, items: &[String]) -> Vec<CoveredFace> {
                 };
                 let mut patch = json!({"position": {"x": round(to.x), "y": round(to.y)}});
                 if moved.style != text.style {
-                    patch["style"] = json!({"size": moved.style.size.map(round)});
+                    patch["style"] = json!({
+                        "size": moved.style.size.map(round),
+                        "font": moved.style.font,
+                        "uppercase": moved.style.uppercase,
+                    });
                 }
                 (place, clear, patch)
             }
@@ -893,6 +949,24 @@ mod tests {
             unreachable!()
         };
         assert_eq!(text.position, None);
+    }
+
+    #[test]
+    fn a_title_on_a_close_face_covers_no_eyes_and_no_mouth() {
+        let face = rect(0.08, 0.18, 0.7, 0.47);
+        let mut p = talk(Canvas::vertical(), face);
+        say(&mut p, 0.74);
+        for size in [0.045, 0.056] {
+            p.captions.size = size;
+            let mut text = Text {
+                text: "4 rocket boosters, 1 train".into(),
+                preset: TextPreset::Title,
+                ..Text::default()
+            };
+            clear_text(&p, &mut text, (0.0, 3.0), true);
+            let place = text_frame(&text, &p.canvas).unwrap();
+            assert!(!lies_on(place, &[eyes_to_mouth(face)]), "{size}: {text:?}");
+        }
     }
 
     #[test]

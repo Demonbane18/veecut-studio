@@ -571,7 +571,15 @@ fn a_title_is_larger_than_the_captions_and_apart_from_them() {
         Graphics::text_size(text, &desk.p.canvas),
         crate::graphics::asked_size(&desk.p.captions),
     );
-    assert!(letters > 1.1 * captions, "{letters} beside {captions}");
+    // Narrow letters have taller capitals: 0.86 of their size, the others 0.70.
+    let taller = match text.style.font.as_deref() {
+        Some("Anton") => 0.86 / 0.70,
+        _ => 1.0,
+    };
+    assert!(
+        letters * taller > 1.1 * captions,
+        "{letters} beside {captions}"
+    );
     let size = (desk.p.canvas.width, desk.p.canvas.height);
     let place = graphics.text_box(&desk.p.canvas, &title, size).unwrap();
     let pages = graphics.caption_placements(&desk.p);

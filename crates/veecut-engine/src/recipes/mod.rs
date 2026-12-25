@@ -1671,7 +1671,7 @@ fn finalize_caption_placement(job: &mut Job, dir: &Path, project: &mut Project) 
     }
     let mut graphics = Graphics::new();
     graphics.load_project_fonts(project, dir);
-    let reframes = graphics.caption_reframes(project);
+    let reframes = graphics.caption_reframes(project, true);
     if !reframes.is_empty() {
         ops::apply_all(project, &reframes)?;
         job.report.summary.push(format!(
@@ -1688,9 +1688,9 @@ fn finalize_caption_placement(job: &mut Job, dir: &Path, project: &mut Project) 
             .map(|p| p.start)
     };
     if report.moved > 0 {
-        job.report
-            .summary
-            .push("Kept captions in one place, clear of faces and text".into());
+        let one = graphics::in_one_place(&graphics.caption_placements(project));
+        let place = if one { " in one place," } else { "" };
+        (job.report.summary).push(format!("Kept captions{place} clear of faces and text"));
     }
     if report.hidden > 0 {
         let review: Vec<_> = graphics.caption_placements(project).into_iter()

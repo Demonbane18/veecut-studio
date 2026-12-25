@@ -4,17 +4,18 @@
 use anyhow::{Context, Result, bail};
 use serde_json::json;
 
-use super::{Edit, Report, clock, list, nothing, quote, sound};
+use super::{Edit, Report, Scene, clock, list, nothing, quote, sound};
 use crate::ops::{self, Op};
 use crate::project::{Asset, AssetRole, CaptionMode, Clip, Item, Project, TrackKind, VoiceFx};
 use crate::render;
 use crate::speak::{self, Speak, Spoken};
 
 pub(super) fn voice_over(edit: &mut Edit) -> Result<Report> {
+    let text = edit.values.text("text").expect("required");
     let request = Speak {
-        voice: edit.values.text("voice"),
+        voice: reader(edit.scene, edit.values.text("voice"), &text),
         download: edit.values.choice("download") == "yes",
-        ..Speak::new(edit.values.text("text").expect("required"))
+        ..Speak::new(text)
     };
     // A place for it is found before minutes are spent on it.
     voice_start(edit, 0.0)?;
@@ -23,16 +24,44 @@ pub(super) fn voice_over(edit: &mut Edit) -> Result<Report> {
     lay_voice(edit, &spoken, &request.text)
 }
 
+/// Who reads `text`: the voice that was asked for, else the one that speaks in the edit already.
+/// Without either the one for the language.
+pub(super) fn reader(scene: &Scene, asked: Option<String>, text: &str) -> Option<String> {
+    asked.or_else(|| {
+        let last = voice_overs(scene.project).last()?.clip()?;
+        let file = scene
+            .project
+            .asset_path(scene.dir(), asset(scene.project, last)?);
+        let name = speak::voice_of(&file)?;
+        let able = speak::voices_for(text).into_iter();
+        able.map(|voice| voice.name).find(|able| *able == name)
+    })
+}
+
+/// The clips of the track that voice-overs are on.
+fn voice_overs(p: &Project) -> impl Iterator<Item = &Item> {
+    let voices = (p.tracks.iter()).find(|track| {
+        track.kind == TrackKind::Audio && (track.id == "voice" || track.name == "Voice")
+    });
+    voices.into_iter().flat_map(|track| &track.items)
+}
+
 /// When a voice-over of `long` seconds begins: at the moment that was asked for, or from the
-/// playhead on where no other voice-over plays.
+/// playhead on where no other voice-over plays. Without a camera the voice is the video, so one
+/// more sentence comes after the last one.
 fn voice_start(edit: &Edit, long: f64) -> Result<f64> {
+    /// As long as somebody waits between two sentences.
+    const BREATH: f64 = 0.3;
     let end = edit.length();
     let asked = edit.values.seconds("at");
     let mut at = asked.unwrap_or(edit.scene.at);
-    let voices = (edit.p.tracks.iter()).find(|track| {
-        track.kind == TrackKind::Audio && (track.id == "voice" || track.name == "Voice")
-    });
-    for other in voices.iter().flat_map(|track| &track.items) {
+    let last = voice_overs(&edit.p).map(Item::end).reduce(f64::max);
+    if let Some(last) = last.filter(|_| edit.p.main().items.is_empty())
+        && asked.is_none_or(|at| at > end - 0.3)
+    {
+        return Ok(last + BREATH);
+    }
+    for other in voice_overs(&edit.p) {
         if other.start < at + long.max(0.1) && other.end() > at + 0.01 {
             if asked.is_some() {
                 bail!(

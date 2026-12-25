@@ -511,6 +511,46 @@ fn a_voice_over_starts_where_it_was_asked_for_and_the_next_one_waits() {
 }
 
 #[test]
+fn without_a_camera_one_more_sentence_makes_the_video_longer() {
+    let mut desk = script();
+    crate::recipes::lay_scenery(&mut desk.p, &["money"], &[0.0, 9.0], 28.0).unwrap();
+    desk.keep("add_music bed=pads");
+    desk.keep("end_card");
+    let was = desk.p.duration();
+    let colors = |p: &Project| -> Vec<crate::project::ItemBody> {
+        let track = p.track(crate::project::SCENERY).unwrap();
+        track.items.iter().map(|item| item.body.clone()).collect()
+    };
+    let begins = |p: &Project| {
+        let track = p.track(crate::project::SCENERY).unwrap();
+        track.items[0].motion.as_ref().unwrap().keys[0].clone()
+    };
+    // Wherever the playhead is, and also for a moment past the end.
+    for (at, inputs) in [(3.0, ""), (0.0, "at=28"), (0.0, "at=60")] {
+        let done = say(&desk, at, inputs, "Follow me for more tips").unwrap();
+        let p = &done.project;
+        let new = p.item(&done.changed[0]).unwrap();
+        assert!(new.start > was && new.start < was + 1.0, "{}", new.start);
+        assert!((p.duration() - new.end()).abs() < 0.01);
+        assert!(done.warnings.is_empty(), "{:?}", done.warnings);
+        let background = p.track(crate::project::SCENERY).unwrap();
+        assert!(background.items.iter().all(|item| item.end() == new.end()));
+        assert_eq!(colors(p), colors(&desk.p));
+        assert_eq!(begins(p), begins(&desk.p));
+        let music = p.tracks.iter().flat_map(|track| &track.items);
+        let music = music.filter(|item| {
+            let asset = item.clip().and_then(|clip| p.asset(&clip.asset));
+            asset.is_some_and(|asset| asset.role == AssetRole::Music)
+        });
+        assert!((music.map(Item::end).fold(0.0, f64::max) - new.end()).abs() < 0.05);
+        let card = p.tracks.iter().flat_map(|track| &track.items);
+        let card = card.filter(|item| matches!(item.body, ItemBody::Text(_)));
+        assert!((card.map(Item::end).fold(0.0, f64::max) - new.end()).abs() < 0.05);
+        assert!(crate::captions::current(p).last().unwrap().start >= new.start);
+    }
+}
+
+#[test]
 fn a_voice_can_be_cleaned_and_changed_in_one_part_without_a_gap() {
     let mut desk = desk();
     let done = desk.keep("clean_voice strength=strong");

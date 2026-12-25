@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 use crate::graphics;
 use crate::project::{
     Anim, AssetKind, AssetRole, Clip, Item, ItemBody, MAX_MOTION_KEYS, Marker, Point, Project,
-    Rect, Text, TextPreset, TextStyle, Track, TrackKind, Word, Zoom, check_speed,
+    Rect, SCENERY, Text, TextPreset, TextStyle, Track, TrackKind, Word, Zoom, check_speed,
 };
 use crate::render::math::pose_at;
 use crate::voices;
@@ -660,7 +660,8 @@ pub(crate) fn end_without_music(p: &Project) -> f64 {
         let asset = item.clip().and_then(|clip| p.asset(&clip.asset));
         asset.is_some_and(|asset| asset.role == AssetRole::Music)
     };
-    (p.tracks.iter().flat_map(|track| &track.items))
+    (p.tracks.iter().filter(|track| track.id != SCENERY))
+        .flat_map(|track| &track.items)
         .filter(|item| !music(item))
         .map(Item::end)
         .fold(0.0, f64::max)

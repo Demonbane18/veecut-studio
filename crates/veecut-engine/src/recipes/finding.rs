@@ -478,7 +478,7 @@ impl<'a> Finder<'a> {
             story.found(&told);
         }
         let mut wanted: Vec<String> = (story.subjects.iter().chain(&story.about))
-            .filter_map(|subject| subject.picture.clone())
+            .flat_map(|subject| subject.pictures.clone())
             .collect();
         wanted.sort();
         wanted.dedup();
@@ -664,9 +664,9 @@ impl<'a> Finder<'a> {
         near: &[String],
         progress: &mut dyn FnMut(&str),
     ) -> Option<Candidate> {
-        let own = subject.picture.as_ref();
-        let own = own.and_then(|title| self.pictures.get(title));
-        let own = own.filter(|c| !self.used.contains(&c.id)).cloned();
+        let own = subject.pictures.iter();
+        let mut own = own.filter_map(|title| self.pictures.get(title));
+        let own = own.find(|c| !self.used.contains(&c.id)).cloned();
         if subject.main {
             // A picture that shows what the sentence says before the one everybody knows.
             let pooled = self.from_pool(None, near).cloned();
@@ -702,8 +702,18 @@ impl<'a> Finder<'a> {
         if subject.kind == Kind::Name && !subject.articles.is_empty() {
             return first;
         }
+        // The pictures that surely show it are all there already. Another is not worth the risk.
+        let there = subject
+            .pictures
+            .iter()
+            .any(|title| self.pictures.contains_key(title));
+        let tries = if there && !(sky && self.film) {
+            &[]
+        } else {
+            &subject.tries[..]
+        };
         let far = sky || !matches!(subject.kind, Kind::Thing(_));
-        for query in &subject.tries {
+        for query in tries {
             self.ask(query, far, progress);
             while self.offline > 0 && !self.sites.is_empty() && self.asked < SEARCHES {
                 self.ask(query, far, progress);
@@ -1119,27 +1129,34 @@ mod tests {
     }
 
     #[test]
-    fn everything_with_an_article_is_asked_for_at_once_and_searched_for_only_after() {
+    fn what_surely_shows_a_thing_is_asked_for_at_once_and_only_the_rest_is_searched_for() {
         let fake = Fake {
             gone: 1,
             pictures: vec![
                 ("Wallet", candidate("commons:1", "Portemonnaie")),
                 ("Key (lock)", candidate("commons:2", "Standard lock key")),
             ],
-            found: vec![(
-                "leather wallet",
-                vec![candidate("commons:9", "Wallet on a table")],
-            )],
+            found: vec![
+                (
+                    "leather wallet",
+                    vec![candidate("commons:9", "Wallet on a table")],
+                ),
+                ("alarm clock", vec![candidate("commons:8", "Alarm clock")]),
+            ],
             ..Fake::default()
         };
         let asked = fake.asked.clone();
-        let (files, _) = found("Take a wallet. Take the keys. And another wallet.", fake);
+        let (files, _) = found(
+            "Take a wallet. Take the keys. And another wallet. Set a clock.",
+            fake,
+        );
         assert_eq!(
             pairs(&files),
             [
                 ("wallet.", "Portemonnaie"),
                 ("keys.", "Standard lock key"),
-                ("wallet.", "Wallet on a table")
+                ("wallet.", ""),
+                ("clock.", "Alarm clock")
             ]
         );
         assert_eq!(asked.borrow().len(), 1);

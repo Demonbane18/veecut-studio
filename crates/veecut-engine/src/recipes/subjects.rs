@@ -27,7 +27,7 @@ pub(crate) enum Topic {
 }
 
 /// What people say, what to search for, and what shows it: an article whose first picture does, a
-/// "File:..." of Wikimedia Commons, or "Article|File:..." where the first picture does not.
+/// "File:..." of Wikimedia Commons, or "Article|File:...|File:..." where the first picture does not.
 type Thing = (&'static str, &'static str, &'static str);
 
 /// Words people say, in English then Tagalog. The first one names it. Every picture was looked at in
@@ -64,7 +64,7 @@ const THINGS: &[(Topic, &[Thing])] = &[
     (Topic::Money, &[
         ("money cash", "cash money", "Cash"),
         ("payment pera salapi bayad gastos kita sweldo sahod", "philippine peso", "File:Philngc5pisoobv.jpg"),
-        ("peso pesos piso ₱", "philippine peso", "Philippine peso|File:08 Philippine peso PHP currency - banknotes and coins of Philippine money.jpg"),
+        ("peso pesos piso ₱", "philippine peso", "Philippine peso|File:08 Philippine peso PHP currency - banknotes and coins of Philippine money.jpg|File:Philngc10pisoobv.jpg|File:Philngc1pisoobv.jpg"),
         ("dollar dollars $", "dollar bills", "File:Reverse of the $100 Federal Reserve Note.jpg"),
         ("coin coins barya sukli", "coins", "Coin"),
         ("savings piggy alkansya ipon mag-ipon nag-iipon makaipon makapag-ipon pag-iipon", "piggy bank", "Piggy bank"),
@@ -123,7 +123,6 @@ const THINGS: &[(Topic, &[Thing])] = &[
         ("plant plants halaman tanim", "potted plant", "Houseplant"),
         ("flower flowers bulaklak", "flowers", "Flower"),
         ("farm farmer farmers bukid magsasaka", "rice farmer", "Paddy field"),
-        ("rice palay palayan", "rice field", "File:Banaue Rice Terrace Close Up (2).JPG"),
         ("island islands isla", "island", "Island"),
         ("fire apoy", "fire flames", "Fire"),
         ("sunrise sunset", "sunset", "Sunset"),
@@ -131,7 +130,6 @@ const THINGS: &[(Topic, &[Thing])] = &[
         ("cloud clouds ulap", "clouds", "Cloud|File:Cumulus clouds in fair weather.jpeg"),
         ("lightning kidlat", "lightning", "Lightning"),
         ("snow niyebe", "snow", "Snow"),
-        ("water tubig", "body of water", "Body of water"),
         ("drop drops droplet droplets patak", "water drops", "Drop (liquid)"),
         ("lake lakes lawa", "lake", "Lake"),
         ("waterfall waterfalls talon", "waterfall", "Waterfall"),
@@ -150,7 +148,6 @@ const THINGS: &[(Topic, &[Thing])] = &[
         ("snake snakes ahas", "snake", "Snake"),
         ("eagle eagles agila", "eagle", "File:Noblest Flyer Philippine Eagle.jpg"),
         ("turtle turtles pawikan pagong", "sea turtle", "Sea turtle"),
-        ("fish fishes isda", "fish in water", "Fish"),
         ("dog dogs aso", "dog", "Dog"),
         ("cat cats pusa", "cat", "Cat"),
         ("bird birds ibon", "bird", "Bird"),
@@ -280,6 +277,12 @@ const THINGS: &[(Topic, &[Thing])] = &[
         ("city cities lungsod siyudad", "city skyline", "Skyline"),
         ("bridge bridges tulay", "bridge", "Bridge"),
         ("building buildings gusali", "building", "High-rise building"),
+    ]),
+    // What is on the table in a recipe is elsewhere in a story about a place or an animal.
+    (Topic::Nature, &[
+        ("rice palay palayan", "rice field", "File:Banaue Rice Terrace Close Up (2).JPG"),
+        ("water tubig", "body of water", "Body of water"),
+        ("fish fishes isda", "fish in water", "Fish"),
     ]),
 ];
 
@@ -474,8 +477,8 @@ pub(crate) struct Subject {
     pub names: Vec<String>,
     /// Titles that the English Wikipedia may have an article about it under, best first.
     pub articles: Vec<String>,
-    /// The article, or the "File:..." of Wikimedia Commons, whose picture shows it.
-    pub picture: Option<String>,
+    /// The articles, or the "File:..." of Wikimedia Commons, whose picture shows it, best first.
+    pub pictures: Vec<String>,
     /// What to search for, best first.
     pub tries: Vec<String>,
     /// What all of it is about, when any picture of that suits all of it ([`Story::wide`]).
@@ -492,8 +495,12 @@ impl Subject {
         let (all, ask, article) = *row;
         let own = all.split(' ').next().unwrap_or(ask);
         let names = all.split(' ').chain(ask.split(' ').next_back());
-        let (article, file) = article.split_once('|').unwrap_or((article, ""));
-        let picture = if file.is_empty() { article } else { file };
+        let mut shown: Vec<String> = article.split('|').map(str::to_owned).collect();
+        let article = shown[0].clone();
+        if shown.len() > 1 {
+            shown.remove(0);
+        }
+        shown.retain(|title| !title.is_empty());
         Self {
             word,
             score: 10,
@@ -501,11 +508,11 @@ impl Subject {
             names: (names.filter(|name| name.chars().count() > 1))
                 .map(str::to_owned)
                 .collect(),
-            articles: (!article.is_empty())
-                .then(|| article.into())
+            articles: Some(article)
+                .filter(|title| !title.is_empty() && !title.starts_with("File:"))
                 .into_iter()
                 .collect(),
-            picture: (!picture.is_empty()).then(|| picture.into()),
+            pictures: shown,
             tries: (iter::once(ask).chain(Some(own).filter(|own| *own != ask)))
                 .map(str::to_owned)
                 .collect(),
@@ -521,7 +528,7 @@ impl Subject {
             names,
             tries: vec![titles[0].to_lowercase()],
             articles: titles,
-            picture: None,
+            pictures: Vec::new(),
             main: false,
         }
     }
@@ -862,12 +869,12 @@ impl Story {
             let sure = self.sure.clone();
             return self.finish(&sure, &[]);
         };
-        doubt.picture = article.picture.clone();
+        doubt.pictures = article.picture.iter().cloned().collect();
         doubt.articles = vec![article.title.clone()];
         for subject in self.known.iter_mut().filter(|s| s.kind == Kind::Name) {
             if subject.is(&doubt) {
-                (subject.picture, subject.articles) =
-                    (doubt.picture.clone(), doubt.articles.clone());
+                (subject.pictures, subject.articles) =
+                    (doubt.pictures.clone(), doubt.articles.clone());
             }
         }
         self.finish(std::slice::from_ref(&doubt), &[article]);
@@ -996,7 +1003,7 @@ impl Story {
 
 impl Subject {
     fn know(&mut self, article: &Article) {
-        self.picture = article.picture.clone();
+        self.pictures = article.picture.iter().cloned().collect();
         self.articles = vec![article.title.clone()];
         self.tries = vec![article.asked.to_lowercase()];
         // Without the word before it that was no part of the name.
@@ -1016,7 +1023,7 @@ fn plain(word: usize, said: &[String]) -> Subject {
         kind: Kind::Plain,
         names: said.last().cloned().into_iter().collect(),
         articles: Vec::new(),
-        picture: None,
+        pictures: Vec::new(),
         tries: vec![said.join(" ")],
         main: false,
     }
@@ -1078,7 +1085,7 @@ fn tells(word: &str) -> bool {
 
 /// Whether a word is something to eat or drink.
 pub(super) fn is_food(word: &str) -> bool {
-    thing(word, None).is_some_and(|(topic, _)| topic == Topic::Food)
+    thing(word, Some(Topic::Food)).is_some_and(|(topic, _)| topic == Topic::Food)
 }
 
 /// Whether two words have one root: "erupted" and "eruption", "volcano" and "volcanic".
@@ -1331,7 +1338,7 @@ mod tests {
                     s.kind,
                     if s.main { "MAIN" } else { "" },
                     s.tries,
-                    s.picture,
+                    s.pictures,
                     s.names
                 );
             }
@@ -1476,7 +1483,7 @@ mod tests {
             "Ancient Egyptian deity linked with the Sun and rebirth.",
         );
         talk.settle(std::slice::from_ref(&god));
-        assert_eq!(talk.about.as_ref().unwrap().picture, None);
+        assert!(talk.about.as_ref().unwrap().pictures.is_empty());
         assert_eq!(talk.unclear().as_deref(), Some("bennu asteroid"));
         let rock = Article {
             title: "101955 Bennu".into(),
@@ -1491,7 +1498,7 @@ mod tests {
             talk.subjects
                 .iter()
                 .filter(|s| s.main)
-                .all(|s| s.picture.is_some())
+                .all(|s| !s.pictures.is_empty())
         );
     }
 

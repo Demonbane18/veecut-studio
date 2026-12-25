@@ -1497,14 +1497,9 @@ pub(super) fn lit_start(path: &Path, start: f64, len: f64, duration: f64) -> f64
         .unwrap_or(start)
 }
 
-/// Whether the frame at `t` reads as black: 95 % of its pixels under 10 % luma, a little
-/// stricter than the render check's blackdetect (98 %). An unreadable frame counts as lit.
-pub(super) fn black_at(path: &Path, t: f64) -> bool {
-    light_at(path, t, 0.95).is_some_and(|light| light < 0.1)
-}
-
-/// Whether there is something to see at `t`: no black, and no empty page. A frame that nobody can
-/// read counts.
+/// Whether there is something to see at `t`: no empty page, and no black, which is 95 % of the
+/// pixels under 10 % luma, a little stricter than the render check's blackdetect (98 %). A frame
+/// that nobody can read counts.
 fn shows_at(path: &Path, t: f64) -> bool {
     let Some(lumas) = lumas(path, t) else {
         return true;
@@ -2395,7 +2390,7 @@ mod tests {
         ])
         .arg(&path);
         media::run(&mut cmd).unwrap();
-        assert!(black_at(&path, 1.0) && !black_at(&path, 6.0));
+        assert!(!shows_at(&path, 1.0) && shows_at(&path, 6.0));
         let t = lit_start(&path, 0.0, 1.0, 8.0);
         assert!(t + 0.5 >= 4.0 && t + 1.0 <= 8.0, "start {t}");
         assert_eq!(lit_start(&path, 5.0, 1.0, 8.0), 5.0, "a lit start stays");

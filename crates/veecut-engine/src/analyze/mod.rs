@@ -5,6 +5,7 @@ mod cuts;
 mod face;
 mod highlights;
 mod looks;
+mod people;
 
 use std::cmp::Reverse;
 
@@ -13,6 +14,7 @@ pub use cuts::{CutPlan, CutReason, CutSettings, MIN_PIECE, Removal, plan_cuts};
 pub use face::{face_track, focus};
 pub use highlights::{Highlight, Strength, highlights, highlights_with_cuts, strengths};
 pub use looks::{Shows, shows, sounds_like_speech};
+pub use people::{Person, Shot, Watched, same_place, watch};
 
 use crate::transcript::TranscriptWord;
 
@@ -136,12 +138,19 @@ fn ends_sentence(text: &str) -> bool {
 /// mic does not win every window. A new speaker takes over after leading by 3 dB for a full
 /// second, and never before the current shot has lasted `min_shot` seconds. Windows where every
 /// mic is quiet keep the current speaker.
-pub fn speaker_turns(tracks: &[Vec<f32>], sample_rate: u32, min_shot: f64) -> Vec<(f64, usize)> {
+///
+/// Also returns for how much of the talk one mic leads like that, 0 to 1. When all of them heard
+/// everybody equally it is close to none, and the turns say nothing.
+pub fn speaker_turns(
+    tracks: &[Vec<f32>],
+    sample_rate: u32,
+    min_shot: f64,
+) -> (Vec<(f64, usize)>, f64) {
     const WIN: f64 = 0.5;
     const LEAD_DB: f32 = 3.0;
     const SILENT_DB: f32 = -50.0;
     if tracks.is_empty() || sample_rate == 0 {
-        return Vec::new();
+        return (Vec::new(), 0.0);
     }
     let n = ((sample_rate as f64 * WIN) as usize).max(1);
     let db: Vec<Vec<f32>> = tracks.iter().map(|t| levels(t, n)).collect();
@@ -161,6 +170,7 @@ pub fn speaker_turns(tracks: &[Vec<f32>], sample_rate: u32, min_shot: f64) -> Ve
     let mut out: Vec<(f64, usize)> = Vec::new();
     let mut shot_start = 0.0;
     let mut challenger: Option<(usize, usize)> = None;
+    let (mut loud, mut led) = (0usize, 0usize);
     for w in 0..windows {
         let raw = |i: usize| db[i].get(w).copied().unwrap_or(f32::NEG_INFINITY);
         if (0..db.len()).all(|i| raw(i) <= SILENT_DB) {
@@ -177,6 +187,10 @@ pub fn speaker_turns(tracks: &[Vec<f32>], sample_rate: u32, min_shot: f64) -> Ve
         let lead = (0..db.len())
             .max_by(|&a, &b| level(a).total_cmp(&level(b)))
             .unwrap_or(0);
+        let next = (0..db.len()).filter(|&i| i != lead).map(level);
+        let next = next.fold(f32::NEG_INFINITY, f32::max);
+        loud += 1;
+        led += usize::from(level(lead) >= next + LEAD_DB);
         let Some(&(_, current)) = out.last() else {
             out.push((0.0, lead));
             continue;
@@ -198,7 +212,7 @@ pub fn speaker_turns(tracks: &[Vec<f32>], sample_rate: u32, min_shot: f64) -> Ve
             _ => challenger = Some((lead, w)),
         }
     }
-    out
+    (out, led as f64 / loud.max(1) as f64)
 }
 
 /// Words worth emphasizing in captions: numbers, money, names, strong words.
@@ -346,8 +360,13 @@ mod tests {
         let mut b = tone(0.01, 4);
         b.extend(tone(0.1, 4));
         b.extend(tone(0.01, 4));
-        let turns = speaker_turns(&[a, b], sr, 2.0);
+        let (turns, apart) = speaker_turns(&[a, b], sr, 2.0);
         assert_eq!(turns, [(0.0, 0), (4.0, 1), (8.0, 0)]);
+        assert!(apart > 0.8, "each hears its own person: {apart}");
+        // One microphone, recorded twice at different levels, tells nothing.
+        let talk = [tone(0.3, 4), tone(0.1, 4), tone(0.2, 4)].concat();
+        let quieter = talk.iter().map(|s| s * 0.6).collect();
+        assert!(speaker_turns(&[talk, quieter], sr, 2.0).1 < 0.1);
     }
 
     /// Two phrases with a soft ending each, over room noise. `gain` is the recording level.

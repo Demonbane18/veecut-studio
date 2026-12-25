@@ -1,13 +1,15 @@
 //! Where a title or a picture can go without covering a face, the captions or another text.
 
+use std::collections::BTreeMap;
+
 use anyhow::Result;
 use serde_json::json;
 
 use super::Edit;
 use crate::graphics::{self, Graphics};
 use crate::ops::{self, Op};
-use crate::project::{Item, ItemBody, Point, Project, Rect, TrackKind};
-use crate::recipes;
+use crate::project::{AssetKind, Item, ItemBody, Point, Project, Rect, TrackKind, VideoKind};
+use crate::recipes::{self, speaker};
 
 /// Clear space around a face, as a fraction of the canvas.
 const GAP: f32 = 0.012;
@@ -64,8 +66,37 @@ impl Edit<'_> {
         self.find_faces_on(&clips)
     }
 
-    /// The same for the footage of these clips, whoever it shows.
+    /// The same for the footage of these clips, whoever it shows. Of several people in a video the
+    /// one who speaks counts.
     pub(super) fn find_faces_on(&mut self, clips: &[String]) -> Result<()> {
+        if self.p.kind == VideoKind::Tutorial {
+            return Ok(());
+        }
+        let mut unknown: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+        let main = self.p.main().items.iter();
+        for item in main.filter(|item| clips.contains(&item.id)) {
+            let Some(clip) = item.clip() else { continue };
+            let video = (self.p.asset(&clip.asset)).is_some_and(|a| a.kind == AssetKind::Video);
+            if video && !self.p.faces.contains_key(&clip.asset) {
+                let part = unknown.entry(clip.asset.clone()).or_insert((f64::MAX, 0.0));
+                part.0 = part.0.min(clip.src_in);
+                part.1 = part.1.max(clip.src_out(item.duration));
+            }
+        }
+        let words = recipes::heard(self.scene.dir(), &self.p).unwrap_or_default();
+        for (id, range) in unknown {
+            self.gate()?;
+            (self.progress)("Looking for faces");
+            let asset = self.p.asset(&id).expect("a clip uses it");
+            let path = self.p.asset_path(self.scene.dir(), asset);
+            // Without a face the edit still works; the new item goes to its usual place.
+            let seen = speaker::look(&path, range, self.stop).unwrap_or_default();
+            self.gate()?;
+            let words = words.iter().find(|words| words.asset == id);
+            let words = words.map_or(&[][..], |words| &words.words);
+            recipes::note_people(&mut self.p, &id, &path, &seen, words, range)?;
+        }
+        // Pictures, and footage over the video.
         let mut p = self.p.clone();
         let dir = self.scene.dir().to_path_buf();
         recipes::faces::find(&mut p, &dir, clips, &mut || {

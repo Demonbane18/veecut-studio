@@ -1555,6 +1555,48 @@ pub(super) static ACTIONS: &[Action] = &[
         kinds: &[],
     },
     Action {
+        id: "switch_camera",
+        name: "Switch camera",
+        about: "Shows another camera of the talk, or whoever speaks",
+        icon: "user-focus",
+        group: Group::Picture,
+        words: &[
+            "show the other camera here",
+            "show whoever speaks",
+            "switch cameras every 10 seconds",
+            "ipakita yung kabilang camera",
+        ],
+        inputs: &[
+            choice(
+                "camera",
+                "Camera",
+                &[
+                    ("other", "The other one"),
+                    ("speaker", "Whoever speaks"),
+                    ("turns", "In turns"),
+                    ("1", "Camera 1"),
+                    ("2", "Camera 2"),
+                    ("3", "Camera 3"),
+                    ("4", "Camera 4"),
+                ],
+                "other",
+            ),
+            Input {
+                id: "every",
+                label: "Change every",
+                kind: InputKind::Seconds {
+                    min: 3.0,
+                    max: 120.0,
+                    default: Some(10.0),
+                },
+                required: false,
+            },
+            moment("from", "From"),
+            moment("to", "To"),
+        ],
+        kinds: &[Podcast, TalkingHeadLong, TalkingHeadShort, Clips],
+    },
+    Action {
         id: "change_shape",
         name: "Change ratio",
         about: "Vertical, wide, square or for the feed",
@@ -1782,6 +1824,7 @@ pub(super) fn start_over(edit: &mut Edit) -> Result<Report> {
         assets: now.assets.clone(),
         sources: now.sources.clone(),
         faces: now.faces.clone(),
+        cameras: now.cameras.clone(),
         ..draft.clone()
     };
     if same == *now {
@@ -1971,6 +2014,11 @@ fn renamed(p: &Project, ids: &BTreeMap<String, String>) -> Result<Project> {
         .faces
         .into_iter()
         .map(|(id, faces)| (new(id), faces))
+        .collect();
+    p.cameras = p
+        .cameras
+        .into_iter()
+        .map(|(id, camera)| (new(id), camera))
         .collect();
     p.sources = p
         .sources

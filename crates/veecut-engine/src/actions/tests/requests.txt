@@ -1032,3 +1032,19 @@ cut everything before "long pauses" | cut_part from=0 to=8.88
 cut the middle | -
 trim from 5 to 10 | -
 delete the last clip | -
+
+# Switch camera
+show the other camera here | switch_camera camera=other
+ipakita yung kabilang camera | switch_camera camera=other
+switch camera | switch_camera camera=other
+switch to the other camera at 0:05 | switch_camera camera=other from=5
+use the second camera from 0:05 to 0:10 | switch_camera camera=2 from=5 to=10
+switch to camera 2 | switch_camera camera=2
+switch to the second camera at 0:05 | switch_camera camera=2 from=5
+switch cameras every 10 seconds | switch_camera camera=turns every=10
+switch between the cameras every 8 seconds | switch_camera camera=turns every=8
+show whoever speaks | switch_camera camera=speaker
+show the person who is talking | switch_camera camera=speaker
+switch camera when the other one talks | switch_camera camera=speaker
+ipakita kung sino ang nagsasalita | switch_camera camera=speaker
+buy me another camera | -

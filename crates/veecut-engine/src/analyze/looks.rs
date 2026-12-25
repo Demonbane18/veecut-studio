@@ -3,7 +3,6 @@
 use std::path::Path;
 
 use anyhow::Result;
-use rustface::Detector;
 
 use super::face;
 use super::{WINDOW, levels, loud_level, window_len};
@@ -25,14 +24,14 @@ const WIDTH: u32 = 480;
 
 /// Looks at a few frames of the recording at `path`.
 pub fn shows(path: &Path, duration: f64) -> Result<Shows> {
-    let mut detector = face::detector()?;
     let mut seen = Vec::with_capacity(FRAMES);
     for k in 0..FRAMES {
         let t = duration * (k as f64 + 0.5) / FRAMES as f64;
         // A damaged stretch is no reason to stop.
         if let Ok(frame) = media::frame_rgba(path, t, WIDTH) {
             let gray = image::DynamicImage::ImageRgba8(frame).into_luma8();
-            seen.push(Frame::look(&gray, detector.as_mut()));
+            let mut faces = face::looker(gray.width(), gray.height())?;
+            seen.push(Frame::look(&gray, &mut faces)?);
         }
     }
     Ok(judge(&seen))
@@ -49,7 +48,7 @@ struct Frame {
 }
 
 impl Frame {
-    fn look(gray: &image::GrayImage, detector: &mut dyn Detector) -> Self {
+    fn look(gray: &image::GrayImage, faces: &mut face::Looker) -> Result<Self> {
         let (w, h) = (gray.width() as usize, gray.height() as usize);
         let px = gray.as_raw();
         let (mut flat, mut hard) = (0usize, 0usize);
@@ -64,11 +63,11 @@ impl Frame {
             }
         }
         let all = ((w - 1) * (h - 1)) as f32;
-        Frame {
+        Ok(Frame {
             flat: flat as f32 / all,
             hard: hard as f32 / all,
-            face: face::largest(detector, px, gray.width(), gray.height()).map(|face| face.h),
-        }
+            face: faces(px)?.first().map(|face| face.at.h),
+        })
     }
 }
 
@@ -116,8 +115,8 @@ mod tests {
     /// A frame of 400 by 240 whose pixels `draw` chooses.
     fn frame(draw: impl Fn(u32, u32) -> u8, face: Option<f32>) -> Frame {
         let gray = image::GrayImage::from_fn(400, 240, |x, y| image::Luma([draw(x, y)]));
-        let mut detector = face::detector().unwrap();
-        let mut frame = Frame::look(&gray, detector.as_mut());
+        let mut faces = face::looker(400, 240).unwrap();
+        let mut frame = Frame::look(&gray, &mut faces).unwrap();
         assert_eq!(frame.face, None, "a drawing without a face");
         frame.face = face;
         frame

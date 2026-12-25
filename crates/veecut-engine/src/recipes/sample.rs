@@ -179,7 +179,8 @@ pub(crate) fn face_track(path: &Path, range: (f64, f64)) -> Option<Vec<FaceSampl
     let (w, h) = (WIDTH as f32, HEIGHT as f32);
     // Eyes sit 20 px above the head's centre and the mouth 58 px below it.
     let (y, half) = (HEAD_Y + 15.0, HEAD_R * 0.62);
-    let steps = ((range.1 - range.0) / 0.5).max(0.0) as usize;
+    let end = range.1.min(bundled()?.duration);
+    let steps = ((end - range.0) / 0.5).max(0.0) as usize;
     Some(
         (0..=steps)
             .map(|i| FaceSample {

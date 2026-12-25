@@ -1748,15 +1748,23 @@ impl Ctx {
             .into_iter()
             .map(|a| a.id.as_str())
             .collect();
-        for a in &p.assets {
+        let offset = |id: &str| p.cameras.get(id).and_then(|camera| camera.offset);
+        let mut assets = json!(p.assets);
+        for (i, a) in p.assets.iter().enumerate() {
+            let camera = offset(&a.id).map(|offset| {
+                // In seconds to add to a moment of the talk for the same moment of this camera.
+                assets[i]["offset"] = json!(offset);
+                format!(" camera, offset {offset:+.2} s")
+            });
             let _ = writeln!(
                 text,
-                "  asset {}: {} ({:?}, {:?}, {:.1} s){}",
+                "  asset {}: {} ({:?}, {:?}, {:.1} s){}{}",
                 a.id,
                 a.path.display(),
                 a.kind,
                 a.role,
                 a.duration,
+                camera.unwrap_or_default(),
                 if missing.contains(&a.id.as_str()) {
                     " MISSING"
                 } else {
@@ -1816,7 +1824,7 @@ impl Ctx {
         let json = json!({
             "waiting": waiting,
             "project": rel(&self.ws, &dir), "name": p.name, "kind": p.kind, "canvas": p.canvas, "duration": p.duration(),
-            "look": p.look, "captions": p.captions, "audio": p.audio, "assets": p.assets, "tracks": tracks,
+            "look": p.look, "captions": p.captions, "audio": p.audio, "assets": assets, "tracks": tracks,
             "markers": p.markers, "drafts": drafts, "sections": sections, "finals": finals,
             "transcript": dir.join("transcript.json").is_file(), "missing": missing,
             "base_style": p.style.as_ref().map(|s| &s.name), "style_parts": style_parts,
@@ -4052,6 +4060,23 @@ pub(crate) mod tests {
         assert!(result.text.contains("  section "));
         assert!(!result.text.contains("my-edit-2-"));
         assert!(result.text.contains("  final "));
+    }
+
+    #[test]
+    fn status_tells_how_far_apart_the_cameras_started() {
+        let (_temp, ctx, dir) = speech_project();
+        let file = dir.join(PROJECT_FILE);
+        let mut project = Project::load(&file).unwrap();
+        let id = project.assets[0].id.clone();
+        let camera = veecut_engine::project::Camera {
+            offset: Some(-1.3),
+            ..Default::default()
+        };
+        project.cameras.insert(id, camera);
+        project.save(&file).unwrap();
+        let status = ctx.status(ProjectArg::default()).unwrap();
+        assert_eq!(status.json["assets"][0]["offset"], json!(-1.3));
+        assert!(status.text.contains("offset -1.30 s"), "{}", status.text);
     }
 
     #[test]

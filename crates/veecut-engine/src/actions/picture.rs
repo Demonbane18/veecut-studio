@@ -794,6 +794,9 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
         }
     }
     ops::apply_all(&mut edit.p, &ops)?;
+    // Of several people the one who speaks shows.
+    let unsure = recipes::follow(&mut edit.p)?;
+    edit.warnings.extend(recipes::unsure_note(&unsure));
     super::captions::in_new_shape(edit, &old)?;
     let mut aimed = edit.p.clone();
     recipes::aim_clips_at_faces(&mut aimed);

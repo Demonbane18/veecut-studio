@@ -75,6 +75,55 @@ pub(super) fn settle(source: &Path, t: &Transcript, keep: &mut Vec<(f64, f64)>) 
     keep.retain(|&(from, to)| to - from >= SLIVER || said(from, to));
 }
 
+/// Takes the last frames of another shot off the ends of `keep` where the recording changes its own
+/// camera right beside a cut, unless a word is in them. `shots` is when it does, to a tenth of a
+/// second.
+pub(super) fn off_shots(source: &Path, t: &Transcript, shots: &[f64], keep: &mut [(f64, f64)]) {
+    /// A shot this short is only a flash.
+    const FLASH: f64 = 0.4;
+    let mut near = Vec::new();
+    for (stretch, &(from, to)) in keep.iter().enumerate() {
+        let within = |a: f64, b: f64| shots.iter().filter(move |at| (a..=b).contains(*at));
+        near.extend(within(from, from + FLASH + 0.1).map(|&at| (stretch, true, at)));
+        near.extend(within(to - FLASH, to + 0.1).map(|&at| (stretch, false, at)));
+    }
+    let about: Vec<f64> = near.iter().map(|near| near.2).collect();
+    for ((stretch, before, _), at) in near.into_iter().zip(exact(source, &about)) {
+        let (from, to) = keep[stretch];
+        let first = t.words.iter().find(|word| word.end > from);
+        let last = t.words.iter().rfind(|word| word.start < to);
+        if before && at > from && at < from + FLASH && first.is_some_and(|w| at <= w.start + 0.05) {
+            keep[stretch].0 = at;
+        }
+        if !before && at < to && at > to - FLASH && last.is_some_and(|w| at >= w.end - 0.05) {
+            keep[stretch].1 = at - 0.001;
+        }
+    }
+}
+
+/// The recording's own camera changes in `about`, each known to a tenth of a second, to the frame.
+pub(super) fn exact(source: &Path, about: &[f64]) -> Vec<f64> {
+    /// The frame at the change belongs to what comes after it, whatever the rounding.
+    const HAIR: f64 = 0.0005;
+    let find = |t: f64| {
+        let middle = t - 0.05;
+        let near = changes(source, (t - 0.25).max(0.0), t + 0.15).unwrap_or_default();
+        let near = near.into_iter().map(|at| at + HAIR);
+        near.min_by(|a, b| (a - middle).abs().total_cmp(&(b - middle).abs()))
+            .unwrap_or(middle.max(0.0))
+    };
+    std::thread::scope(|scope| {
+        let lots = about.chunks(about.len().div_ceil(4).max(1));
+        let look = |lot: &[f64]| -> Vec<f64> { lot.iter().map(|&t| find(t)).collect() };
+        let lots: Vec<_> = lots.map(|lot| scope.spawn(move || look(lot))).collect();
+        let done = lots
+            .into_iter()
+            .zip(about.chunks(about.len().div_ceil(4).max(1)));
+        done.flat_map(|(lot, about)| lot.join().unwrap_or_else(|_| about.to_vec()))
+            .collect()
+    })
+}
+
 impl Breath {
     /// Where the shot with the words in it begins or ends, if that is inside the breath.
     pub(crate) fn settled(&self, source: &Path) -> Option<f64> {
@@ -300,5 +349,24 @@ mod tests {
         let mut keep = vec![(0.2, 1.7)];
         settle(&file, &t, &mut keep);
         assert_eq!(keep, [(0.2, 1.7)]);
+    }
+
+    #[test]
+    fn a_cut_beside_another_shot_does_not_flash_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = interview(dir.path());
+        let t = said(&[(2.2, 2.6), (3.2, 3.6), (4.2, 4.8)]);
+        // No pause at either end; the shots change at 2 and 5 s.
+        let mut keep = [(1.85, 3.0), (3.0, 5.15)];
+        off_shots(&file, &t, &[2.1, 5.0], &mut keep);
+        let near = |a: f64, b: f64| (a - b).abs() < 0.02;
+        assert!(near(keep[0].0, 2.0) && keep[0].0 >= 2.0, "{keep:?}");
+        assert!(near(keep[1].1, 5.0) && keep[1].1 <= 5.0, "{keep:?}");
+        assert_eq!((keep[0].1, keep[1].0), (3.0, 3.0));
+        // A word goes on over the change, so it stays.
+        let t = said(&[(1.9, 2.6)]);
+        let mut keep = [(1.85, 3.0)];
+        off_shots(&file, &t, &[2.1], &mut keep);
+        assert_eq!(keep, [(1.85, 3.0)]);
     }
 }

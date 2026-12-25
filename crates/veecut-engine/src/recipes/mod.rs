@@ -15,6 +15,7 @@ mod named;
 mod receipt;
 pub mod sample;
 mod scenery;
+pub(crate) mod speaker;
 mod speech;
 mod subjects;
 pub(crate) use beat::cut_twice_as_often;
@@ -27,7 +28,8 @@ pub(crate) use receipt::{REVIEW_PREFIX, SUMMARY_PREFIX};
 pub use receipt::{open_notes, save_edit_receipt};
 #[cfg(test)]
 pub(crate) use scenery::lay as lay_scenery;
-pub(crate) use speech::{Camera, below_pictures, punch_between, speed_label, speed_place};
+pub(crate) use speaker::{SOFT, follow, note_people, unsure_note};
+pub(crate) use speech::{Camera, below_pictures, line_up, punch_between, speed_label, speed_place};
 
 use std::path::{Path, PathBuf};
 
@@ -684,6 +686,7 @@ impl Job<'_> {
             };
             other.canvas.width = flip.width;
             other.canvas.height = flip.height;
+            follow(&mut other)?;
             let stem = out
                 .file_stem()
                 .unwrap_or_default()
@@ -809,9 +812,11 @@ fn skill_look_dir(ws: &Workspace, name: &str) -> Result<PathBuf> {
 /// Per clip: the speaker's face where this part of the source shows it, so a crop and the
 /// punch-ins inside it follow a speaker who moves, and one false detection cannot drag them off.
 /// Only clips a recipe already aimed (focus set) and whose source has face boxes change. A zoom
-/// without its own focus gets the face over its own stretch.
+/// without its own focus gets the face over its own stretch. Where another person speaks, or the
+/// recording shows another shot, their face says nothing about this one's.
 pub(crate) fn aim_clips_at_faces(project: &mut Project) {
     let faces = project.faces.clone();
+    let cameras = project.cameras.clone();
     for item in &mut project.main_mut().items {
         let len = item.duration;
         let Some(clip) = item.clip_mut() else {
@@ -821,6 +826,15 @@ pub(crate) fn aim_clips_at_faces(project: &mut Project) {
             continue;
         };
         let (src_in, speed) = (clip.src_in, clip.speed);
+        let camera = cameras.get(&clip.asset);
+        let turn = camera.and_then(|camera| camera.turn(src_in + len * speed / 2.0));
+        let track = match turn {
+            Some(turn) => {
+                let from = track.partition_point(|face| face.t < turn.from);
+                &track[from..track.partition_point(|face| face.t < turn.to).max(from)]
+            }
+            None => track,
+        };
         if let Some(f) = face_between(track, src_in, src_in + len * speed) {
             clip.focus = Some(f);
         }
@@ -1436,8 +1450,7 @@ pub(crate) fn hook_from(transcript: &Transcript) -> Option<(String, f64)> {
 
 /// Finds the speaker's face over time in `range` of `source` and keeps the boxes in the project
 /// (`/faces`), where caption placement reads them. Returns the median face center, where
-/// framing and punch-ins aim. A failed or empty detection goes on the review list: captions are
-/// then not checked against the face, and the report must not suggest they were.
+/// framing and punch-ins aim.
 pub(crate) fn track_face(
     job: &mut Job,
     project: &mut Project,
@@ -1445,45 +1458,39 @@ pub(crate) fn track_face(
     source: &Path,
     range: (f64, f64),
 ) -> Option<Point> {
-    let found = match sample::face_track(source, range) {
-        Some(track) => Ok(track),
-        None => analyze::face_track(source, range),
+    let seen = speaker::look(source, range, &job.cancel);
+    let noted =
+        seen.and_then(|seen| speaker::note_people(project, asset, source, &seen, &[], range));
+    faces_found(job, project, asset, noted)
+}
+
+/// Reports whether the faces of `asset` are in the project now. A failed or empty search goes on
+/// the review list: captions are then not checked against the face, and the report must not
+/// suggest they were.
+fn faces_found(job: &mut Job, project: &Project, asset: &str, noted: Result<()>) -> Option<Point> {
+    if let Err(e) = noted {
+        job.report.review.push(format!(
+            "VeeCut could not look for your face ({e:#}). Check that the captions do not cover it."
+        ));
+        return None;
+    }
+    let focus = project
+        .faces
+        .get(asset)
+        .and_then(|track| analyze::focus(track));
+    // Once, also with several cameras or recordings.
+    let (list, line) = match focus {
+        Some(_) => (
+            &mut job.report.summary,
+            "Found your face, to keep captions off it",
+        ),
+        None => (
+            &mut job.report.review,
+            "VeeCut found no face. Check that the captions do not cover one.",
+        ),
     };
-    let track = match found {
-        Ok(track) if !track.is_empty() => track,
-        Ok(_) => {
-            job.report
-                .review
-                .push("VeeCut found no face. Check that the captions do not cover one.".into());
-            return None;
-        }
-        Err(e) => {
-            job.report.review.push(format!(
-                "VeeCut could not look for your face ({e:#}). Check that the captions do not cover it."
-            ));
-            return None;
-        }
-    };
-    let focus = analyze::focus(&track);
-    let mut faces = project.faces.clone();
-    faces.insert(asset.to_string(), track);
-    match ops::apply(
-        project,
-        &Op::Set {
-            path: "/faces".into(),
-            value: serde_json::json!(faces),
-        },
-    ) {
-        Ok(_) => {
-            // Once, also with several cameras or recordings.
-            let found = "Found your face, to keep captions off it";
-            if !job.report.summary.iter().any(|line| line == found) {
-                job.report.summary.push(found.into());
-            }
-        }
-        Err(e) => job.report.review.push(format!(
-            "VeeCut could not note where your face is ({e:#}). Check that the captions do not cover it."
-        )),
+    if !list.iter().any(|known| known == line) {
+        list.push(line.into());
     }
     focus
 }

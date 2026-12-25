@@ -35,7 +35,6 @@ ptts = "=0.10.1"
 nnnoiseless = { version = "0.5", default-features = false }
 realfft = "3"
 regex = "1"
-rustface = "0.1.7"
 sha2 = "0.10"
 tar = "0.4"
 tempfile = "3"

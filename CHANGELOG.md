@@ -65,6 +65,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - **Chill**, **Happy**, **Epic**, **Lofi** and **Sad** in Audio search the free music with one press.
 - Keep a text style of your own: select a text, open **Text > Mine** and press **Save this style**.
 - Shapes come in, leave and loop like text and clips, and there is a check mark.
+- Change the camera of a podcast in plain words: "show the other camera here", "use camera 2 from 1:20 to 2:00", "switch cameras every 10 seconds", "show whoever speaks" or "ipakita yung kabilang camera". The pictures stay in time with the sound.
 
 - A video laid over the main one can be heard: set `heard` on it, for reactions and picture in picture. It keeps its volume, fades and speed, and a voice in it turns the music down.
 - Clean up the voice in one clip, from a little to completely: `clean` takes hiss, hum and traffic away and evens out the words. It is worked out once for a recording, so playback starts right after a change.
@@ -88,6 +89,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - The main video stays in sight on the timeline however many rows lie over it.
 - A new title starts over the head of somebody who talks, not on the chin.
 - **Compare** says what a clip got: a blurred background, an effect by its name, smoother skin.
+- VeeCut sees faces from the side as well as from the front, and finds them ten times faster. It looks for them while it listens, so a first cut of a long talk is ready sooner.
 - Captions stay where they are when you add a title, a name tag or a sticker. New things take a free place instead, clear of the face, the captions and each other, and a title gets a little smaller before it covers anything. Captions still make room for a text you put on them yourself.
 - Name tags, end cards, the headings of an explainer and "8× SPEED" come without a dark box, and so do the captions of a tutorial. The ones with a box are cards in **Text**. Edits you already have look as before.
 - An agent uses only free voices until you set `agents_may_pay = true` under `[voices]` in `config.toml`, and one that VeeCut starts cannot download a voice for you. Studio says "may cost" beside a Gemini or ElevenLabs voice, and where your script goes.
@@ -147,6 +149,9 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - A caption takes its new words as plain text in `veecut ops`: `{"words":"What it should say"}`.
 - An answer over MCP names the tool to call and not a command for a terminal.
 - With several projects in a workspace, `veecut do` and `veecut ops` without `-p` say which one they changed. Notes from Studio name theirs, so the agent changes the open one.
+- A podcast of two cameras with one microphone showed one camera nearly all the time. VeeCut now goes by the mouths and shows whoever speaks. When it cannot tell, the cameras take turns where sentences end, and it says so.
+- Clips and vertical videos of two people in one picture showed whoever sat on the right side of the crop, often the one who listened. The crop now goes to the one who speaks. Where that is not clear the whole picture shows between soft sides.
+- A cut to another camera inside a recording no longer keeps the crop of the shot before it.
 - **Cut the pauses**, **Speed up the silence** and **Make it shorter** no longer take out a voice-over, or the voice in a video laid over yours. A stretch is quiet only when nobody is heard in it.
 - Captions stay on their words, and nothing is said twice, when you cut, trim, split, reorder, freeze or change the speed of clips with crossfades between them.
 - Recordings you add later are listened to before anything is cut from them, and **Add captions** adds the ones that are missing.

@@ -261,12 +261,33 @@ impl Cropped {
             })
         });
         let shown: Vec<Seen> = shown.collect();
-        let seen = followed(&shown, if sideways { focus.x } else { focus.y });
+        let mut seen = followed(&shown, if sideways { focus.x } else { focus.y });
         let ends = clip.zooms.iter().flat_map(|z| [z.at, z.at + z.duration]);
-        let inside = |at: &f64| MIN_PIECE <= *at && *at <= item.duration - MIN_PIECE;
-        let mut marks: Vec<f64> = ends.filter(inside).chain([0.0, item.duration]).collect();
-        marks.sort_by(f64::total_cmp);
-        marks.dedup_by(|a, b| *a - *b < MIN_PIECE);
+        let ends: Vec<f64> = ends.collect();
+        // Where the picture changes between two looks the face is between them.
+        let between: Vec<Seen> = (ends.iter())
+            .filter_map(|&at| {
+                let next = seen.iter().position(|face| face.at > at)?;
+                let (a, b) = (seen.get(next.checked_sub(1)?)?, seen[next]);
+                let share = ((at - a.at) / (b.at - a.at)) as f32;
+                Some(Seen {
+                    at,
+                    from: a.from + (b.from - a.from) * share,
+                    to: a.to + (b.to - a.to) * share,
+                })
+            })
+            .collect();
+        seen.extend(between);
+        seen.sort_by(|a, b| a.at.total_cmp(&b.at));
+        let mut marks = vec![0.0];
+        let mut inner: Vec<f64> = ends;
+        inner.sort_by(f64::total_cmp);
+        for at in inner {
+            if at - marks[marks.len() - 1] >= MIN_PIECE && item.duration - at >= MIN_PIECE {
+                marks.push(at);
+            }
+        }
+        marks.push(item.duration);
         Some(Cropped {
             sideways,
             window: Window {
@@ -425,5 +446,132 @@ mod tests {
             .unwrap();
         }
         assert_eq!((looks, p.faces["photo"].len()), (1, 0));
+    }
+
+    /// A talk of 12 s in a tall video, with a zoom from 4 to 6 s. The face is a tenth of the wide
+    /// picture, and `x` says where its middle is.
+    fn talk(x: impl Fn(f64) -> f32) -> Project {
+        let mut p = Project::new("t", VideoKind::TalkingHeadShort, Canvas::vertical());
+        p.assets.push(Asset {
+            id: "talk".into(),
+            path: "talk.mp4".into(),
+            kind: AssetKind::Video,
+            role: AssetRole::Source,
+            duration: 12.0,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            has_audio: true,
+        });
+        let faces = (0..=24).map(|i| crate::project::FaceSample {
+            t: f64::from(i) / 2.0,
+            x: x(f64::from(i) / 2.0) - 0.05,
+            y: 0.2,
+            w: 0.1,
+            h: 0.2,
+        });
+        p.faces.insert("talk".into(), faces.collect());
+        let mut clip = Clip::new("talk", 0.0);
+        clip.focus = Some(Point::CENTER);
+        clip.zooms.push(Zoom {
+            at: 4.0,
+            duration: 2.0,
+            scale: 1.15,
+            focus: None,
+            ease: 0.0,
+        });
+        (p.main_mut().items).push(Item::new("clip-1", 0.0, 12.0, ItemBody::Clip(clip)));
+        super::super::aim_clips_at_faces(&mut p);
+        p
+    }
+
+    /// The seconds at which some of the face is outside the picture.
+    fn cut_off(p: &Project) -> Vec<f64> {
+        let mut out = Vec::new();
+        for item in &p.main().items {
+            let clip = item.clip().unwrap();
+            for face in &p.faces["talk"] {
+                let at = (face.t - clip.src_in) / clip.speed;
+                if (0.0..item.duration).contains(&at) {
+                    let face = Rect {
+                        x: face.x,
+                        y: face.y,
+                        w: face.w,
+                        h: face.h,
+                    };
+                    let size = (1920, 1080);
+                    let seen = canvas_rect(clip, size, (1080, 1920), at, item.duration, face);
+                    if seen.x < 0.0 || seen.x + seen.w > 1.0 {
+                        out.push(item.start + at);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn somebody_who_sways_stays_whole_and_somebody_who_does_not_stays_where_they_are() {
+        // Still, with one wrong detection.
+        let mut p = talk(|t| {
+            if t == 3.0 {
+                0.2
+            } else {
+                0.6 + 0.004 * (t as f32).sin()
+            }
+        });
+        let before = p.clone();
+        keep_whole(&mut p, &[]).unwrap();
+        assert_eq!(p, before);
+        // For a moment on the left: one aim holds all of it, as near to the usual as it can.
+        let sways = |t: f64| 0.66 - 0.14 * (1.0 - ((t - 2.5) / 2.0).abs()).max(0.0) as f32;
+        let mut p = talk(sways);
+        assert!(!cut_off(&p).is_empty());
+        keep_whole(&mut p, &[]).unwrap();
+        assert_eq!(p.main().items.len(), 1);
+        assert_eq!(cut_off(&p), [0.0; 0]);
+        let aim = p.main().items[0].clip().unwrap().focus.unwrap();
+        assert!((0.6..0.66).contains(&aim.x), "{aim:?}");
+        // Asked again, nothing moves.
+        let once = p.clone();
+        super::super::aim_clips_at_faces(&mut p);
+        keep_whole(&mut p, &[]).unwrap();
+        assert_eq!(p, once);
+        assert!(super::super::aimed_by_hand(&p).is_empty());
+        // What somebody aimed stays.
+        let mut p = talk(sways);
+        let before = p.clone();
+        keep_whole(&mut p, &["clip-1".into()]).unwrap();
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn somebody_who_walks_gets_another_aim_at_a_zoom_and_too_close_a_zoom_goes() {
+        // From one side to the other while the zoom is on.
+        let walks = |t: f64| (0.3 + 0.2 * (t - 4.0).clamp(0.0, 2.0)) as f32;
+        let mut p = talk(walks);
+        keep_whole(&mut p, &[]).unwrap();
+        assert!(p.main().items.len() > 1);
+        let zooms = p.main().items.iter().filter_map(Item::clip);
+        assert_eq!(zooms.map(|clip| clip.zooms.len()).sum::<usize>(), 0);
+        let aims: Vec<f32> = (p.main().items.iter())
+            .map(|item| item.clip().unwrap().focus.unwrap().x)
+            .collect();
+        assert!(aims[0] < 0.35 && aims[aims.len() - 1] > 0.65, "{aims:?}");
+        // Only on the way across is there no aim that holds the face.
+        assert!(cut_off(&p).iter().all(|at| (4.0..=6.0).contains(at)));
+        // Before and after it: the aim changes where the zoom begins, and the zoom stays.
+        let mut p = talk(|t| {
+            if t < 4.0 {
+                0.3 + 0.075 * t as f32
+            } else {
+                0.62
+            }
+        });
+        keep_whole(&mut p, &[]).unwrap();
+        assert_eq!(cut_off(&p), [0.0; 0], "{:?}", p.main().items);
+        let zooms = p.main().items.iter().filter_map(Item::clip);
+        assert_eq!(zooms.map(|clip| clip.zooms.len()).sum::<usize>(), 1);
+        p.validate().unwrap();
     }
 }

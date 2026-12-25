@@ -34,6 +34,7 @@ pub(crate) use scenery::lay as lay_scenery;
 pub(crate) use speaker::{SOFT, aimed_by_hand, follow, note_people, punched, unsure_note};
 pub(crate) use speech::{Camera, below_pictures, line_up, punch_between, speed_label, speed_place};
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -918,7 +919,7 @@ pub(crate) fn aim_clips_at_faces(project: &mut Project) {
 fn faces_of<'f>(
     faces: &'f BTreeMap<String, Vec<FaceSample>>,
     cameras: &BTreeMap<String, crate::project::Camera>,
-    clip: &Clip,
+    clip: &crate::project::Clip,
     len: f64,
 ) -> Option<&'f [FaceSample]> {
     let track = faces.get(&clip.asset)?;

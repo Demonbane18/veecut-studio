@@ -439,7 +439,8 @@ fn lines(
         let short = sentence.end_word - sentence.first < 5;
         let leads = line.leads || sentence.text.trim_end().ends_with(',') || (owed && short);
         let start = said.time(&(sentence.first..sentence.first + 1)).0;
-        if kind == VideoKind::Podcast && line.asks {
+        // "Was that hard? Or did you like it?" is one question.
+        if kind == VideoKind::Podcast && line.asks && !(at > 0 && lines[at - 1].asks) {
             asked = Some(start);
         }
         let worth = match line {
@@ -493,6 +494,10 @@ fn lines(
     };
     if units.len() > 1 && sentences.last().is_some_and(open) {
         units.pop();
+    }
+    // A lesson ends the way it ended, when that is a short line.
+    if let Some(last) = units.last_mut().filter(|_| lesson) {
+        last.stays |= last.len < 6.0;
     }
     // Of what is said twice the later take is usually the better one.
     let content = |unit: &Unit| -> HashSet<String> {
@@ -634,10 +639,11 @@ fn choose(units: &[Unit], target: f64, costs: &Costs) -> Option<Vec<bool>> {
             if taken >= bins {
                 break;
             }
-            let short = if to + 1 < count {
-                costs.short * (1.0 - len / STRETCH).max(0.0)
-            } else {
+            // One that has to stay is worth looking at however short it is.
+            let short = if unit.stays {
                 0.0
+            } else {
+                costs.short * (1.0 - len / STRETCH).max(0.0)
             };
             let begins = &ahead[row..][..bins - taken];
             let ends = &mut until[to * bins + taken..][..bins - taken];

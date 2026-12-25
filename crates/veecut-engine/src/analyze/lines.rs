@@ -300,10 +300,8 @@ pub fn stands_alone(text: &str) -> f64 {
         return 0.0;
     }
     if asks(text) {
-        let points = ["it", "that", "this", "them", "those", "they"];
-        let at = rest.iter().position(|word| points.contains(word));
         let topics = rest.iter().filter(|word| about(word)).count();
-        if at.is_some_and(|at| at < 3) || topics < 2 || next == "about" {
+        if asks_about_that(&rest) || topics < 2 || next == "about" {
             return 0.0;
         }
     }
@@ -434,6 +432,21 @@ pub(super) fn begins_unsure(text: &str) -> bool {
     opens(word(0), word(1)) < 0.3
 }
 
+/// Whether a question is about something that was said before it: "Was that disappointing for you?"
+/// But "What does it feel like to live up there?" says itself what "it" is.
+fn asks_about_that(words: &[&str]) -> bool {
+    const THAT: [&str; 6] = ["it", "that", "this", "them", "those", "they"];
+    let Some(at) = words.iter().take(3).position(|word| THAT.contains(word)) else {
+        return false;
+    };
+    let rest = &words[at + 1..];
+    let says = rest
+        .iter()
+        .skip(1)
+        .any(|word| ["to", "that", "when", "if"].contains(word));
+    words[at] != "it" || rest.len() < 5 || !says
+}
+
 fn reacts(tokens: &[String]) -> bool {
     tokens.len() <= 5 && tokens.iter().all(|word| REACTS.contains(&word.as_str()))
 }
@@ -550,9 +563,14 @@ impl Line {
 
     /// What the question or the answer is about has to be known: "Was that disappointing for you?"
     pub fn asks_about_that(&self) -> bool {
-        const THAT: [&str; 6] = ["it", "that", "this", "them", "those", "they"];
-        let words = self.tokens[mild(&self.tokens)..].iter().take(3);
-        self.begins_to_ask() && words.into_iter().any(|word| THAT.contains(&word.as_str()))
+        let words = self.tokens[mild(&self.tokens)..].iter();
+        let words: Vec<&str> = words.map(String::as_str).collect();
+        self.begins_to_ask() && asks_about_that(&words)
+    }
+
+    /// "Or were you glad?" is the second half of a question.
+    pub fn asks_or(&self) -> bool {
+        self.begins_to_ask() && self.tokens.first().is_some_and(|word| word == "or")
     }
 
     /// "One stops the motion": one of those that were named before.
@@ -572,13 +590,15 @@ impl Line {
         CALLS.is_match(&self.tokens.join(" "))
     }
 
-    /// How much happens in it, 0 to 1: steps, and what comes of them.
+    /// How much happens in it, 0 to 1: steps, and what comes of them. Less when it takes many words.
     pub fn step(&self) -> f64 {
+        const SHORT: f64 = 16.0;
         let steps: HashSet<&String> = (self.tokens.iter())
             .filter(|word| DOES.contains(&word.as_str()))
             .collect();
         let shows = SHOWS.is_match(&self.tokens.join(" "));
-        (0.3 * steps.len() as f64).min(0.6) + if shows { 0.4 } else { 0.0 }
+        let much = (0.3 * steps.len() as f64).min(0.6) + if shows { 0.4 } else { 0.0 };
+        much * (SHORT / self.tokens.len().max(1) as f64).min(1.0)
     }
 
     /// How much of it looks for words, 0 to 1.

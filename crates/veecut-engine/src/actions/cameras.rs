@@ -71,6 +71,10 @@ pub(super) fn switch(edit: &mut Edit) -> Result<Report> {
             vec![(f64::MIN, camera)]
         }
     };
+    let plan = match wanted {
+        "speaker" | "turns" => while_recorded(edit, &cameras, &words, plan),
+        _ => plan,
+    };
     let missed = lay(edit, &cameras, &shown, &plan, (from, to))?;
     if edit.changed.is_empty() {
         return match missed {
@@ -388,6 +392,29 @@ fn speakers(
         turns.push((at, length, None));
     }
     Ok(speaker::Speakers { turns, wide }.shots(words, cameras.len()))
+}
+
+/// `plan` with another camera where the one it wants was not recording.
+fn while_recorded(
+    edit: &Edit,
+    cameras: &[Angle],
+    words: &[TranscriptWord],
+    plan: Vec<(f64, usize)>,
+) -> Vec<(f64, usize)> {
+    let on: Vec<(f64, f64)> = (cameras.iter())
+        .map(|camera| {
+            let long = edit.p.asset(&camera.asset).map_or(0.0, |a| a.duration);
+            (-camera.offset, long - camera.offset)
+        })
+        .collect();
+    let end = on.iter().map(|on| on.1).fold(0.0, f64::max);
+    let ends = plan.iter().skip(1).map(|shot| shot.0).chain([end]);
+    let shots = plan.iter().zip(ends).map(|(shot, to)| (shot.0, to, shot.1));
+    let shown = speaker::recorded(shots.collect(), &on, words);
+    match shown.is_empty() {
+        true => plan,
+        false => shown.into_iter().map(|(from, _, k)| (from, k)).collect(),
+    }
 }
 
 /// Shows the cameras of `plan` between `from` and `to`. Returns the first moment one of them was

@@ -106,7 +106,7 @@ The 157 sticker pictures in `crates/veecut-engine/assets/stickers/` are the 3D s
 
 ## Face detection model
 
-`crates/veecut-engine/assets/models/seeta_fd_frontal_v1.0.bin` is the SeetaFace frontal face detection model, the same file that ships with the rustface crate. It is under the BSD 2-Clause license, copyright the Visual Information Processing and Learning (VIPL) group, Institute of Computing Technology, Chinese Academy of Sciences. The license text is in `assets/models/LICENSE-seetaface.txt`.
+`crates/veecut-engine/assets/models/face_detection_yunet_2023mar.onnx` is YuNet by Shiqi Yu, Wei Wu, Hanyang Peng and others, MIT, copyright 2020 Shiqi Yu: the unmodified file of the [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/f12e12798e8314f7c074a6656816c048dcc95b7a/models/face_detection_yunet) at commit `f12e12798e8314f7c074a6656816c048dcc95b7a`, 232,589 bytes, SHA-256 `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4`. The license text is in `assets/models/LICENSE-yunet.txt`. VeeCut runs it in Rust; how the boxes are read from its output follows OpenCV's `FaceDetectorYN` (Apache-2.0).
 
 ## Cut-out model
 
@@ -159,11 +159,10 @@ Licenses as reported by `cargo metadata --format-version 1`.
 | whisper-rs and whisper-rs-sys | 0.16.0, 0.15.0 | Unlicense | local transcription |
 | whisper.cpp (bundled in whisper-rs-sys) | | MIT, The ggml authors | the speech recognition engine |
 | nnnoiseless | 0.5.2 | BSD-3-Clause | cleaning up voices |
-| rustface | 0.1.7 | BSD-2-Clause | face detection for framing |
 | fast_image_resize | 6.1.0 | MIT OR Apache-2.0 | scaling video frames |
 | cpal | 0.18.2 | Apache-2.0 | recording voice-overs (and, inside rodio, playback) |
 | ureq | 3.5.0 | MIT OR Apache-2.0 | downloads: models, the catalog, skills, Groq, found footage |
-| tract-onnx | 0.23.9 | MIT OR Apache-2.0 | running the cut-out model in Rust |
+| tract-onnx | 0.23.9 | MIT OR Apache-2.0 | running the cut-out and the face model in Rust |
 | ptts, with xn | 0.10.1, 0.2.16 | MIT OR Apache-2.0 | running the English voices in Rust |
 | zyphra-textnorm | 0.4.3 | MIT AND Apache-2.0 AND Unicode-3.0 | numbers, dates and prices as words for a voice |
 | base64 | 0.23.1 | MIT OR Apache-2.0 | sound to and from the voice programs and services |

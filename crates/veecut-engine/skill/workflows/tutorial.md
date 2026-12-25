@@ -8,7 +8,7 @@ The main recording is a screen capture (with or without a small face cam) and th
 
 ## Ask first
 
-- Does the screen show anything private: emails, names, client data, API keys, tokens? If it does, cut those stretches with `cut_range`, or hide the place with a blurred box: an adjustment layer with a `frame` and a `blur` effect (`add_item` in `reference/editor-api.md`). The box stays where it is, so check every frame of that stretch with `veecut frames` before anything leaves their computer. For keys and tokens, cut or re-record with demo data.
+- Does the screen show anything private: emails, names, client data, API keys, tokens? If it does, cut those stretches with `cut_range`, or blur the place: `veecut do hide_this area=top_right from=0:12 to=0:20`, or its corner and size with `x= y= w= h=` from 0 to 1. The blur stays where it is, so check every frame of that stretch with `veecut frames` before anything leaves their computer. For keys and tokens, cut or re-record with demo data.
 - Where it goes. The default is 16:9 for YouTube; pass `--aspect 9:16` only if they really want it vertical, because small UI text is hard to read on a phone.
 
 ## Command
@@ -54,16 +54,20 @@ From [gquthier/autonomous-sop-video](https://github.com/gquthier/autonomous-sop-
 
 ## Common notes
 
+Try `veecut do "THE NOTE"` first, in the user's own words. The rows below are what it understands, or what to do when it says it cannot.
+
 | Note | Fix |
 | --- | --- |
-| "The fast part is too fast" | Lower that clip's speed: `{"op":"set_speed","item":"clip-5","speed":3}`. The label gets longer with it; patch its words: `{"op":"patch","item":"text-3","patch":{"text":"3× SPEED"}}`. |
+| "The fast part is too fast" | `{"op":"set_speed","item":"clip-5","speed":3}`. The label gets longer with it; patch its words: `{"op":"patch","item":"text-3","patch":{"text":"3× SPEED"}}`. |
+| "Speed up the silent parts" | `veecut do speed_silence`, with `from=2` for how long nobody talks and `speed=8` |
 | "Just cut the waiting" | `delete` the sped-up clip and its label |
 | "Zoom in on this button" | `{"op":"add_zoom","at":42.0,"duration":3.0,"scale":1.1,"ease":1.5,"focus":{"x":0.8,"y":0.2}}` with `focus` on the button |
-| "Subtitles too small" | `{"op":"set","path":"/captions/size","value":0.05}` |
+| "Subtitles too small" | `veecut do "make the captions bigger"` |
 | "Subtitles cover the toolbar" | `{"op":"set","path":"/captions/position","value":0.1}` if the toolbar is at the bottom |
-| "Add a step card" | `{"op":"add_text","text":"STEP 2/5","start":30.0,"duration":3.0,"preset":"counter"}` |
-| "Show the shortcut" | `{"op":"add_text","text":"Cmd+Shift+P","start":51.0,"duration":2.0,"preset":"label"}` |
+| "Add a step card" | `veecut do add_title text="Step 2 of 5" at=0:30` |
+| "Show the shortcut" | `veecut do add_title text="Cmd+Shift+P" at=0:51 seconds=2` |
 | "Remove the background of my camera" | `veecut do remove_background --item ID` with the id of the small camera clip from `veecut status --json`; `blur_background` blurs it instead |
+| "Make it vertical" | `veecut do change_shape shape=9:16 fill=whole` shows the whole screen with blurred sides |
 | "Subtitle file for YouTube" | `veecut transcript --srt` |
 
 More in `reference/editor-api.md`, relative to the loaded `SKILL.md` directory, never the workspace root.

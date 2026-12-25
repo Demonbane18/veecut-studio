@@ -5,7 +5,7 @@ use anyhow::{Result, bail};
 use super::{Edit, Report, Scene, nothing};
 use crate::derive;
 use crate::ops::{self, Op};
-use crate::project::{Asset, AssetRole, Item, ItemBody, Project, TrackKind, VideoKind};
+use crate::project::{Asset, AssetRole, Item, ItemBody, Project, TrackKind};
 use crate::recipes::{self, count};
 use crate::sfx::{self, Bed};
 
@@ -25,7 +25,7 @@ pub(super) fn add_music(edit: &mut Edit) -> Result<Report> {
     match song {
         Some(song) => recipes::set_music(edit.scene.ws, &mut edit.p, dir, &song)?,
         None => {
-            let bed = bed.map_or_else(|| Ok(suits(edit.p.kind)), str::parse)?;
+            let bed = bed.map_or_else(|| Ok(Bed::suits(edit.p.kind)), str::parse)?;
             sfx::lay_bed(edit.scene.ws, &mut edit.p, dir, bed)?;
         }
     }
@@ -65,15 +65,6 @@ pub(super) fn add_music(edit: &mut Edit) -> Result<Report> {
     Ok((title, Some(detail.into())))
 }
 
-/// The music VeeCut plays that goes with a kind of video, see [`Bed::about`].
-fn suits(kind: VideoKind) -> Bed {
-    match kind {
-        VideoKind::Tutorial | VideoKind::Explainer => Bed::Plucks,
-        VideoKind::Vlog | VideoKind::Promo | VideoKind::MusicVideo => Bed::Beat,
-        _ => Bed::Pads,
-    }
-}
-
 /// What people call the music of an edit: the title of a song from the web, the name of music
 /// VeeCut plays, or the file.
 fn song_name(p: &Project) -> Option<String> {
@@ -83,8 +74,7 @@ fn song_name(p: &Project) -> Option<String> {
         return Some(title.to_string());
     }
     let file = asset.path.file_stem()?.to_string_lossy();
-    let of = |bed: &Bed| file.starts_with(&format!("music-{}-", bed.slug()));
-    Some(match Bed::ALL.into_iter().find(of) {
+    Some(match sfx::made_bed(&asset.path) {
         Some(bed) => bed.label().to_lowercase(),
         None => file.replace(['_', '-'], " "),
     })

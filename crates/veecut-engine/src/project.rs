@@ -500,7 +500,7 @@ impl FilterLook {
             Self::Cinema => "Cinema",
             Self::Night => "Night",
             Self::Pastel => "Pastel",
-            Self::Lut { .. } => "LUT file",
+            Self::Lut { .. } => "Color file",
         }
     }
 }
@@ -1397,6 +1397,11 @@ pub struct Adjust {
     pub frame: Option<Rect>,
 }
 
+/// The id of the track with the moving background of a video without a camera. It goes with a
+/// gradient behind the clips of the main track, has no length of its own, its shapes are round in
+/// every canvas, and nobody picks it up by accident.
+pub const SCENERY: &str = "background";
+
 /// How a picture fills its frame when the aspect ratios differ.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1937,6 +1942,10 @@ pub struct Clip {
     pub fade_out: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<Transition>,
+    /// What the clip before it would lend to its crossfade was cut out. That clip then stands
+    /// still on its last picture while the two blend, and is silent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub over_still: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ken_burns: Option<KenBurns>,
     /// Audio tracks: lower this clip while someone speaks (music beds).
@@ -2009,6 +2018,7 @@ impl Clip {
             fade_in: 0.0,
             fade_out: 0.0,
             transition: None,
+            over_still: false,
             ken_burns: None,
             duck: false,
             grade: None,
@@ -2036,6 +2046,7 @@ impl Clip {
     /// See [`Item::needs_v5`].
     fn needs_v5(&self) -> bool {
         self.turn != 0
+            || self.over_still
             || self.flip_x
             || self.mask.as_ref().is_some_and(|mask| mask.blur > 0.0)
             || self.flip_y
@@ -2444,6 +2455,34 @@ pub struct FaceSample {
     pub h: f32,
 }
 
+/// Who to look at in a recording that shows several people or changes its camera, or in one of
+/// several cameras of the same talk.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Camera {
+    /// For one of several cameras: seconds to add to a moment of the talk's sound to get the same
+    /// moment of this recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<f64>,
+    /// In order of time. For one of several cameras: when the person in it speaks. Otherwise whom
+    /// to show from one end to the other; none when it is one person all along.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<Turn>,
+}
+
+/// A stretch of a recording, in source seconds, and the person who speaks in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Turn {
+    pub from: f64,
+    pub to: f64,
+    /// The middle of their face, in fractions of the picture. Left out where VeeCut cannot tell
+    /// who speaks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<Point>,
+    /// The recording changes its own camera at `from`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+}
+
 /// Where a found file came from and what its licence allows. `veecut fetch` and the documentary
 /// recipe fill it in; `veecut sources` lists it; a final render refuses flagged sources that
 /// nobody approved.
@@ -2536,6 +2575,9 @@ pub struct Project {
     /// them to stay off the eyes, mouth and chin. Replace them with `{"op":"set","path":"/faces",...}`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub faces: BTreeMap<String, Vec<FaceSample>>,
+    /// Who speaks when in the recordings, and how far apart several cameras started, by asset id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cameras: BTreeMap<String, Camera>,
     /// Provenance and licence of found files, by asset id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sources: BTreeMap<String, Source>,
@@ -2554,6 +2596,7 @@ impl Serialize for Project {
         let count = 9
             + usize::from(!self.markers.is_empty())
             + usize::from(!self.faces.is_empty())
+            + usize::from(!self.cameras.is_empty())
             + usize::from(!self.sources.is_empty())
             + usize::from(!self.fonts.is_empty())
             + usize::from(self.style.is_some())
@@ -2573,6 +2616,9 @@ impl Serialize for Project {
         }
         if !self.faces.is_empty() {
             state.serialize_field("faces", &self.faces)?;
+        }
+        if !self.cameras.is_empty() {
+            state.serialize_field("cameras", &self.cameras)?;
         }
         if !self.sources.is_empty() {
             state.serialize_field("sources", &self.sources)?;
@@ -2633,6 +2679,7 @@ impl Project {
             ],
             markers: Vec::new(),
             faces: BTreeMap::new(),
+            cameras: BTreeMap::new(),
             sources: BTreeMap::new(),
             fonts: Vec::new(),
             style: None,
@@ -2736,6 +2783,7 @@ impl Project {
     fn needs_v5(&self) -> bool {
         self.canvas.backdrop.is_some()
             || self.look.filter.is_some()
+            || !self.cameras.is_empty()
             || self.captions.fixed
             || self.assets.iter().any(|a| a.kind == AssetKind::Lut)
             || self.tracks.iter().any(|track| {
@@ -2797,6 +2845,7 @@ impl Project {
     pub fn duration(&self) -> f64 {
         self.tracks
             .iter()
+            .filter(|t| t.id != SCENERY)
             .flat_map(|t| t.items.iter())
             .map(Item::end)
             .fold(0.0, f64::max)

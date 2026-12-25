@@ -2,17 +2,20 @@
 //! each file is, and a picture of it.
 
 use std::{
-    ffi::OsStr,
     path::{Path, PathBuf},
     sync::mpsc,
     thread,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::Result;
 use eframe::egui;
-use veecut_engine::{media, recipes::sample, workspace::read_words};
+use veecut_engine::{
+    media,
+    recipes::{self, sample},
+    workspace::read_words,
+};
 
-use super::super::{InboxKind, filename, inbox_kind};
+use super::super::{InboxKind, inbox_kind};
 
 /// The longest side of a file's picture, in pixels.
 const PICTURE: u32 = 360;
@@ -74,7 +77,7 @@ enum Found {
 /// The files on the start screen and the worker that reads them.
 pub(super) struct Files {
     pub list: Vec<File>,
-    /// What the project is called unless somebody types a name.
+    /// What a lone folder is called. The project gets that name unless somebody types one.
     pub name: Option<String>,
     asked: usize,
     jobs: mpsc::Sender<Vec<PathBuf>>,
@@ -131,8 +134,7 @@ impl Files {
                     self.list
                         .retain(|file| !file.seen().is_some_and(|seen| seen.sample));
                     if self.list.is_empty() {
-                        let first = files.first();
-                        self.name = name.or_else(|| first.map(|(path, _)| file_title(path)));
+                        self.name = name;
                     }
                     for (path, what) in files {
                         if self.paths().all(|known| *known != path) {
@@ -158,29 +160,6 @@ impl Files {
     }
 }
 
-/// What a project of the file at `path` is called.
-fn file_title(path: &Path) -> String {
-    if path.ends_with(sample::SAMPLE_NAME) {
-        sample::SAMPLE_TITLE.into()
-    } else {
-        title(path.file_stem())
-    }
-}
-
-/// A name for the project from a file or a folder: "first_take-2.mp4" becomes "first take 2".
-fn title(name: Option<&OsStr>) -> String {
-    let name = name.unwrap_or_default().to_string_lossy();
-    let words: Vec<_> = name
-        .split(['_', '-', '.', ' '])
-        .filter(|word| !word.is_empty())
-        .collect();
-    if words.is_empty() {
-        "My video".into()
-    } else {
-        words.join(" ")
-    }
-}
-
 fn is_text(path: &Path) -> bool {
     path.extension().is_some_and(|extension| {
         ["txt", "md", "lrc"]
@@ -201,14 +180,14 @@ fn read(paths: Vec<PathBuf>, send: &mpsc::Sender<Found>) -> Result<(), mpsc::Sen
         sent
     };
     let name = match paths.as_slice() {
-        [dir] if dir.is_dir() => Some(title(dir.file_name())),
+        [dir] if dir.is_dir() => recipes::chosen_name(dir),
         _ => None,
     };
     let mut files = Vec::new();
     let mut texts = Vec::new();
     for path in paths {
         let inside = if path.is_dir() {
-            match folder(&path) {
+            match recipes::folder(&path, true) {
                 Ok(inside) => inside,
                 Err(error) => {
                     tell(Found::Problem(format!("{error:#}")))?;
@@ -221,7 +200,8 @@ fn read(paths: Vec<PathBuf>, send: &mpsc::Sender<Found>) -> Result<(), mpsc::Sen
         for path in inside {
             match inbox_kind(&path) {
                 Some(what) => files.push((path, what)),
-                None => texts.push(path),
+                None if is_text(&path) => texts.push(path),
+                None => {}
             }
         }
     }
@@ -247,25 +227,6 @@ fn read(paths: Vec<PathBuf>, send: &mpsc::Sender<Found>) -> Result<(), mpsc::Sen
     tell(Found::Done)
 }
 
-/// The videos, pictures, sounds and texts right in a folder, by name.
-fn folder(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
-        let path = entry?.path();
-        let hidden = filename(&path).starts_with('.');
-        if !hidden && path.is_file() && (inbox_kind(&path).is_some() || is_text(&path)) {
-            files.push(path);
-        }
-    }
-    files.sort();
-    ensure!(
-        files.iter().any(|path| inbox_kind(path).is_some()),
-        "{} has no videos, pictures or sounds in it.",
-        filename(dir)
-    );
-    Ok(files)
-}
-
 fn look(path: &Path) -> Result<(Seen, Option<egui::ColorImage>)> {
     let info = media::probe(path)?;
     let picture = if info.has_video || info.width > 0 {
@@ -285,7 +246,7 @@ fn look(path: &Path) -> Result<(Seen, Option<egui::ColorImage>)> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::super::filename, *};
 
     #[test]
     fn a_folder_gives_what_is_in_it_and_its_name() {
@@ -296,6 +257,10 @@ mod tests {
             std::fs::write(trip.join(name), "x").unwrap();
         }
         std::fs::write(trip.join("lines.txt"), "Sun\nSea\n").unwrap();
+        // Pictures are often in a folder of their own, and what is inside that one is no part of it.
+        std::fs::create_dir_all(trip.join("pictures/old")).unwrap();
+        std::fs::write(trip.join("pictures/c.jpg"), "x").unwrap();
+        std::fs::write(trip.join("pictures/old/d.jpg"), "x").unwrap();
         let empty = temp.path().join("empty");
         std::fs::create_dir(&empty).unwrap();
 
@@ -311,7 +276,8 @@ mod tests {
             thread::sleep(std::time::Duration::from_millis(5));
         }
         let names: Vec<_> = files.paths().map(|path| filename(path)).collect();
-        assert_eq!(names, ["a.png", "b.png", "song.mp3"], "nothing twice");
+        let all = ["a.png", "b.png", "song.mp3", "c.jpg"];
+        assert_eq!(names, all, "nothing twice");
         assert_eq!(files.name.as_deref(), Some("beach trip 2026"));
         assert_eq!(words.as_deref(), Some("Sun\nSea\n"));
         assert_eq!(problems, ["empty has no videos, pictures or sounds in it."]);

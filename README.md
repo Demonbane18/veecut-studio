@@ -56,11 +56,11 @@ Give VeeCut what you have. It makes a first cut, and you change the rest.
 | Short video | You talking | STATUS |
 | Long video | You talking | STATUS |
 | Tutorial | A screen recording | STATUS |
-| Podcast | A conversation, one to four cameras | STATUS |
+| Podcast | A conversation, one to four cameras. It shows whoever speaks | STATUS |
 | Best moments | A long video | STATUS |
-| Vlog | Clips and a song | STATUS |
+| Vlog | Your clips, with a song or without | STATUS |
 | Faceless video | A script | STATUS |
-| Promo | A song and words | STATUS |
+| Promo | Clips and a few words | STATUS |
 | Music video | A song and clips | STATUS |
 | Documentary | A talk and pictures | STATUS |
 

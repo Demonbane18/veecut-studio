@@ -8,16 +8,28 @@ mod beat;
 mod choose;
 mod documentary;
 mod edges;
+pub(crate) mod faces;
+pub(crate) mod finding;
 mod listen;
+mod named;
 mod receipt;
 pub mod sample;
+mod scenery;
+pub(crate) mod speaker;
 mod speech;
-pub use choose::{Missing, Need, choose, quoted, quoted_path};
-pub use listen::{NobodySpeaks, heard, listen, unheard};
+mod subjects;
+pub(crate) use beat::cut_twice_as_often;
+pub use choose::{Missing, Need, choose, folder, quoted, quoted_path};
+pub(crate) use edges::{Breath, SLIVER, by_fours};
+pub use listen::{NobodySpeaks, heard, listen, unheard, whole};
 pub(crate) use listen::{known, listen_downloads, no_words, speakers};
+pub use named::{chosen_name, video_name};
 pub(crate) use receipt::{REVIEW_PREFIX, SUMMARY_PREFIX};
 pub use receipt::{open_notes, save_edit_receipt};
-pub(crate) use speech::{Camera, punch_between, speed_label};
+#[cfg(test)]
+pub(crate) use scenery::lay as lay_scenery;
+pub(crate) use speaker::{SOFT, follow, note_people, unsure_note};
+pub(crate) use speech::{Camera, below_pictures, line_up, punch_between, speed_label, speed_place};
 
 use std::path::{Path, PathBuf};
 
@@ -30,10 +42,11 @@ use crate::generate::{self, PictureLine, PictureQuote};
 use crate::graphics::{self, FaceFit, Graphics};
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, Asset, AssetKind, AssetRole, Canvas, CaptionMode, FaceSample, ItemBody, KenBurns, Point,
-    Project, Text, TextPreset, TextStyle, TrackKind, VideoKind,
+    Anim, Asset, AssetKind, AssetRole, Canvas, CaptionMode, FaceSample, Fit, Item, ItemBody,
+    KenBurns, Point, Project, Rect, Text, TextPreset, TextStyle, TrackKind, VideoKind,
 };
 use crate::render::{self, Quality, RenderOptions};
+use crate::sfx::Bed;
 use crate::speak::{self, Speak};
 use crate::style::{Format, Pace, Sound, Style};
 use crate::transcribe::{self, Provider, TranscribeOptions};
@@ -95,6 +108,8 @@ pub struct EditRequest {
     /// Cutaways and images.
     pub broll: Vec<PathBuf>,
     pub music: Option<PathBuf>,
+    /// Music VeeCut makes, when there is no song. A vlog and a promo get some without it.
+    pub bed: Option<Bed>,
     /// Narration or a separate microphone recording.
     pub voice: Option<PathBuf>,
     /// Narration VeeCut speaks itself, for an explainer or a documentary. `sources` are its
@@ -112,9 +127,12 @@ pub struct EditRequest {
     pub transcribe: Option<TranscribeOptions>,
     /// How many clips the `clips` recipe makes.
     pub clips: usize,
+    /// What the clips are about: words that are said in them, "navigation, descent". None takes
+    /// the strongest moments.
+    pub about: Option<String>,
     /// Render a draft at the end.
     pub render: bool,
-    /// Documentary edits: search free, licence-tracked footage for lines without B-roll.
+    /// Documentaries and explainers: search free, licence-tracked pictures for lines without any.
     pub find: bool,
     /// Explainer camera motion; omission preserves the recipe's original motion.
     pub motion: Option<ExplainerMotion>,
@@ -134,6 +152,7 @@ impl EditRequest {
             sources: Vec::new(),
             broll: Vec::new(),
             music: None,
+            bed: None,
             voice: None,
             script: None,
             copy: None,
@@ -143,6 +162,7 @@ impl EditRequest {
             language: None,
             transcribe: None,
             clips: 3,
+            about: None,
             render: true,
             find: false,
             motion: None,
@@ -219,6 +239,9 @@ pub fn edit_until(
         bail!(
             "motion is only supported for explainer edits; choose --kind explainer or omit motion"
         );
+    }
+    if req.about.is_some() && req.kind != VideoKind::Clips {
+        bail!("about chooses the clips of a long recording; choose --kind clips or omit about");
     }
     if req.picture_style.is_some()
         && !matches!(
@@ -371,6 +394,56 @@ fn discard_unfinished(ws: &Workspace, report: &EditReport) {
     }
 }
 
+/// The shape most of the footage was filmed in, from the width and height of each file. None when
+/// nothing says.
+pub fn footage_canvas(footage: impl IntoIterator<Item = (u32, u32)>) -> Option<Canvas> {
+    let (mut wide, mut tall) = (0, 0);
+    for (width, height) in footage {
+        wide += usize::from(width > height);
+        tall += usize::from(height > width);
+    }
+    match wide.cmp(&tall) {
+        std::cmp::Ordering::Greater => Some(Canvas::landscape()),
+        std::cmp::Ordering::Less => Some(Canvas::vertical()),
+        std::cmp::Ordering::Equal => None,
+    }
+}
+
+/// Whether the shape of the video cuts off so much of a main clip's picture that it matters which
+/// part stays.
+pub(crate) fn cuts_much(p: &Project, item: &Item) -> bool {
+    let Some(clip) = item.clip().filter(|clip| clip.fit == Fit::Cover) else {
+        return false;
+    };
+    let part = clip.crop.unwrap_or(Rect::FULL);
+    p.asset(&clip.asset).is_some_and(|asset| {
+        let source = asset.width as f32 * part.w / (asset.height as f32 * part.h).max(1.0);
+        let shown = p.canvas.width as f32 / p.canvas.height as f32;
+        source > 0.0 && (source / shown).min(shown / source) < 0.7
+    })
+}
+
+/// The canvas of a first cut when nobody asked for a shape. Shorts and clips are for a phone, and a
+/// faceless video follows the style. Everything else keeps the shape of its footage, so little of
+/// it is cut off.
+pub fn usual_canvas(
+    kind: VideoKind,
+    footage: impl IntoIterator<Item = (u32, u32)>,
+    style: Canvas,
+) -> Canvas {
+    match kind {
+        VideoKind::TalkingHeadShort | VideoKind::Clips => Canvas::vertical(),
+        VideoKind::Explainer => style,
+        VideoKind::Vlog | VideoKind::Promo | VideoKind::MusicVideo => {
+            footage_canvas(footage).unwrap_or(style)
+        }
+        VideoKind::TalkingHeadLong
+        | VideoKind::Tutorial
+        | VideoKind::Podcast
+        | VideoKind::Documentary => footage_canvas(footage).unwrap_or_else(Canvas::landscape),
+    }
+}
+
 pub(crate) struct Job<'a> {
     pub ws: &'a Workspace,
     pub req: &'a EditRequest,
@@ -384,6 +457,15 @@ impl Job<'_> {
     /// Fails with [`CANCELLED`] once the edit was cancelled.
     fn gate(&self) -> Result<()> {
         gate(&self.cancel)
+    }
+
+    /// The music somebody asked for: their file, or `seconds` of what VeeCut makes.
+    fn asked_music(&self, dir: &Path, seconds: f64) -> Result<Option<PathBuf>> {
+        let made = |bed| sfx::bed(&dir.join("media"), bed, seconds.max(sfx::SHORTEST));
+        match (&self.req.music, self.req.bed) {
+            (Some(file), _) => Ok(Some(file.clone())),
+            (None, bed) => bed.map(made).transpose(),
+        }
     }
 }
 
@@ -442,25 +524,18 @@ impl Job<'_> {
             .collect())
     }
 
-    /// The canvas for this kind: the request's, else the kind's natural shape, else the style's format.
+    /// The canvas for this edit: the request's, else see [`usual_canvas`].
     fn canvas(&self, source_fps: f64) -> Canvas {
-        let mut canvas = match (&self.req.canvas, self.req.kind) {
-            (Some(c), _) => c.clone(),
-            (None, VideoKind::TalkingHeadShort | VideoKind::Clips) => Canvas::vertical(),
-            (
-                None,
-                VideoKind::TalkingHeadLong
-                | VideoKind::Tutorial
-                | VideoKind::Podcast
-                | VideoKind::Documentary,
-            ) => Canvas::landscape(),
-            (None, _) => self
-                .style
-                .canvases()
-                .into_iter()
-                .next()
-                .unwrap_or_else(Canvas::vertical),
-        };
+        let mut canvas = self.req.canvas.clone().unwrap_or_else(|| {
+            let cutaways = match self.req.kind {
+                VideoKind::Vlog | VideoKind::Promo | VideoKind::MusicVideo => &self.req.broll[..],
+                _ => &[],
+            };
+            let files = self.req.sources.iter().chain(cutaways);
+            let footage = files.filter_map(|file| media::probe(file).ok());
+            let style = self.style.canvases().swap_remove(0);
+            usual_canvas(self.req.kind, footage.map(|f| (f.width, f.height)), style)
+        });
         if self.req.canvas.is_none() {
             canvas.fps = match source_fps {
                 f if (f - 25.0).abs() < 0.6 => 25.0,
@@ -483,28 +558,16 @@ impl Job<'_> {
         Ok((dir, project))
     }
 
+    /// What somebody called it, else the name of the first file. A story told over pictures takes
+    /// it from the voice, which has the name of its script.
     fn name(&self) -> String {
-        self.req
-            .name
-            .clone()
-            .or_else(|| {
-                let first = self
-                    .req
-                    .sources
-                    .first()
-                    .or(self.req.voice.as_ref())
-                    .or(self.req.music.as_ref())?;
-                if first.ends_with(sample::SAMPLE_NAME) {
-                    return Some(sample::SAMPLE_TITLE.into());
-                }
-                Some(
-                    first
-                        .file_stem()?
-                        .to_string_lossy()
-                        .replace(['_', '.'], " "),
-                )
-            })
-            .unwrap_or_else(|| self.req.kind.slug().to_string())
+        let req = self.req;
+        let faceless = req.script.is_some() || req.kind == VideoKind::Explainer;
+        let voice = req.voice.as_ref();
+        let first = voice.filter(|_| faceless).or(req.sources.first());
+        let first = first.or(voice).or(req.music.as_ref());
+        let named = || named::video_name(first.map(PathBuf::as_path), req.kind);
+        req.name.clone().unwrap_or_else(named)
     }
 
     fn cut_settings(&self) -> CutSettings {
@@ -623,6 +686,7 @@ impl Job<'_> {
             };
             other.canvas.width = flip.width;
             other.canvas.height = flip.height;
+            follow(&mut other)?;
             let stem = out
                 .file_stem()
                 .unwrap_or_default()
@@ -748,9 +812,11 @@ fn skill_look_dir(ws: &Workspace, name: &str) -> Result<PathBuf> {
 /// Per clip: the speaker's face where this part of the source shows it, so a crop and the
 /// punch-ins inside it follow a speaker who moves, and one false detection cannot drag them off.
 /// Only clips a recipe already aimed (focus set) and whose source has face boxes change. A zoom
-/// without its own focus gets the face over its own stretch.
+/// without its own focus gets the face over its own stretch. Where another person speaks, or the
+/// recording shows another shot, their face says nothing about this one's.
 pub(crate) fn aim_clips_at_faces(project: &mut Project) {
     let faces = project.faces.clone();
+    let cameras = project.cameras.clone();
     for item in &mut project.main_mut().items {
         let len = item.duration;
         let Some(clip) = item.clip_mut() else {
@@ -760,6 +826,15 @@ pub(crate) fn aim_clips_at_faces(project: &mut Project) {
             continue;
         };
         let (src_in, speed) = (clip.src_in, clip.speed);
+        let camera = cameras.get(&clip.asset);
+        let turn = camera.and_then(|camera| camera.turn(src_in + len * speed / 2.0));
+        let track = match turn {
+            Some(turn) => {
+                let from = track.partition_point(|face| face.t < turn.from);
+                &track[from..track.partition_point(|face| face.t < turn.to).max(from)]
+            }
+            None => track,
+        };
         if let Some(f) = face_between(track, src_in, src_in + len * speed) {
             clip.focus = Some(f);
         }
@@ -966,7 +1041,7 @@ pub(crate) fn audio_track(project: &mut Project, id_hint: &str, name: &str) -> R
     Ok(done.items[0].clone())
 }
 
-/// The music bed: the requested file, or the first file in `my-sounds/music` when the style asks
+/// The music bed: what was requested, or the first file in `my-sounds/music` when the style asks
 /// for music. Herk Edit Kit: the bed sits about 11 dB under the voice and ducks under speech; the
 /// first seconds are quieter.
 pub(crate) fn music_bed(
@@ -975,21 +1050,30 @@ pub(crate) fn music_bed(
     project: &mut Project,
     ducked: bool,
 ) -> Result<()> {
-    let file = match &job.req.music {
-        Some(f) => Some(f.clone()),
+    let file = match job.asked_music(dir, project.duration())? {
         None if job.style.sound() == Sound::SfxMusic => {
             first_audio(&job.ws.root.join("my-sounds/music"))
         }
-        None => None,
+        asked => asked,
     };
     let Some(file) = file else { return Ok(()) };
     if lay_music(job.ws, project, dir, &file, ducked)? {
-        job.report.summary.push(format!(
-            "Music: {}",
-            file.file_name().unwrap_or_default().to_string_lossy()
-        ));
+        let summary = format!("Music: {}", music_name(&file));
+        job.report.summary.push(summary);
     }
     Ok(())
+}
+
+/// What a report calls the music in `file`.
+pub(crate) fn music_name(file: &Path) -> String {
+    match sfx::made_bed(file) {
+        Some(bed) => format!("{}, made by VeeCut", bed.label()),
+        None => file
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into(),
+    }
 }
 
 /// Whether an edit has something for music to play under.
@@ -1240,14 +1324,6 @@ pub(crate) fn hook(
     Ok(())
 }
 
-/// Words that open a thought already under way, so a sentence starting with one cannot open a
-/// video (lowercase, letters only).
-const HOOK_BAD_OPENERS: &[&str] = &[
-    "and", "but", "so", "or", "nor", "yet", "because", "also", "then", "plus", "which", "whose",
-    "although", "though", "whereas", "um", "uh", "like", "it", "its", "that", "this", "these",
-    "those", "they", "he", "she",
-];
-
 /// Openings of a hello (lowercase, letters only). It is no reason to keep watching.
 const GREETINGS: &[&str] = &[
     "hey",
@@ -1270,12 +1346,10 @@ const GREETINGS: &[&str] = &[
     "salam",
 ];
 
-/// A complete sentence that can stand alone as the opener: it ends with punctuation, does not
-/// start lowercase (a fragment cut from the middle of a sentence), does not start with a
-/// conjunction or a pronoun pointing back at something unsaid, and is not just a hello.
-fn can_open(text: &str) -> bool {
+/// A complete sentence that can stand alone as the opener: it ends with punctuation, needs nothing
+/// that was said before it ([`analyze::stands_alone`]) and is not just a hello.
+pub(crate) fn can_open(text: &str) -> bool {
     let text = text.trim();
-    let first = text.split_whitespace().next().unwrap_or("");
     let said: Vec<String> = text
         .split_whitespace()
         .map(|word| {
@@ -1294,69 +1368,77 @@ fn can_open(text: &str) -> bool {
                 || GREETINGS.contains(&said[..said.len().min(2)].join(" ").as_str()));
     !hello
         && text.ends_with(['.', '?', '!'])
-        && !first
-            .chars()
-            .find(|c| c.is_alphabetic())
-            .is_some_and(char::is_lowercase)
-        && !HOOK_BAD_OPENERS.contains(&word)
+        // "Did it?" and "That is why." need what was said before them.
+        && analyze::stands_alone(text) > 0.9
 }
 
-/// A complete sentence of at most ten words that can open the video, preferring the opener, then
-/// the clips scorer. Highlight titles are shortened for display, so recover the full sentence from
-/// its source time. None when nothing qualifies: a mid-video fragment is worse than no hook.
+/// A complete sentence of at most ten words that can open the video, preferring the opener or the
+/// question in it, then the strongest one. None when nothing qualifies: a mid-video fragment is
+/// worse than no hook.
 pub(crate) fn hook_from(transcript: &Transcript) -> Option<(String, f64)> {
-    let sentences = transcript.sentences();
+    // A pause inside a sentence would make two of it, and the second is a broken piece.
+    let sentences = analyze::whole_sentences(transcript);
     let fits = |s: &&crate::transcript::Sentence| s.end_word - s.first <= 10 && can_open(&s.text);
     let first = sentences.first()?;
+    let said: Vec<&str> = (transcript.words[first.first..first.end_word].iter())
+        .map(|word| word.text.as_str())
+        .collect();
     let picked = if fits(&first) {
-        first
+        first.first..first.end_word
+    } else if let Some(asked) = analyze::question_in(&said, 10) {
+        first.first + asked.start..first.first + asked.end
     } else {
-        let short: Vec<_> = sentences.iter().filter(fits).collect();
-        let max_len = short.iter().map(|s| s.end - s.start).reduce(f64::max)?;
-        let candidates = Transcript {
-            asset: transcript.asset.clone(),
-            provider: transcript.provider.clone(),
-            language: transcript.language.clone(),
-            duration: transcript.duration,
-            words: short
-                .iter()
-                .flat_map(|s| &transcript.words[s.first..s.end_word])
-                .cloned()
-                .collect(),
-        };
-        let best = analyze::highlights(&candidates, 0.0, max_len, 1)
-            .into_iter()
-            .next()
-            .filter(|h| h.score > 0.0)?;
-        short.into_iter().find(|s| s.start == best.start)?
+        // Further in only a strong line says more than none.
+        const EARLY: usize = 3;
+        const STRONG: f64 = 0.1;
+        let strengths = analyze::strengths(transcript, &sentences);
+        let lines = sentences.iter().zip(strengths).enumerate();
+        let mut best: Option<(f64, &crate::transcript::Sentence)> = None;
+        for (at, (line, strength)) in lines.filter(|(_, (line, _))| fits(line)) {
+            let good = at < EARLY || strength.score >= STRONG;
+            if good && best.is_none_or(|(score, _)| strength.score > score) {
+                best = Some((strength.score, line));
+            }
+        }
+        let line = best?.1;
+        line.first..line.end_word
     };
-    let words = &transcript.words[picked.first..picked.end_word];
+    let asked = first.end_word > picked.start && first.text.trim_end().ends_with('?');
+    let words = &transcript.words[picked];
+    let last = words.len() - 1;
     let emphasis = analyze::emphasis(words);
     let mut marked = false;
-    let text: Vec<String> = words
-        .iter()
-        .zip(emphasis)
-        .map(|(w, e)| {
-            let clean = w
-                .text
-                .trim_matches(|c: char| ",.;:!?".contains(c))
-                .to_string();
-            if e && !marked && !clean.is_empty() {
-                marked = true;
-                format!("*{clean}*")
-            } else {
-                clean
-            }
-        })
-        .filter(|w| !w.is_empty())
-        .collect();
-    (!text.is_empty()).then(|| (text.join(" "), words.last().map(|w| w.end).unwrap_or(3.0)))
+    let mut text = String::new();
+    for (at, (word, strong)) in words.iter().zip(emphasis).enumerate() {
+        let said = word.text.trim();
+        let core = said.trim_matches(|c: char| ",.;:!?".contains(c));
+        // A question without its mark is no question.
+        let mark = match said.rsplit_once(core).map_or("", |(_, mark)| mark) {
+            _ if at == last && (asked || said.ends_with('?')) => "?",
+            _ if at == last => "",
+            mark => mark,
+        };
+        if core.is_empty() {
+            continue;
+        }
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        if strong && !marked {
+            marked = true;
+            text.push_str(&format!("*{core}*{mark}"));
+        } else {
+            text.push_str(&format!("{core}{mark}"));
+        }
+    }
+    let mut letters = text.chars();
+    let start = letters.next()?.to_uppercase();
+    Some((start.chain(letters).collect(), words[last].end))
 }
 
 /// Finds the speaker's face over time in `range` of `source` and keeps the boxes in the project
 /// (`/faces`), where caption placement reads them. Returns the median face center, where
-/// framing and punch-ins aim. A failed or empty detection goes on the review list: captions are
-/// then not checked against the face, and the report must not suggest they were.
+/// framing and punch-ins aim.
 pub(crate) fn track_face(
     job: &mut Job,
     project: &mut Project,
@@ -1364,45 +1446,39 @@ pub(crate) fn track_face(
     source: &Path,
     range: (f64, f64),
 ) -> Option<Point> {
-    let found = match sample::face_track(source, range) {
-        Some(track) => Ok(track),
-        None => analyze::face_track(source, range),
+    let seen = speaker::look(source, range, &job.cancel);
+    let noted =
+        seen.and_then(|seen| speaker::note_people(project, asset, source, &seen, &[], range));
+    faces_found(job, project, asset, noted)
+}
+
+/// Reports whether the faces of `asset` are in the project now. A failed or empty search goes on
+/// the review list: captions are then not checked against the face, and the report must not
+/// suggest they were.
+fn faces_found(job: &mut Job, project: &Project, asset: &str, noted: Result<()>) -> Option<Point> {
+    if let Err(e) = noted {
+        job.report.review.push(format!(
+            "VeeCut could not look for your face ({e:#}). Check that the captions do not cover it."
+        ));
+        return None;
+    }
+    let focus = project
+        .faces
+        .get(asset)
+        .and_then(|track| analyze::focus(track));
+    // Once, also with several cameras or recordings.
+    let (list, line) = match focus {
+        Some(_) => (
+            &mut job.report.summary,
+            "Found your face, to keep captions off it",
+        ),
+        None => (
+            &mut job.report.review,
+            "VeeCut found no face. Check that the captions do not cover one.",
+        ),
     };
-    let track = match found {
-        Ok(track) if !track.is_empty() => track,
-        Ok(_) => {
-            job.report
-                .review
-                .push("VeeCut found no face. Check that the captions do not cover one.".into());
-            return None;
-        }
-        Err(e) => {
-            job.report.review.push(format!(
-                "VeeCut could not look for your face ({e:#}). Check that the captions do not cover it."
-            ));
-            return None;
-        }
-    };
-    let focus = analyze::focus(&track);
-    let mut faces = project.faces.clone();
-    faces.insert(asset.to_string(), track);
-    match ops::apply(
-        project,
-        &Op::Set {
-            path: "/faces".into(),
-            value: serde_json::json!(faces),
-        },
-    ) {
-        Ok(_) => {
-            // Once, also with several cameras or recordings.
-            let found = "Found your face, to keep captions off it";
-            if !job.report.summary.iter().any(|line| line == found) {
-                job.report.summary.push(found.into());
-            }
-        }
-        Err(e) => job.report.review.push(format!(
-            "VeeCut could not note where your face is ({e:#}). Check that the captions do not cover it."
-        )),
+    if !list.iter().any(|known| known == line) {
+        list.push(line.into());
     }
     focus
 }
@@ -1458,6 +1534,16 @@ fn finalize_caption_placement(job: &mut Job, dir: &Path, project: &mut Project) 
             count(report.hidden, "caption")
         ));
     }
+    let over = |page: &&graphics::CaptionPlacement| page.face == FaceFit::Kept;
+    let pages = graphics.caption_placements(project);
+    if let Some(page) = pages.iter().find(over)
+        && !project.captions.fixed
+    {
+        job.report.review.push(format!(
+            "The caption at {} lies on somebody's face, since that picture leaves no room.",
+            clock(page.start)
+        ));
+    }
     if report.gaps > 0 {
         let at = first(FaceFit::Unchecked)
             .map(|t| format!(", first at {}", clock(t)))
@@ -1470,6 +1556,25 @@ fn finalize_caption_placement(job: &mut Job, dir: &Path, project: &mut Project) 
     Ok(())
 }
 
+/// Looks for people in the pictures and in the footage over the speaker, and moves the titles that
+/// are there already off them. Captions keep clear of them by themselves.
+pub(crate) fn find_picture_faces(job: &mut Job, project: &mut Project) -> Result<()> {
+    let Some(dir) = job.report.started.last().cloned() else {
+        return Ok(());
+    };
+    let clips = faces::pictures(project);
+    faces::find(project, &dir, &clips, &mut || job.gate())?;
+    let texts = project.tracks.iter().flat_map(|track| &track.items);
+    let texts = texts.filter(|item| matches!(item.body, ItemBody::Text(_)));
+    let texts: Vec<String> = texts.map(|item| item.id.clone()).collect();
+    for covered in graphics::covered_faces(project, &texts) {
+        if let Some(fix) = covered.fix {
+            ops::apply(project, &fix)?;
+        }
+    }
+    Ok(())
+}
+
 /// Captions from the transcripts, unless the style turns them off.
 pub(crate) fn add_captions(
     job: &mut Job,
@@ -1478,6 +1583,11 @@ pub(crate) fn add_captions(
 ) -> Result<()> {
     if project.captions.mode == CaptionMode::Off {
         return Ok(());
+    }
+    find_picture_faces(job, project)?;
+    if project.canvas.width > project.canvas.height && project.captions.position < 0.4 {
+        // Under people and not beside their heads.
+        project.captions.position = 0.8;
     }
     let pages = captions::apply(project, transcripts)?;
     job.report
@@ -1601,7 +1711,8 @@ pub(crate) fn audio_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-pub(crate) fn first_audio(dir: &Path) -> Option<PathBuf> {
+/// The first sound file in a folder.
+pub fn first_audio(dir: &Path) -> Option<PathBuf> {
     audio_files(dir).into_iter().next()
 }
 
@@ -1767,6 +1878,23 @@ mod tests {
     }
 
     #[test]
+    fn a_first_cut_keeps_the_shape_of_its_footage() {
+        let (wide, tall) = ((1920, 1080), (1080, 1920));
+        let shape = |kind, footage: &[(u32, u32)]| {
+            usual_canvas(kind, footage.iter().copied(), Canvas::vertical()).aspect_name()
+        };
+        use VideoKind::{MusicVideo, Podcast, TalkingHeadShort, Vlog};
+        assert_eq!(shape(Vlog, &[wide, tall, wide]), "16:9");
+        assert_eq!(shape(MusicVideo, &[tall, tall, wide]), "9:16");
+        assert_eq!(shape(Podcast, &[tall]), "9:16");
+        assert_eq!(shape(TalkingHeadShort, &[wide]), "9:16", "for a phone");
+        assert_eq!(
+            (shape(Vlog, &[]), shape(Podcast, &[])),
+            ("9:16".into(), "16:9".into())
+        );
+    }
+
+    #[test]
     fn hook_never_opens_on_a_fragment_or_a_dangling_pronoun() {
         let long = "You know I got the opportunity to visit a place far away yesterday.";
         // Only fragments to choose from: no hook, so the recipe asks for one in the review.
@@ -1783,10 +1911,50 @@ mod tests {
         }
         // A fragment that would have been the opener is skipped for the next whole sentence.
         let (text, _) = hook_from(&words("And then we left. Why do you always quit?")).unwrap();
-        assert_eq!(text.replace('*', ""), "Why do you always quit");
+        assert_eq!(text.replace('*', ""), "Why do you always quit?");
+        assert!(!can_open("Kasi ang Pilipino ay ginagamit sa Pilipinas."));
+        // The second half of a sentence somebody paused in.
+        let mut paused = words("We stacked some Pathfinder segments, and now we go!");
+        for word in &mut paused.words[3..] {
+            (word.start, word.end) = (word.start + 2.0, word.end + 2.0);
+        }
+        paused.words[0].text = "And".into();
+        assert!(hook_from(&paused).is_none());
         // Unaffected: a plain sentence and a non-English opener.
         assert!(hook_from(&words("We walked home. Why do you quit?")).is_some());
-        assert!(hook_from(&words("Kumusta. Ako si Karl.")).is_some());
+        assert!(hook_from(&words("Kumusta. Ang Tagalog ay may apat na dialekto.")).is_some());
+        // An answer, a reaction, and a question about something that is not in it.
+        for lost in [
+            "Did it?",
+            "They did.",
+            "No, I was an oddity.",
+            "How do you feel about it?",
+        ] {
+            assert!(!can_open(lost), "{lost}");
+        }
+    }
+
+    #[test]
+    fn the_question_of_an_interview_is_the_title() {
+        let title = |text: &str| hook_from(&words(text)).map(|(text, _)| text.replace('*', ""));
+        let asked = "So Joanne, tell me, like, I have to think back, how did you decide to become \
+                     an engineer and your drive to be in this room? No, I was an oddity.";
+        let said = title(asked);
+        assert_eq!(
+            said.as_deref(),
+            Some("How did you decide to become an engineer?")
+        );
+        for lost in [
+            "If you had the chance to go to the moon, what would you do there first?",
+            "Okay, tell me what happened next, what did they say about it?",
+        ] {
+            assert_eq!(title(&format!("{lost} They laughed.")), None, "{lost}");
+        }
+        let whole = title("Well, yes. Stop buying gear, start making videos.");
+        assert_eq!(
+            whole.as_deref(),
+            Some("Stop buying gear, start making videos")
+        );
     }
 
     #[test]
@@ -1802,7 +1970,7 @@ mod tests {
         ] {
             assert!(!can_open(hello), "{hello}");
             let (text, _) = hook_from(&words(&format!("{hello} Why do you always quit?"))).unwrap();
-            assert_eq!(text.replace('*', ""), "Why do you always quit", "{hello}");
+            assert_eq!(text.replace('*', ""), "Why do you always quit?", "{hello}");
         }
         assert!(can_open("Hey, stop wasting your money on ads."));
         assert!(can_open("Good ideas start small."));

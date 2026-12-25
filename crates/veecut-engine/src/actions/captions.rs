@@ -4,15 +4,17 @@ use anyhow::{Result, bail};
 use serde_json::json;
 
 use super::timemap::caption_words;
-use super::{Edit, Report, nothing, quote};
+use super::{Edit, Report, nothing, quote, text};
 use crate::captions;
-use crate::graphics::{self, Graphics};
+use crate::graphics::{self, FaceFit, Graphics};
 use crate::ops::{self, Op};
 use crate::project::{
-    Caption, CaptionMode, CaptionStyle, Clip, Color, Item, ItemBody, Project, Rect, Track,
-    TrackKind, Word,
+    Canvas, Caption, CaptionMode, CaptionStyle, Clip, Color, Item, ItemBody, Project, Rect, Track,
+    TrackKind, VideoKind, Word,
 };
 use crate::recipes::{self, count};
+use crate::render;
+use crate::style::{Placement, Spot};
 use crate::transcript::{Transcript, TranscriptWord};
 
 /// The caption looks by the names people know them by, for whoever shows them to choose from.
@@ -330,18 +332,14 @@ fn in_place(now: &CaptionStyle, look: &CaptionStyle) -> CaptionStyle {
 pub(super) fn wear(p: &mut Project, look: &CaptionStyle) -> Result<()> {
     let before = p.captions.clone();
     let next = in_place(&before, look);
-    let regroup = next.mode != before.mode
-        || (next.max_words, next.max_chars) != (before.max_words, before.max_chars);
-    let path = "/captions".into();
-    ops::apply(
-        p,
-        &Op::Set {
-            path,
-            value: json!(next),
-        },
-    )?;
+    let lines = |s: &CaptionStyle| {
+        let font = (s.font.clone(), s.uppercase, s.size.to_bits());
+        (s.mode, s.max_words, s.max_chars, font)
+    };
+    let regroup = lines(&next) != lines(&before);
+    set_all(p, &next)?;
     if regroup {
-        repage(p)?;
+        settle(p)?;
     }
     off_the_heads(p)
 }
@@ -375,20 +373,27 @@ fn in_the_way(pages: &[graphics::CaptionPlacement], faces: &[Vec<Rect>]) -> f32 
     pages.iter().zip(faces).map(on_head).sum::<f32>() + 2.0 * jumps.count() as f32
 }
 
-/// Moves captions that are too large for the place where they are off the heads of people: to the
-/// lower or the upper end of the picture, or a little smaller, whichever disturbs the least.
-fn off_the_heads(p: &mut Project) -> Result<()> {
-    if p.faces.is_empty() || !shown(p) {
-        return Ok(());
-    }
-    // Judged by the first minutes, so that a press on a look is as quick on an hour of talk.
+/// A copy of `p` with the caption pages of its first minutes, by which their place is judged, so
+/// that a press on a look is as quick on an hour of talk.
+fn judged(p: &Project) -> Project {
     const JUDGED: usize = 160;
-    let mut other = p.clone();
-    for track in &mut other.tracks {
+    let mut judged = p.clone();
+    for track in &mut judged.tracks {
         if track.kind == TrackKind::Captions {
             track.items.truncate(JUDGED);
         }
     }
+    judged
+}
+
+/// Moves captions that are too large for the place where they are off the heads of people: to the
+/// lower or the upper end of the picture, or a little smaller, whichever disturbs the least.
+/// Captions that somebody gave a place stay there.
+fn off_the_heads(p: &mut Project) -> Result<()> {
+    if p.faces.is_empty() || p.captions.fixed || !shown(p) {
+        return Ok(());
+    }
+    let mut other = judged(p);
     let mut graphics = Graphics::new();
     let pages = graphics.caption_placements(&other);
     let faces = pages.iter();
@@ -412,27 +417,164 @@ fn off_the_heads(p: &mut Project) -> Result<()> {
         }
     }
     if best.1 != now {
-        let value = json!(best.1);
-        let path = "/captions".into();
-        ops::apply(p, &Op::Set { path, value })?;
+        set_all(p, &best.1)?;
     }
     Ok(())
 }
 
+/// Moves the captions, `way` in words: to where somebody wants them, or off the faces.
+pub(super) fn shift(edit: &mut Edit, to: &str, way: &str) -> Result<Report> {
+    need_captions(edit)?;
+    edit.find_faces()?;
+    let before = edit.p.clone();
+    if to == "clear" {
+        set(edit, "fixed", json!(false))?;
+        off_the_heads(&mut edit.p)?;
+        let mut graphics = edit.graphics();
+        let pages = graphics.caption_placements(&edit.p);
+        let hidden = pages.iter().filter(|p| p.face == FaceFit::Hidden).count();
+        if hidden > 0 {
+            edit.warnings.push(format!(
+                "There is no room beside the face for {}.",
+                count(hidden, "caption")
+            ));
+        }
+        if edit.p.captions == before.captions && edit.p.faces == before.faces {
+            return nothing("The captions keep off the face already.");
+        }
+    } else if !put(edit, to)? {
+        return nothing(match to {
+            "higher" => "The captions are as high as they go.",
+            "lower" => "The captions are as low as they go.",
+            _ => "The captions are there already.",
+        });
+    }
+    look_at_page(edit);
+    Ok((format!("Moved the captions {way}"), Some(String::new())))
+}
+
+/// Gives the caption page at `at`, or at the playhead, other words in its own time.
+pub(super) fn rewrite(edit: &mut Edit, new: &str) -> Result<Report> {
+    let at = edit.values.seconds("at").unwrap_or(edit.scene.at);
+    let pages = captions::current(&edit.p);
+    let far = |page: &Item| (page.start - at).max(at - page.end()).max(0.0);
+    let near = pages.iter().min_by(|a, b| far(a).total_cmp(&far(b)));
+    let Some(page) = near.filter(|page| far(page) < 1.0) else {
+        bail!("No caption is on screen at {}.", super::clock(at));
+    };
+    let words: Vec<(usize, Word)> = page_words(page)
+        .unwrap_or_default()
+        .iter()
+        .map(|w| (0, w.clone()))
+        .collect();
+    if words.is_empty() || new.trim().is_empty() {
+        bail!("Say what the caption should be.");
+    }
+    let old: Vec<&str> = words.iter().map(|(_, w)| w.text.as_str()).collect();
+    let old = old.join(" ");
+    if old == new {
+        return nothing("It says that already.");
+    }
+    let typed = new.split_whitespace().map(str::to_string);
+    let words = respell(&words, new, false).into_iter().zip(typed);
+    let words: Vec<Word> = words
+        .map(|((_, word), text)| Word { text, ..word })
+        .collect();
+    let id = page.id.clone();
+    edit.look_at = Some(page.start + page.duration / 2.0);
+    ops::apply(
+        &mut edit.p,
+        &Op::Patch {
+            item: id.clone(),
+            patch: json!({ "words": words }),
+        },
+    )?;
+    edit.changed.push(id);
+    Ok((
+        format!("Changed {} to {}", quote(&old, 30), quote(new, 30)),
+        Some(String::new()),
+    ))
+}
+
+/// Puts the captions where somebody wants them, and there they stay. Higher and lower are the next
+/// height that way where they cover no face. False when they are there already.
+fn put(edit: &mut Edit, place: &str) -> Result<bool> {
+    let mut graphics = edit.graphics();
+    let mut other = judged(&edit.p);
+    // Where most pages are now, which can be somewhere else than they were asked to be.
+    let middle = |pages: &[graphics::CaptionPlacement]| {
+        let mut heights: Vec<f32> = pages
+            .iter()
+            .map(|page| page.bounds.y + page.bounds.h / 2.0)
+            .collect();
+        heights.sort_by(f32::total_cmp);
+        heights.get(heights.len() / 2).copied()
+    };
+    let Some(now) = middle(&graphics.caption_placements(&other)) else {
+        return Ok(false);
+    };
+    let spot = |spot| Placement::Named(spot).fraction();
+    let heights: Vec<f32> = match place {
+        "top" => vec![spot(Spot::Upper), 0.18, 0.12],
+        "middle" => vec![spot(Spot::Middle)],
+        "bottom" => vec![spot(Spot::Lower), 0.82, 0.88],
+        _ => {
+            let step = if place == "higher" { -0.1 } else { 0.1 };
+            let heights = (1..10).map(|n| now + step * n as f32);
+            heights.filter(|at| (0.05..0.95).contains(at)).collect()
+        }
+    };
+    // Somebody put them there before.
+    let is = |at: &f32| (at - edit.p.captions.position).abs() < 0.001;
+    if edit.p.captions.fixed && !["higher", "lower"].contains(&place) && heights.iter().any(is) {
+        return Ok(false);
+    }
+    let mut best: Option<(usize, f32)> = None;
+    for height in heights {
+        (other.captions.position, other.captions.fixed) = (height, true);
+        let pages = graphics.caption_placements(&other);
+        // The edge of the picture holds them back.
+        if middle(&pages).is_none_or(|new| (new - now).abs() < 0.02) {
+            continue;
+        }
+        let covering = pages.iter().filter(|p| p.face == FaceFit::Kept).count();
+        if best.is_none_or(|(least, _)| covering < least) {
+            best = Some((covering, height));
+        }
+        if covering == 0 {
+            break;
+        }
+    }
+    let Some((covering, height)) = best else {
+        return Ok(false);
+    };
+    set(edit, "position", json!((height * 1000.0).round() / 1000.0))?;
+    set(edit, "fixed", json!(true))?;
+    if covering > 0 {
+        edit.warnings.push(format!(
+            "{} there.",
+            match covering {
+                1 => "1 caption covers a face".into(),
+                n => format!("{n} captions cover a face"),
+            }
+        ));
+    }
+    Ok(true)
+}
+
 pub(super) fn style(edit: &mut Edit) -> Result<Report> {
+    if edit.values.choice("of") == "titles" {
+        return text::restyle(edit);
+    }
     let color = edit.values.color("color");
+    let highlight = edit.values.color("highlight");
     let named = edit.values.given("style");
     need_captions(edit)?;
     let before = edit.p.captions.clone();
     let mut next = before.clone();
     // A colour on its own keeps the look; anything else picks one.
-    if named.is_some() || color.is_none() {
-        let id = edit.values.choice("style");
-        let (_, look) = looks()
-            .into_iter()
-            .find(|(known, _)| *known == id)
-            .expect("a checked choice");
-        next = in_place(&before, &look);
+    if named.is_some() || color.is_none() && highlight.is_none() {
+        next = in_place(&before, &look(edit.values.choice("style")));
     }
     if let Some(color) = color {
         next.color = color;
@@ -443,6 +585,7 @@ pub(super) fn style(edit: &mut Edit) -> Result<Report> {
             next.highlight = Color::YELLOW;
         }
     }
+    next.highlight = highlight.unwrap_or(next.highlight);
     if next == before {
         return nothing("The captions already look like that.");
     }
@@ -452,16 +595,23 @@ pub(super) fn style(edit: &mut Edit) -> Result<Report> {
         return nothing("The captions already look like that.");
     }
     look_at_page(edit);
-    let label = |id: &str| super::list::choice_label("caption_style", "style", id);
-    Ok((
-        match (named, color) {
-            (None, Some(color)) => {
-                format!("Captions in {}", super::understand::color_name(color))
-            }
-            _ => format!("{} captions", label(edit.values.choice("style"))),
-        },
-        Some(String::new()),
-    ))
+    let name = super::understand::color_name;
+    let title = match (named, color, highlight) {
+        (None, Some(color), _) => format!("Captions in {}", name(color)),
+        (None, None, Some(color)) => format!("The spoken word in {}", name(color)),
+        _ => format!("{} captions", look_name(edit.values.choice("style"))),
+    };
+    Ok((title, Some(String::new())))
+}
+
+/// The look with this id, one of the choices of `caption_style`.
+pub(super) fn look(id: &str) -> CaptionStyle {
+    let look = looks().into_iter().find(|(known, _)| *known == id);
+    look.expect("a checked choice").1
+}
+
+pub(super) fn look_name(id: &str) -> &'static str {
+    super::list::choice_label("caption_style", "style", id)
 }
 
 fn look_at_page(edit: &mut Edit) {
@@ -474,13 +624,39 @@ fn look_at_page(edit: &mut Edit) {
         .map(|page| page.start + page.duration / 2.0);
 }
 
-/// Groups the words on the captions track into new pages for the caption settings. The words stay
-/// as they are, with every correction and time.
+/// Groups the words on the captions track into new pages for the caption settings.
 pub(super) fn repage(p: &mut Project) -> Result<()> {
+    let pages = regrouped(p, captions::ROWS)?;
+    replace(p, pages)
+}
+
+/// The same for new letters, all in one size: the largest up to the one of the settings that nearly
+/// every page has room for.
+pub(super) fn settle(p: &mut Project) -> Result<()> {
+    let (size, pages) = captions::settle(p, regrouped)?;
+    if size != p.captions.size {
+        let path = "/captions/size".into();
+        let value = json!(size);
+        ops::apply(p, &Op::Set { path, value })?;
+    }
+    replace(p, pages)
+}
+
+fn replace(p: &mut Project, pages: Vec<Item>) -> Result<()> {
+    if !pages.is_empty() {
+        let ops = captions::replacement_ops(p, pages)?;
+        ops::apply_all(p, &ops)?;
+    }
+    Ok(())
+}
+
+/// The words on the captions track in new pages for the caption settings, mostly of `rows` lines. The
+/// words stay as they are, with every correction and time.
+fn regrouped(p: &Project, rows: usize) -> Result<Vec<Item>> {
     let mut words = caption_words(p);
     words.sort_by(|a, b| a.start.total_cmp(&b.start));
     let Some(end) = words.last().map(|w| w.end.max(super::length(p)) + 1.0) else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     // The page builder reads a recording through the cuts. Here the recording is the timeline
     // itself, so a page still ends where a clip does.
@@ -520,7 +696,7 @@ pub(super) fn repage(p: &mut Project) -> Result<()> {
             })
             .collect(),
     };
-    let mut pages = captions::build(&timeline, &spoken);
+    let mut pages = captions::build_in(&timeline, &spoken, rows);
     let placed: usize = pages
         .iter()
         .map(|page| page_words(page).map_or(0, <[Word]>::len))
@@ -536,8 +712,56 @@ pub(super) fn repage(p: &mut Project) -> Result<()> {
             }
         }
     }
-    let ops = captions::replacement_ops(p, pages)?;
-    ops::apply_all(p, &ops)?;
+    Ok(pages)
+}
+
+/// Captions in a new shape of the video. They keep their share of the height, as in any video of
+/// that shape, get new pages, and go under a picture that leaves room there.
+pub(super) fn in_new_shape(edit: &mut Edit, old: &Canvas) -> Result<()> {
+    if !shown(&edit.p) {
+        return Ok(());
+    }
+    let p = &edit.p;
+    let mut next = p.captions.clone();
+    let wide = |canvas: &Canvas| canvas.width > canvas.height;
+    let (was, is) = (wide(old), wide(&p.canvas));
+    if p.kind == VideoKind::Tutorial && was != is {
+        next.size *= if is {
+            captions::ON_A_SCREEN
+        } else {
+            1.0 / captions::ON_A_SCREEN
+        };
+        next.size = (next.size * 1000.0).round() / 1000.0;
+    }
+    let safe = graphics::safe_area(&p.canvas);
+    let floor = safe.y + safe.h;
+    let size = (p.canvas.width, p.canvas.height);
+    let bottom = |item: &Item| {
+        let clip = item.clip()?;
+        let asset = p
+            .asset(&clip.asset)
+            .filter(|a| a.width > 0 && a.height > 0)?;
+        let whole = (asset.width, asset.height);
+        let place = render::canvas_rect(clip, whole, size, 0.0, item.duration, Rect::FULL);
+        Some(place.y + place.h)
+    };
+    let bottom = p.main().items.iter().filter_map(bottom);
+    let bottom = bottom.fold(0.0, f32::max);
+    if !next.fixed && next.mode != CaptionMode::Subtitle {
+        if bottom > 0.5 && floor - bottom > 2.5 * next.size {
+            next.position = (bottom + floor) / 2.0;
+        } else if p.kind == VideoKind::Tutorial {
+            next.position = 0.88;
+        }
+    }
+    set_all(&mut edit.p, &next)?;
+    settle(&mut edit.p)
+}
+
+fn set_all(p: &mut Project, captions: &CaptionStyle) -> Result<()> {
+    let path = "/captions".into();
+    let value = json!(captions);
+    ops::apply(p, &Op::Set { path, value })?;
     Ok(())
 }
 
@@ -548,45 +772,46 @@ fn page_words(page: &Item) -> Option<&[Word]> {
     }
 }
 
-const SIZES: std::ops::RangeInclusive<f32> = 0.02..=0.12;
+const SIZES: std::ops::RangeInclusive<f32> = 0.02..=0.2;
 
 pub(super) fn size(edit: &mut Edit) -> Result<Report> {
-    need_captions(edit)?;
     let bigger = edit.values.choice("size") == "bigger";
+    if edit.values.choice("of") == "titles" {
+        return text::resize(edit, bigger);
+    }
+    need_captions(edit)?;
     let now = edit.p.captions.size;
-    let next = (now * if bigger { 1.25 } else { 0.8 }).clamp(*SIZES.start(), *SIZES.end());
+    let exact = edit.values.given("height").is_some();
+    let next = match exact {
+        true => edit.values.number("height") as f32,
+        false => (now * if bigger { 1.25 } else { 0.8 }).clamp(*SIZES.start(), *SIZES.end()),
+    };
     if (next - now).abs() < 0.001 {
-        return nothing(if bigger {
-            "The captions are as big as they get."
-        } else {
-            "The captions are as small as they get."
+        return nothing(match bigger {
+            _ if exact => "The captions have that size already.",
+            true => "The captions are as big as they get.",
+            false => "The captions are as small as they get.",
         });
     }
+    let bigger = next > now;
     let dir = edit.scene.dir();
     let mut graphics = Graphics::new();
     graphics.load_project_fonts(&edit.p, dir);
     let before = drawn(&mut graphics, &edit.p);
-    set(edit, "size", json!((next * 1000.0).round() / 1000.0))?;
-    // Bigger letters need room, so a page shows fewer words instead of more lines.
-    let chars = f32::from(edit.p.captions.max_chars) * now / next;
-    set(
-        edit,
-        "max_chars",
-        json!(chars.clamp(8.0, 60.0).round() as u16),
-    )?;
-    repage(&mut edit.p)?;
-    if bigger {
-        while drawn(&mut graphics, &edit.p) < before * 1.15 && edit.p.captions.max_chars > 8 {
-            let chars = (edit.p.captions.max_chars * 4 / 5).max(8);
-            set(edit, "max_chars", json!(chars))?;
-            repage(&mut edit.p)?;
-        }
-        if drawn(&mut graphics, &edit.p) < before * 1.05 {
-            edit.warnings.push(
-                "The longest word already fills the width, so it holds the captions back. “Big yellow” uses narrower letters."
-                    .into(),
-            );
-        }
+    let steps = if exact { 100_000.0 } else { 1000.0 };
+    set(edit, "size", json!((next * steps).round() / steps))?;
+    match exact {
+        true => repage(&mut edit.p)?,
+        false => settle(&mut edit.p)?,
+    }
+    // Letters that have no room to grow stay as they are drawn.
+    let least = 1.0 + (next / now - 1.0) * 0.3;
+    if bigger && drawn(&mut graphics, &edit.p) < before * least {
+        return nothing(if edit.p.captions.font == "Anton" {
+            "The captions have no room to get bigger."
+        } else {
+            "The captions have no room to get bigger. “Big yellow” has narrower letters."
+        });
     }
     look_at_page(edit);
     Ok((
@@ -654,6 +879,12 @@ pub(super) fn fix_word(edit: &mut Edit) -> Result<Report> {
     let mut i = 0;
     while i < words.len() {
         let Some(n) = said_at(&words[i..], &wanted) else {
+            // "Littra" in "Taurus-Littra"
+            if let Some(text) = respell_part(&words[i].1.text, &wanted, &right) {
+                touched.push(words[i].0);
+                words[i].1.text = text;
+                fixed += 1;
+            }
             i += 1;
             continue;
         };
@@ -746,6 +977,20 @@ fn said_at(words: &[(usize, Word)], wanted: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// `text` with `right` for the part of it between hyphens that spells `wanted`. None when it has no
+/// such part, or already says so.
+fn respell_part(text: &str, wanted: &str, right: &str) -> Option<String> {
+    let parts = text.split_inclusive(['-', '–', '/']);
+    let mut parts: Vec<String> = parts.map(str::to_string).collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    let part = parts.iter_mut().find(|part| letters(part) == wanted)?;
+    let (before, after) = punctuation(part);
+    *part = format!("{before}{right}{after}");
+    Some(parts.concat()).filter(|new| new != text)
 }
 
 fn possessive(text: &str) -> bool {

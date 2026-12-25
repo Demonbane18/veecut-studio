@@ -134,8 +134,14 @@ impl Studio {
                 true
             }
             Ok(false) => false,
-            Err(error) => {
+            // Why a project from a newer VeeCut stays as it is was written for a person.
+            Err(error) if doc.locked.is_some() => {
                 self.notice(format!("{error:#}"));
+                false
+            }
+            Err(error) => {
+                let says = format!("That does not work {}.", on_what(&doc.project, &changes));
+                self.notice_as(says, &error);
                 false
             }
         }
@@ -266,6 +272,28 @@ impl Studio {
             self.autosave_failed = true;
             self.notice(format!("Could not save the project: {error:#}"));
         }
+    }
+}
+
+/// "on this text", when `changes` are about one item.
+fn on_what(project: &Project, changes: &[Op]) -> String {
+    let item = |change: &Op| match change {
+        Op::Trim { item, .. }
+        | Op::Move { item, .. }
+        | Op::Delete { item }
+        | Op::Duplicate { item }
+        | Op::SetSpeed { item, .. }
+        | Op::Patch { item, .. } => project.find(item),
+        _ => None,
+    };
+    let mut places = changes.iter().map(item);
+    match places.next().flatten() {
+        Some((track, index)) if places.all(|place| place == Some((track, index))) => {
+            let track = &project.tracks[track];
+            let thing = crate::changes::thing(project, track, &track.items[index]);
+            format!("on this {thing}")
+        }
+        _ => "here".into(),
     }
 }
 

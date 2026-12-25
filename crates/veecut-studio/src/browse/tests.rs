@@ -78,6 +78,9 @@ fn a_click_adds_at_the_playhead_and_one_undo_takes_it_away() {
     ] {
         rig.studio.seek(1.0);
         open(&mut rig, tab);
+        if tab == "Text" {
+            open(&mut rig, "Basic");
+        }
         // Looking at a card changes nothing.
         let over = place(&rig, card);
         for _ in 0..4 {
@@ -125,6 +128,7 @@ fn another_style_right_after_replaces_the_first_and_the_plus_adds() {
     let mut rig = rig();
     rig.studio.seek(1.0);
     open(&mut rig, "Text");
+    open(&mut rig, "Basic");
     rig.click("Label", false);
     rig.click("Quote", false);
     let items = added(&rig);
@@ -219,6 +223,84 @@ fn an_effect_goes_on_the_selected_clip_and_off_again() {
     rig.click("Whole picture", false);
     rig.click("VHS", false);
     assert_eq!(added(&rig).len(), 1);
+}
+
+#[test]
+fn an_effect_goes_on_the_selected_title_and_off_again() {
+    let name = "an_effect_goes_on_the_selected_title_and_off_again";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = rig();
+    rig.studio.seek(1.0);
+    open(&mut rig, "Text");
+    open(&mut rig, "Basic");
+    // Neon comes with its glow.
+    for (card, effects) in [("Title", 0), ("Neon", 1)] {
+        if card == "Neon" {
+            rig.click("Titles", false);
+            rig.frame(vec![]);
+        }
+        rig.click(card, false);
+        let [title] = &added(&rig)[..] else {
+            panic!("{card} added {:?}", added(&rig));
+        };
+        assert_eq!(title.effects.len(), effects, "{card}");
+        if card == "Neon" {
+            break;
+        }
+        let steps = rig.studio.document.as_ref().unwrap().undo.len();
+        open(&mut rig, "Effects");
+        rig.click("Shake", false);
+        rig.click("Glow", false);
+        let [title] = &added(&rig)[..] else {
+            panic!("one title, {:?}", added(&rig));
+        };
+        let on: Vec<Fx> = title.effects.iter().map(|effect| effect.fx).collect();
+        assert_eq!(on, [Fx::Shake, Fx::Glow]);
+        assert_eq!((title.start, title.duration), (1.0, 3.0));
+        // Each effect is one step.
+        let now = rig.studio.document.as_ref().unwrap().undo.len();
+        assert_eq!(now, steps + 2);
+        rig.studio.undo(false);
+        rig.studio.undo(false);
+        assert!(added(&rig)[0].effects.is_empty());
+        open(&mut rig, "Text");
+    }
+    assert_eq!(rig.studio.notices.first_error(), None);
+}
+
+#[test]
+fn a_new_title_begins_over_the_head_of_somebody_who_talks() {
+    let name = "a_new_title_begins_over_the_head_of_somebody_who_talks";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = rig();
+    let faces: Vec<_> = (0..8)
+        .map(|n| json!({ "t": f64::from(n) * 0.5, "x": 0.35, "y": 0.35, "w": 0.3, "h": 0.12 }))
+        .collect();
+    let faces = Op::Set {
+        path: "/faces".into(),
+        value: json!({ "0.png": faces }),
+    };
+    assert!(rig.studio.apply(vec![faces]));
+    open(&mut rig, "Text");
+    open(&mut rig, "Basic");
+    let mut height = |at: f64| {
+        rig.studio.seek(at);
+        rig.click("Title", false);
+        let title = added(&rig).pop().expect("a title");
+        let ItemBody::Text(text) = &title.body else {
+            panic!("not a text");
+        };
+        let frame = veecut_engine::graphics::text_frame(text, &rig.project().canvas).unwrap();
+        rig.studio.undo(false);
+        frame.y + frame.h / 2.0
+    };
+    let (talking, nobody) = (height(0.5), height(9.0));
+    assert!(talking < 0.35, "{talking}");
+    assert!(nobody > 0.4, "{nobody}");
 }
 
 #[test]
@@ -322,6 +404,7 @@ fn a_title_and_what_is_typed_in_it_leave_the_captions_alone() {
 
     rig.studio.seek(4.0);
     open(&mut rig, "Text");
+    open(&mut rig, "Basic");
     rig.click("Title", false);
     for _ in 0..3 {
         rig.frame(vec![]);

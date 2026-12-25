@@ -75,7 +75,7 @@ impl fmt::Display for Stuck {
 impl std::error::Error for Stuck {}
 
 /// Words of the lines a first cut leaves, and what helps with each.
-const LINES: [(&str, Fix); 9] = [
+const LINES: [(&str, Fix); 10] = [
     ("No opening title yet", Fix::OpeningTitle),
     // As 0.3 and the first builds of 0.4 said it.
     ("There is no opening title", Fix::OpeningTitle),
@@ -85,6 +85,8 @@ const LINES: [(&str, Fix); 9] = [
     ("Some pictures show more than once", Fix::Pictures),
     ("There is no music yet", Fix::Music),
     ("A lot is cut off", Fix::ShowWhole),
+    // What changing the shape says.
+    ("A lot of the picture is cut off", Fix::ShowWhole),
     ("VeeCut found the free pictures", Fix::SwapFound),
 ];
 
@@ -122,6 +124,9 @@ pub fn settled(line: &str, project: &Project) -> bool {
     {
         return !title(Some(words));
     }
+    if line.starts_with("This may be ") {
+        return is_cut(line, project);
+    }
     match of_line(line) {
         Some(Fix::OpeningTitle) => title(None),
         Some(Fix::Music) => clips()
@@ -143,11 +148,71 @@ pub fn settled(line: &str, project: &Project) -> bool {
     }
 }
 
+/// Whether one of the places a line names, as in "at 1:14 of the recording", is out of the edit.
+fn is_cut(line: &str, project: &Project) -> bool {
+    let clips = project.main().items.iter().filter_map(|item| item.clip());
+    let mut recordings: Vec<&str> = clips.map(|clip| clip.asset.as_str()).collect();
+    recordings.dedup();
+    let [recording] = recordings[..] else {
+        return false;
+    };
+    let mut places: Vec<&str> = line.split(" of the recording").collect();
+    places.pop();
+    let times = places.iter().filter_map(|place| {
+        let (minutes, seconds) = place.rsplit(' ').next()?.split_once(':')?;
+        Some(minutes.parse::<f64>().ok()? * 60.0 + seconds.parse::<f64>().ok()?)
+    });
+    // The times are whole seconds, and a breath inside the line can be cut.
+    let plays = |at: f64| project.source_to_timeline(recording, at).is_some();
+    let mut times = times;
+    times.any(|at| ![0.5, 1.0, 1.5].iter().any(|later| plays(at + later)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ops::{Op, apply};
-    use crate::project::{Canvas, TextPreset, VideoKind};
+    use crate::project::{Asset, Canvas, TextPreset, VideoKind};
+
+    #[test]
+    fn a_line_said_twice_is_no_question_once_one_of_them_is_cut() {
+        let mut project = Project::new("Talk", VideoKind::default(), Canvas::vertical());
+        project.assets.push(Asset {
+            id: "talk".into(),
+            path: "talk.mp4".into(),
+            kind: AssetKind::Video,
+            role: AssetRole::Source,
+            duration: 200.0,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            has_audio: true,
+        });
+        let clip = serde_json::json!({ "op": "add_clip", "asset": "talk" });
+        apply(&mut project, &serde_json::from_value(clip).unwrap()).unwrap();
+        let line = "This may be said twice, at 1:14 of the recording and at 2:25 of the \
+                    recording: \"We found rocks\". Listen to both, and cut the one you like less.";
+        assert!(!settled(line, &project));
+        let cut =
+            |from: f64, to: f64| serde_json::json!({ "op": "cut_range", "from": from, "to": to });
+        // A breath inside the line is not the line.
+        let mut breath = project.clone();
+        apply(
+            &mut breath,
+            &serde_json::from_value(cut(74.9, 75.2)).unwrap(),
+        )
+        .unwrap();
+        assert!(!settled(line, &breath));
+        for (from, to) in [(74.0, 130.0), (145.0, 190.0)] {
+            let mut project = project.clone();
+            apply(
+                &mut project,
+                &serde_json::from_value(cut(from, to)).unwrap(),
+            )
+            .unwrap();
+            assert!(settled(line, &project));
+        }
+    }
 
     #[test]
     fn a_line_about_the_opening_title_goes_once_there_is_one() {

@@ -116,6 +116,14 @@ pub fn voices_in(language: &str) -> Vec<Voice> {
     able
 }
 
+/// What the voice that would say `request` still has to download. None when it is ready, or when
+/// there is no such voice, which [`speak`] says.
+pub fn needs_download(request: &Speak) -> Option<NeedsDownload> {
+    let language = request.language().ok()?;
+    let chosen = voices::choose(request.voice.as_deref(), language).ok()?;
+    voices::needs_download(&chosen.voice)
+}
+
 /// Makes the voice-over, or finds it in the cache. Every sentence is checked and said again when
 /// it came out silent, far too long or, as far as a speech model that is here already can tell,
 /// with other words.

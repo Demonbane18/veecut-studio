@@ -20,6 +20,13 @@
         "voice_cleanup": true
       }
     },
+    "cameras": {
+      "description": "Who speaks when in the recordings, and how far apart several cameras started, by asset id.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Camera"
+      }
+    },
     "canvas": {
       "$ref": "#/$defs/Canvas"
     },
@@ -577,6 +584,27 @@
         }
       ]
     },
+    "Camera": {
+      "description": "Who to look at in a recording that shows several people or changes its camera, or in one of\nseveral cameras of the same talk.",
+      "type": "object",
+      "properties": {
+        "offset": {
+          "description": "For one of several cameras: seconds to add to a moment of the talk's sound to get the same\nmoment of this recording.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "turns": {
+          "description": "In order of time. For one of several cameras: when the person in it speaks. Otherwise whom\nto show from one end to the other; none when it is one person all along.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Turn"
+          }
+        }
+      }
+    },
     "Canvas": {
       "description": "Output frame size, frame rate and background color.",
       "type": "object",
@@ -900,6 +928,10 @@
           "type": "number",
           "format": "float",
           "default": 1.0
+        },
+        "over_still": {
+          "description": "What the clip before it would lend to its crossfade was cut out. That clip then stands\nstill on its last picture while the two blend, and is silent.",
+          "type": "boolean"
         },
         "radius": {
           "description": "Corner radius of `frame`, as a fraction of the canvas width.",
@@ -2834,6 +2866,39 @@
           "default": 0.0
         }
       }
+    },
+    "Turn": {
+      "description": "A stretch of a recording, in source seconds, and the person who speaks in it.",
+      "type": "object",
+      "properties": {
+        "cut": {
+          "description": "The recording changes its own camera at `from`.",
+          "type": "boolean"
+        },
+        "face": {
+          "description": "The middle of their face, in fractions of the picture. Left out where VeeCut cannot tell\nwho speaks.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Point"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "from": {
+          "type": "number",
+          "format": "double"
+        },
+        "to": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ]
     },
     "VideoKind": {
       "description": "The kind of video being edited. Each kind has a recipe (pipeline) and a workflow skill.",

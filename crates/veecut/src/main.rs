@@ -48,6 +48,11 @@ struct Cli {
     command: Command,
 }
 
+const OPS_HELP: &str = r#"`veecut schema` lists every op with its fields on one page, and `veecut status --json` the ids.
+  veecut ops '{"op":"set","path":"/captions/size","value":0.06}'
+  veecut ops '[{"op":"cut_range","from":2,"to":3.5},{"op":"delete","item":"text-1"}]'
+Common edits need no op: veecut do "make the captions bigger""#;
+
 #[derive(Subcommand)]
 enum Command {
     /// Set up a workspace: inbox, outbox, projects, your style and rules, the agent skill.
@@ -70,7 +75,7 @@ enum Command {
     /// Edit recordings with the recipe for a kind of video and render a draft.
     Edit(EditArgs),
     /// What a project holds: length, tracks, drafts, open notes.
-    Status(ProjectArg),
+    Status(NamedProject),
     /// Copy a project to a new folder (for another version or shape); media is not duplicated.
     Copy(CopyArgs),
     /// Bring files (B-roll, music, sound effects, images) into a project so ops can place them.
@@ -87,6 +92,8 @@ enum Command {
     Cutout(cutout_cmd::CutoutArgs),
     /// Simple edits in plain words or by name, without an agent: `veecut do "cut the pauses"`.
     Do(do_cmd::DoArgs),
+    /// Everything `veecut do` can do, with its inputs; with a project also what would help it most.
+    Actions(NamedProject),
     /// Clip tools: freeze, reverse, speed ramps, steady, its sound on its own, follow the subject.
     Clip(clip_cmd::ClipArgs),
     /// The beats of a song, cuts that land on them, and marks for them.
@@ -94,6 +101,7 @@ enum Command {
     /// Put a sticker on the video: `veecut sticker fire --at 0:05`. Without a name, list them.
     Sticker(sticker_cmd::StickerArgs),
     /// Apply Editor API operations (JSON) atomically.
+    #[command(after_help = OPS_HELP)]
     Ops(OpsArgs),
     /// The Editor API operations, briefly; name one for its JSON schema (--json: all of it).
     Schema(schema_cmd::SchemaArgs),
@@ -159,8 +167,8 @@ enum Command {
         #[arg(long)]
         regenerate: bool,
     },
-    /// Put calm music under the edit that VeeCut plays itself: pads, plucks or beat. No rights to
-    /// clear, and it ends with the edit.
+    /// Put music under the edit that VeeCut makes itself: pads, plucks, beat, arcade or forest. No
+    /// rights to clear, and it ends with the edit.
     Music(sfx_cmd::MusicArgs),
     /// Search free, licence-tracked footage and pictures; numbered results and a contact sheet.
     Find(footage_cmd::FindArgs),
@@ -183,7 +191,15 @@ fn main() -> ExitCode {
     veecut_engine::media::raise_open_file_limit();
     let cli = Cli::parse();
     let ws = cli.workspace.as_deref();
+    // A person sits at the editor, also when an agent opened it.
+    if !matches!(cli.command, Command::Studio(_)) {
+        veecut_engine::agent::end_with_the_run(matches!(cli.command, Command::Mcp));
+    }
     let open_project = || Ctx::open_project(ws, cli.project.as_deref());
+    let named = |args: NamedProject| {
+        let args = args.arg();
+        Ctx::open_project(ws, args.project.as_deref()).map(|ctx| (ctx, args))
+    };
     let mut progress = |msg: &str| {
         if worth_a_line(msg) {
             let _ = writeln!(std::io::stderr(), "  {msg}");
@@ -198,13 +214,17 @@ fn main() -> ExitCode {
         Command::Edit(args) => Ctx::open(ws)
             .and_then(|c| c.edit(args, &mut progress))
             .map_err(speak_cmd::ask_first),
-        Command::Status(args) => open_project().and_then(|c| c.status(args)),
+        Command::Status(args) => named(args).and_then(|(c, args)| c.status(args)),
         Command::Transcript(args) => open_project().and_then(|c| c.transcript(args)),
         Command::Handoff(args) => open_project().and_then(|c| c.handoff(args)),
         Command::TranscriptSearch(args) => open_project().and_then(|c| c.transcript_search(args)),
         Command::CutPhrase(args) => open_project().and_then(|c| c.cut_phrase(args)),
         Command::Cutout(args) => open_project().and_then(|c| c.cutout(args, &mut progress)),
         Command::Do(args) if args.list => do_cmd::all(),
+        Command::Actions(args) => match args.arg() {
+            ProjectArg { project: None } => do_cmd::all(),
+            args => Ctx::open_project(ws, args.project.as_deref()).and_then(|c| c.actions(&args)),
+        },
         Command::Do(args) => open_project()
             .and_then(|c| c.do_command(args, &mut progress))
             .map_err(speak_cmd::ask_first),
@@ -447,7 +467,8 @@ mod tests {
                 let Command::Status(args) = cli.command else {
                     panic!("expected status")
                 };
-                assert_eq!(selected.status(args).unwrap().json["name"], "My edit");
+                let status = selected.status(args.arg()).unwrap();
+                assert_eq!(status.json["name"], "My edit");
             }
         }
         let (_other_temp, other, other_dir) = commands::tests::speech_project();
@@ -497,7 +518,15 @@ mod tests {
             let Command::Status(args) = cli.command else {
                 panic!("expected status")
             };
-            assert_eq!(ctx.status(args).unwrap().json["name"], "My edit");
+            assert_eq!(ctx.status(args.arg()).unwrap().json["name"], "My edit");
+            // Right behind the command, as agents write it.
+            for command in ["status", "actions"] {
+                let cli = Cli::try_parse_from(["veecut", command, &selector]).unwrap();
+                let (Command::Status(args) | Command::Actions(args)) = cli.command else {
+                    panic!("expected {command}")
+                };
+                assert_eq!(args.arg().project.as_deref(), Some(&*selector));
+            }
         }
         let cli = Cli::try_parse_from([
             "veecut",
@@ -534,7 +563,7 @@ mod tests {
         let Command::Status(args) = cli.command else {
             panic!("expected status")
         };
-        let error = ctx.status(args).err().unwrap().to_string();
+        let error = ctx.status(args.arg()).err().unwrap().to_string();
         assert!(
             error.contains("veecut status -p projects/my-edit/project.json"),
             "{error}"

@@ -54,6 +54,8 @@ impl List {
 pub(super) enum Pick {
     /// Does it at once: free, and one step to undo.
     Run(Step),
+    /// The same for several.
+    Do(Vec<Step>),
     /// What was typed is what this row says.
     Send,
     /// Words to finish or to send.
@@ -70,10 +72,10 @@ pub(super) enum Pick {
 }
 
 pub(super) struct Choice {
-    icon: Icon,
-    words: String,
+    pub icon: Icon,
+    pub words: String,
     note: String,
-    pick: Pick,
+    pub pick: Pick,
     /// The action a right click takes off the suggestions.
     suggested: Option<&'static str>,
 }
@@ -84,6 +86,8 @@ pub(super) struct Choices {
     groups: Vec<(String, Vec<Choice>)>,
     /// A menu a person opened, whose first row Enter takes.
     menu: bool,
+    /// As many of the first rows are only close to what was typed.
+    near: usize,
 }
 
 impl Choices {
@@ -188,7 +192,7 @@ fn group_name(group: Group) -> &'static str {
         Group::Sound => "Sound",
         Group::Picture => "Picture",
         Group::Motion => "Motion",
-        Group::Shape => "Shape",
+        Group::Shape => "Ratio",
         Group::Make => "Edit",
         Group::Check => "Check",
     }
@@ -272,7 +276,33 @@ impl Studio {
 
     /// Whether what is in the box could go on as something VeeCut does.
     pub(in crate::app) fn offers(&self, ctx: &egui::Context) -> bool {
-        !self.choices(ctx).is_empty() || self.ghost(ctx).is_some()
+        let choices = self.choices(ctx);
+        choices.rows().count() > choices.near || self.ghost(ctx).is_some()
+    }
+
+    /// What comes closest to words VeeCut did not understand, best first.
+    pub(super) fn closest(&self) -> Vec<Choice> {
+        const MOST: usize = 3;
+        let near = &self.ask.mind.answer.near;
+        let said = near.say.iter().map(|steps| Choice {
+            icon: steps
+                .first()
+                .map_or(Icon::LIGHTNING, |step| action_icon(&step.action)),
+            words: note_flow::in_words(steps),
+            note: String::new(),
+            pick: Pick::Do(steps.clone()),
+            suggested: None,
+        });
+        let new = |action: &&&'static Action| {
+            let mut said = near.say.iter().flatten();
+            said.all(|step| step.action != action.id)
+        };
+        let others = near
+            .actions
+            .iter()
+            .filter(new)
+            .map(|action| self.action_row(action));
+        said.chain(others).take(MOST).collect()
     }
 
     /// The few best next steps for this edit and the way to all of them; with something typed,
@@ -290,6 +320,7 @@ impl Studio {
             return choices;
         }
         let mind = &self.ask.mind;
+        let most = self.ask.rows.max(2);
         let mut here = Vec::new();
         let mut said = None;
         if !words.is_empty()
@@ -320,8 +351,14 @@ impl Studio {
                 suggested: Some(suggestion.action),
             });
         }
-        let most = self.ask.rows.max(2);
-        if !words.is_empty() || doc.project.main().items.is_empty() {
+        // Words that go on as something it does are not finished yet.
+        if !words.is_empty() && here.is_empty() && mind.settled() {
+            let mut near = self.closest();
+            near.truncate(most);
+            choices.near = near.len();
+            choices.add("Closest", near);
+        }
+        if !words.is_empty() || doc.project.duration() <= 0.0 {
             here.truncate(most);
         } else if let Some(kind) = self.services.agent {
             here.truncate(most.div_ceil(2));
@@ -602,7 +639,8 @@ impl Studio {
             ui.set_width(width - FRAME);
             // A menu somebody opened shows one more, and scrolls.
             let rows = (self.ask.rows + usize::from(choices.menu)) as f32 * ROW;
-            let heading = if choices.menu { HEADING } else { 0.0 };
+            let headed = choices.menu || choices.near > 0;
+            let heading = if headed { HEADING } else { 0.0 };
             let most = (most - FRAME).min(rows + heading).max(2.0 * ROW);
             egui::ScrollArea::vertical()
                 .id_salt("ask_list")
@@ -654,7 +692,7 @@ impl Studio {
                 self.send(ctx);
                 return;
             }
-            Pick::Run(step) => {
+            Pick::Run(_) | Pick::Do(_) => {
                 clear(self);
                 if self.services.prompt.is_empty() || self.ask.list.all {
                     self.ask.list = List::default();
@@ -662,7 +700,11 @@ impl Studio {
                     // The words led to this row, so they are done with.
                     self.services.prompt.clear();
                 }
-                self.run_step(step);
+                match pick {
+                    Pick::Run(step) => self.run_step(step),
+                    Pick::Do(steps) => self.send_steps(steps),
+                    _ => {}
+                }
                 self.ask.close(ctx);
                 return;
             }

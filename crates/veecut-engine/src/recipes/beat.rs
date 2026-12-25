@@ -4,18 +4,21 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use super::documentary::{black_at, past_opening};
+use super::documentary::past_opening;
 use super::speech::lay_explainer_visuals;
-use super::{Job, SAMPLE_RATE, add_captions, audio_files, audio_track, pcm, place_audio, text_sfx};
+use super::{Job, add_captions, audio_track, edges, first_audio, pcm, place_audio, text_sfx};
 use crate::analyze;
+use crate::captions;
 use crate::fix::Fix;
-use crate::generate::PictureLine;
+use crate::generate::{PictureLine, Stop};
 use crate::media;
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, AssetKind, AssetRole, Caption, Item, ItemBody, KenBurns, Point, Project, TextPreset,
-    TrackKind, Transition, TransitionKind, VideoKind, Word,
+    Anim, AssetKind, AssetRole, Item, KenBurns, Point, Project, TextPreset, TrackKind, Transition,
+    TransitionKind, VideoKind,
 };
+use crate::sfx::{self, Bed};
+use crate::workspace::Workspace;
 
 /// The beat grid of the music, or a steady 120 BPM grid when no beat is found.
 fn grid(beats: &analyze::Beats, length: f64) -> (Vec<f64>, f64) {
@@ -59,24 +62,19 @@ fn search_from(cursor: f64, len: f64, duration: f64, fresh: bool) -> f64 {
     }
 }
 
-/// Where a `len`-second shot can start at or after `from` in a video of `duration` seconds
-/// without a black frame at its start, middle or end; None when the rest of the video has none.
-/// Fades and slates are black, and a black beat looks like a fault and fails the render check.
+/// Where a `len`-second shot can start at or after `from` in a video of `duration` seconds without
+/// a black frame in it; None when the rest of the video has no such place. Fades and slates are
+/// black, and black on a beat looks like a fault.
 fn lit_run(path: &Path, from: f64, len: f64, duration: f64) -> Option<f64> {
+    /// The frames beside the shot count too: rounding can show them.
+    const BESIDE: f64 = 0.04;
     let mut at = from;
-    // ponytail: probes every half second with up to three frame grabs; a faster scan if montages get slow
     while at + len <= duration - 0.05 + 1e-9 {
-        if [
-            0.25f64.min(len / 2.0),
-            len / 2.0,
-            (len - 0.25).max(len / 2.0),
-        ]
-        .iter()
-        .all(|d| !black_at(path, at + d))
-        {
-            return Some(at);
+        let looked = ((at - BESIDE).max(0.0), at + len + BESIDE);
+        match edges::black_until(path, looked.0, looked.1) {
+            None => return Some(at),
+            Some(end) => at = end.max(at) + BESIDE,
         }
-        at += 0.5;
     }
     None
 }
@@ -185,57 +183,166 @@ fn lay_pictures(
                 std::slice::from_ref(id),
                 &[(line.start, line.end)],
                 None,
-                Some(index),
+                Some((index, "broll")),
             )?;
         }
     }
     Ok(())
 }
 
-/// Lyric lines as caption pages, words spread evenly across each line.
+/// Lyric lines as caption pages, all in one size, words spread evenly across each line.
 fn lyric_captions(p: &mut Project, lines: &[(f64, String)], length: f64) -> Result<usize> {
-    let Some(track) = p.tracks.iter().position(|t| t.kind == TrackKind::Captions) else {
+    if p.track_of_kind(TrackKind::Captions).is_none() {
         return Ok(0);
-    };
-    let mut items = Vec::new();
-    for (i, (t, text)) in lines.iter().enumerate() {
-        let end = lines
-            .get(i + 1)
-            .map(|l| l.0)
-            .unwrap_or(length)
-            .min(t + 6.0)
-            .min(length);
-        let words: Vec<&str> = text.split_whitespace().collect();
-        if words.is_empty() || end - t < 0.3 {
+    }
+    let ends = lines.iter().skip(1).map(|line| line.0).chain([length]);
+    let lines: Vec<(f64, f64, &str)> = (lines.iter().zip(ends))
+        .map(|((from, text), end)| (*from, end.min(from + 6.0).min(length), text.trim()))
+        .filter(|(from, to, text)| !text.is_empty() && to - from >= 0.3)
+        .collect();
+    let (size, pages) = captions::settle(p, |p, rows| Ok(captions::lyrics(p, &lines, rows)))?;
+    let mut changes = captions::replacement_ops(p, pages)?;
+    changes.push(Op::Set {
+        path: "/captions/size".into(),
+        value: serde_json::json!(size),
+    });
+    ops::apply_all(p, &changes)?;
+    Ok(lines.len())
+}
+
+/// Cuts every shot that is long enough in two on the beat nearest to its middle. The second half
+/// shows footage the edit has not used yet, or without any the same picture from closer. Returns
+/// the new clips. The music, the length and everything over the picture stay.
+pub(crate) fn cut_twice_as_often(
+    ws: &Workspace,
+    dir: &Path,
+    stop: &Stop,
+    p: &mut Project,
+    beats: &[f64],
+) -> Result<Vec<String>> {
+    /// A shot shorter than this is over before anybody has seen it.
+    const SHORT: f64 = 0.4;
+    /// How much closer the same picture is.
+    const CLOSER: f32 = 1.35;
+    let shots: Vec<Item> = p.main().items.clone();
+    // The videos in use, and from where on nothing of each was shown.
+    let mut footage: Vec<(String, f64)> = Vec::new();
+    for item in &shots {
+        let Some(clip) = item.clip() else { continue };
+        if (p.asset(&clip.asset)).is_none_or(|asset| asset.kind != AssetKind::Video) {
             continue;
         }
-        let step = (end - t) / words.len() as f64;
-        let words = words
-            .iter()
-            .enumerate()
-            .map(|(k, w)| Word {
-                text: (*w).into(),
-                start: k as f64 * step,
-                end: (k as f64 + 0.9) * step,
-                emphasis: false,
-            })
-            .collect();
-        items.push(Item::new(
-            format!("cap-{}", items.len() + 1),
-            *t,
-            end - t,
-            ItemBody::Caption(Caption { words }),
-        ));
+        let out = clip.src_out(item.duration);
+        match footage.iter_mut().find(|(id, _)| *id == clip.asset) {
+            Some((_, used)) => *used = used.max(out),
+            None => footage.push((clip.asset.clone(), out)),
+        }
     }
-    let count = items.len();
-    ops::apply(
-        p,
-        &Op::Set {
-            path: format!("/tracks/{track}/items"),
-            value: serde_json::to_value(items)?,
-        },
-    )?;
-    Ok(count)
+    let mut new = Vec::new();
+    let mut turn = 0;
+    for (i, item) in shots.iter().enumerate() {
+        // Where two clips blend, the later one counts.
+        let end = shots.get(i + 1).map_or(item.end(), |next| next.start);
+        let middle = (item.start + end) / 2.0;
+        let inside =
+            (beats.iter()).filter(|beat| (item.start + SHORT..=end - SHORT).contains(*beat));
+        let nearest = inside.min_by(|a, b| (**a - middle).abs().total_cmp(&(**b - middle).abs()));
+        let Some(&at) = nearest else { continue };
+        super::gate(stop)?;
+        let track = Some(p.main().id.clone());
+        let half = ops::apply(p, &Op::Split { at, track })?.items[0].clone();
+        let length = p.item(&half).map_or(0.0, |item| item.duration);
+        let beside = [Some(item), shots.get(i + 1)];
+        let beside = |id: &str| {
+            let mut clips = beside.iter().filter_map(|item| item.as_ref()?.clip());
+            clips.any(|clip| clip.asset == id)
+        };
+        let found = (0..footage.len()).find_map(|k| {
+            let k = (turn + k) % footage.len();
+            let (id, from) = &footage[k];
+            let asset = p.asset(id).filter(|_| footage.len() < 3 || !beside(id))?;
+            let at = lit_run(&p.asset_path(dir, asset), *from, length, asset.duration)?;
+            Some((k, at))
+        });
+        let patch = match found {
+            Some((k, at)) => {
+                turn = k + 1;
+                footage[k].1 = at + length;
+                serde_json::json!({
+                    "asset": footage[k].0, "src_in": at, "speed": 1.0, "zooms": [],
+                    "focus": null, "crop": null, "ken_burns": null,
+                })
+            }
+            None => serde_json::json!({
+                "ken_burns": null,
+                "zooms": [{ "at": 0.0, "duration": length, "scale": CLOSER, "ease": 0.0 }],
+            }),
+        };
+        let item = half.clone();
+        ops::apply(p, &Op::Patch { item, patch })?;
+        new.push(half);
+    }
+    aim(ws, dir, stop, p, &new)?;
+    Ok(new)
+}
+
+/// Aims those of `shots` that lose a lot of their picture in the shape of the video at what there is
+/// to see in them. Returns how many that are.
+fn aim(
+    ws: &Workspace,
+    dir: &Path,
+    stop: &Stop,
+    p: &mut Project,
+    shots: &[String],
+) -> Result<usize> {
+    let cut: Vec<String> = (p.main().items.iter())
+        .filter(|item| shots.contains(&item.id) && super::cuts_much(p, item))
+        .map(|item| item.id.clone())
+        .collect();
+    let aims = crate::derive::aims(ws, dir, stop, p, &cut);
+    let ops: Vec<Op> = (cut.iter().zip(aims))
+        .filter_map(|(item, aim)| {
+            Some(Op::Patch {
+                item: item.clone(),
+                patch: serde_json::json!({ "focus": aim? }),
+            })
+        })
+        .collect();
+    ops::apply_all(p, &ops)?;
+    Ok(cut.len())
+}
+
+/// Music VeeCut makes, for a video nobody gave a song: as long as its lines take, or as the footage
+/// lasts.
+fn made_song(job: &mut Job, dir: &Path, visuals: &[PathBuf], lines: usize) -> Result<PathBuf> {
+    /// How long a video cut to music is when nothing else says it, and with a lot of footage. Few
+    /// people watch more of one on a phone.
+    const MOST: f64 = 60.0;
+    let bed = job.req.bed.unwrap_or(Bed::suits(job.req.kind));
+    let beat = bed.beat();
+    let seconds = if job.req.kind == VideoKind::Promo {
+        (lines * 8 + 4) as f64 * beat
+    } else {
+        let shot = beats_per_shot(beat, 2.0, &[2, 4, 8]) as f64 * beat;
+        let mut shots = 0.0;
+        for visual in visuals {
+            let info = media::probe(visual)?;
+            shots += match info.kind {
+                AssetKind::Video => ((info.duration - past_opening(info.duration)) / shot).max(1.0),
+                _ => 1.0,
+            }
+            .floor();
+        }
+        if shots > 0.0 {
+            (shots * shot).min(MOST)
+        } else {
+            MOST
+        }
+    };
+    let file = sfx::bed(&dir.join("media"), bed, seconds.max(sfx::SHORTEST))?;
+    let summary = format!("Music: {}", super::music_name(&file));
+    job.report.summary.push(summary);
+    Ok(file)
 }
 
 pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> {
@@ -250,13 +357,10 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         }
     }
     visuals.extend(job.req.broll.iter().cloned());
-    let music = music
-        .or_else(|| {
-            audio_files(&job.ws.root.join("my-sounds/music"))
-                .into_iter()
-                .next()
-        })
-        .context("this recipe cuts to music")?;
+    if music.is_none() && job.req.bed.is_none() {
+        music = first_audio(&job.ws.root.join("my-sounds/music"));
+    }
+    let made = music.is_none();
     let make_pictures = job.req.picture_style.is_some()
         && visuals.is_empty()
         && matches!(kind, VideoKind::Promo | VideoKind::MusicVideo);
@@ -270,23 +374,32 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         .filter(|l| !l.is_empty())
         .map(String::from)
         .collect();
-    let name = job.req.name.clone().unwrap_or_else(|| job.name());
+    // The line a vlog opens with is its title.
+    let title = lines.first().filter(|_| kind == VideoKind::Vlog);
+    let name = match (&job.req.name, title) {
+        (None, Some(title)) => title.clone(),
+        _ => job.name(),
+    };
     let canvas = job.canvas(30.0);
     let (dir, mut p) = job.start(&name, canvas)?;
+    let music = match music {
+        Some(music) => music,
+        None => made_song(job, &dir, &visuals, lines.len())?,
+    };
     let music_id = job.ws.add_asset(&mut p, &dir, &music, AssetRole::Music)?;
     let mut visual_ids = Vec::new();
     for v in &visuals {
         visual_ids.push(job.ws.add_asset(&mut p, &dir, v, AssetRole::Broll)?);
     }
     progress("Finding the beat");
-    let samples = pcm(&p, &dir, &music_id)?;
-    let beats = analyze::beats(&samples, SAMPLE_RATE);
+    // The same beats that the timeline shows and that cuts are moved to later.
+    let beats = crate::derive::beats(job.ws, &music)?;
     let music_len = p.asset(&music_id).map(|a| a.duration).unwrap_or(0.0);
     let (grid, spb) = grid(&beats, music_len);
 
     let length = match kind {
         // Each line holds two bars, plus a bar for the end card to land.
-        VideoKind::Promo => grid
+        VideoKind::Promo if !made => grid
             .get(lines.len() * 8 + 4)
             .copied()
             .unwrap_or((lines.len() as f64 * 8.0 + 4.0) * spb),
@@ -304,10 +417,22 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
     // scene once per video).
     let mut used = 0.0;
     if !visual_ids.is_empty() {
-        let mut cursor: Vec<f64> = visual_ids
+        progress("Looking for good shots");
+        let files: Vec<(PathBuf, f64)> = visual_ids
             .iter()
-            .map(|id| p.asset(id).map(|a| past_opening(a.duration)).unwrap_or(0.0))
+            .filter_map(|id| p.asset(id))
+            .map(|asset| match asset.kind {
+                AssetKind::Video => (p.asset_path(&dir, asset), asset.duration),
+                _ => (PathBuf::new(), 0.0),
+            })
             .collect();
+        // Nobody wants the title card or the slate a video opens with, however long it stands.
+        let mut cursor: Vec<f64> = edges::by_fours(&files, |(file, duration)| {
+            past_opening(*duration).max(match *duration > 0.0 {
+                true => edges::past_card(file),
+                false => 0.0,
+            })
+        });
         let mut exhausted = vec![false; visual_ids.len()];
         let mut fresh = vec![true; visual_ids.len()];
         let mut ops = Vec::new();
@@ -408,9 +533,17 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
                 },
             )?;
         }
+        let cut = aim(job.ws, &dir, &job.cancel, &mut p, &ids)?;
+        if cut > 0 {
+            let shots = super::count(cut, "shot");
+            job.report.check(
+                format!("A lot is cut off {shots}. Check that nothing important is missing."),
+                Fix::ShowWhole,
+            );
+        }
         used = p.duration();
         // Checked after the crossfade overlaps are applied, so they cannot hide a short timeline.
-        if used < length - 0.5 {
+        if used < length - 0.5 && !made {
             job.report.review.push(format!(
                 "Your clips end at {}, and the song goes on to {}. Add more clips to fill it.",
                 super::clock(used),
@@ -514,10 +647,13 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
                             job.pictures(&dir, &mut p, &picture_lines, topic, progress)?;
                         lay_pictures(&mut p, &picture_lines, &pictures)?;
                     }
+                    super::find_picture_faces(job, &mut p)?;
                     let n = lyric_captions(&mut p, &l, total)?;
                     job.report.summary.push(format!("{n} timed lyric lines"));
                 }
-                None => match job.transcript(&dir, &p, &music_id, &samples, progress) {
+                None => match pcm(&p, &dir, &music_id)
+                    .and_then(|samples| job.transcript(&dir, &p, &music_id, &samples, progress))
+                {
                     Ok(t) if !t.words.is_empty() => {
                         if make_pictures {
                             let sentences = crate::generate::picture_sentences(&t);
@@ -578,6 +714,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project::ItemBody;
 
     #[test]
     fn shots_land_on_beats() {

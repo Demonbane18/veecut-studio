@@ -53,7 +53,7 @@ impl Thing {
 
     fn onto(&self) -> TrackKind {
         match self {
-            Self::Text(_) => TrackKind::Text,
+            Self::Text(model) => track_of(model),
             _ => TrackKind::Overlay,
         }
     }
@@ -66,6 +66,47 @@ impl Thing {
             (Self::Text(_), Self::Text(_)) | (Self::Effect(_), Self::Effect(_))
         )
     }
+}
+
+/// Text with an effect is drawn as a layer, which only an overlay track holds.
+fn track_of(text: &Item) -> TrackKind {
+    if text.effects.is_empty() {
+        TrackKind::Text
+    } else {
+        TrackKind::Overlay
+    }
+}
+
+/// The text of a card as it looks for its place in `span`. Most cards want the middle, which is
+/// the chin of somebody who talks, so then it begins where a hook stands, over the head.
+fn looking(project: &Project, model: &Text, span: (f64, f64)) -> Text {
+    use TextPreset::{BlackCard, Callout, Mega, Meter};
+    let mut text = Text {
+        position: None,
+        ..model.clone()
+    };
+    let canvas = &project.canvas;
+    let middle = !matches!(text.preset, BlackCard | Callout | Mega | Meter)
+        && graphics::text_frame(&text, canvas)
+            .is_some_and(|frame| (0.35..0.65).contains(&(frame.y + frame.h / 2.0)));
+    if middle && a_face_shows(project, span) {
+        let safe = graphics::safe_area(canvas);
+        text.position = Some(Point::new(safe.x + safe.w / 2.0, safe.y + safe.h * 0.25));
+    }
+    text
+}
+
+fn a_face_shows(project: &Project, (start, end): (f64, f64)) -> bool {
+    let main = project.main().items.iter();
+    let mut shown = main.filter(|item| item.start < end && item.end() > start);
+    shown.any(|item| {
+        let Some(clip) = item.clip() else {
+            return false;
+        };
+        let part = clip.src_in..clip.src_out(item.duration);
+        let mut faces = project.faces.get(&clip.asset).into_iter().flatten();
+        faces.any(|face| part.contains(&face.t))
+    })
 }
 
 fn track_for(
@@ -92,15 +133,15 @@ fn add_text(
         anyhow::bail!("a text card holds text");
     };
     let (start, duration) = ops::time_for(project, at, SECONDS);
-    let mut text = Text {
-        position: center,
-        ..text.clone()
-    };
-    if center.is_none() {
+    let span = (start, start + duration);
+    let mut text = looking(project, text, span);
+    if center.is_some() {
+        text.position = center;
+    } else {
         // The size of a card is a suggestion, so it may be smaller where there is little room.
-        graphics::clear_text(project, &mut text, (start, start + duration), true);
+        graphics::clear_text(project, &mut text, span, true);
     }
-    let track = track_for(project, TrackKind::Text, "Text", track, (start, duration))?;
+    let track = track_for(project, track_of(model), "Text", track, (start, duration))?;
     let done = ops::apply(
         project,
         &Op::AddText {
@@ -222,11 +263,10 @@ impl Studio {
     fn found_place(&mut self, thing: &Thing, id: &str) {
         if let Thing::Text(model) = thing
             && let ItemBody::Text(text) = &model.body
+            && let Some(doc) = &self.document
+            && let Some(item) = doc.project.item(id)
         {
-            let text = Text {
-                position: None,
-                ..text.clone()
-            };
+            let text = looking(&doc.project, text, (item.start, item.end()));
             self.picture.found_place(id, &text);
         }
     }

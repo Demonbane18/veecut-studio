@@ -11,6 +11,7 @@ use std::ops::Range;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::lines::{Talk, Told};
 use super::{
     clean_token, ends_sentence, levels, quiet_runs, speaking_time, threshold_from, window_len,
 };
@@ -66,6 +67,14 @@ const FILLERS: &[&str] = &[
 const DOUBLING: &[&str] = &[
     "very", "really", "no", "never", "bye", "ha", "haha", "more", "again", "yeah",
 ];
+/// Nobody stresses these, so said twice in a row they are a stutter, also with a comma between: "the,
+/// the, the milestones". "Is" is not here: "what it is, is a boat".
+const SMALL: &[&str] = &[
+    "a", "an", "the", "and", "or", "of", "to", "in", "on", "at", "for", "with", "from", "by",
+    "was", "were", "are", "i", "i'm", "we", "we're", "he", "she", "it", "it's", "they", "they're",
+    "you", "my", "our", "your", "their", "that", "that's", "there's", "if", "as", "ang", "ng",
+    "sa", "na", "mga", "ay", "yung",
+];
 /// Herk Edit Kit's stop words for retake signatures.
 const STOP: &[&str] = &[
     "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from", "i", "if", "in", "is",
@@ -87,6 +96,9 @@ pub struct CutSettings {
     /// Remove stutters, retakes and false starts. Only high-confidence ones are cut; the others
     /// come back as removals flagged for review.
     pub remove_retakes: bool,
+    /// A whole answer given again right after, in other words, is cut too and the second one stays.
+    /// Without this it only comes back flagged for review: it can be a minute of the video.
+    pub remove_told_twice: bool,
     /// Between words, sound that lasts a second or more stays, and only the quiet beside it goes. In
     /// a raw take that is a truck or a chair; in an edit it is there to be heard.
     pub keep_sounds: bool,
@@ -106,6 +118,7 @@ impl CutSettings {
             pad: 0.08,
             remove_fillers: true,
             remove_retakes: true,
+            remove_told_twice: false,
             keep_sounds: false,
         }
     }
@@ -151,6 +164,9 @@ pub struct Removal {
     /// Why, in plain words.
     #[serde(default)]
     pub note: String,
+    /// When the same is said again, for a line or a whole answer said twice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub again: Option<f64>,
 }
 
 /// What to keep of a source, in source seconds, and what was taken out.
@@ -281,6 +297,11 @@ pub fn plan_cuts(
             quiet_runs(&db, hop, DIGITAL_SILENCE_DB, MIN_DIGITAL_SILENCE),
         )
     };
+    let told = if settings.remove_retakes {
+        Talk::new(transcript).told_twice()
+    } else {
+        Vec::new()
+    };
     let spans = spans(&words);
     let mut until = f64::NEG_INFINITY;
     let ends = spans.iter().map(|&(_, end)| {
@@ -295,6 +316,7 @@ pub fn plan_cuts(
         settings,
         quiet,
         digital_silence,
+        told,
     }
     .plan()
 }
@@ -358,6 +380,7 @@ struct Mistake {
     score: f64,
     sure: bool,
     note: String,
+    again: Option<f64>,
 }
 
 struct Planner<'a> {
@@ -370,6 +393,7 @@ struct Planner<'a> {
     settings: &'a CutSettings,
     quiet: Option<Vec<(f64, f64)>>,
     digital_silence: Vec<(f64, f64)>,
+    told: Vec<Told>,
 }
 
 impl Planner<'_> {
@@ -392,6 +416,7 @@ impl Planner<'_> {
         let mut suggested = Vec::new();
         if self.settings.remove_retakes {
             let mut found = mistakes(w, &tokens);
+            found.extend(self.told_twice());
             found.sort_by(|a, b| b.score.total_cmp(&a.score));
             for m in found {
                 if m.sure {
@@ -455,14 +480,13 @@ impl Planner<'_> {
                 .filter_map(|i| reason[i])
                 .max()
                 .unwrap_or(CutReason::Silence);
+            let wrong = || applied.iter().filter(|m| range.contains(&m.words.start));
             let note = match why {
                 CutReason::Silence if p.is_none() => "dead air before the first word".to_string(),
                 CutReason::Silence if n.is_none() => "dead air after the last word".to_string(),
                 CutReason::Silence => format!("pause of {pause:.2} s trimmed to a breath"),
                 CutReason::Filler => "filler with silence on both sides".to_string(),
-                _ => applied
-                    .iter()
-                    .filter(|m| range.contains(&m.words.start))
+                _ => wrong()
                     .map(|m| m.note.as_str())
                     .collect::<Vec<_>>()
                     .join("; "),
@@ -471,6 +495,7 @@ impl Planner<'_> {
                 start,
                 end,
                 reason: why,
+                again: wrong().find_map(|m| m.again),
                 text: self.text(range),
                 review: false,
                 note,
@@ -499,12 +524,27 @@ impl Planner<'_> {
                     text: self.text(r.clone()),
                     review: true,
                     note: m.note,
+                    again: m.again,
                 });
                 taken.push(r);
             }
         }
         removed.sort_by(|a, b| a.start.total_cmp(&b.start));
         CutPlan { keep, removed }
+    }
+
+    /// Whole answers given twice, the first one of each.
+    fn told_twice(&self) -> impl Iterator<Item = Mistake> + '_ {
+        let before = |t: f64| self.words.partition_point(|word| word.start < t - 1e-6);
+        self.told.iter().map(move |told| Mistake {
+            words: before(told.first.0)..before(told.first.1).max(before(told.first.0) + 1),
+            reason: CutReason::Retake,
+            // Ahead of the single lines inside it.
+            score: 1.0 + told.score,
+            sure: told.sure && self.settings.remove_told_twice,
+            note: "told again in other words".into(),
+            again: Some(told.again.0),
+        })
     }
 
     /// What is heard for [`MIN_SOUND`] or longer from `lo` to word `n`, when the audio tells.
@@ -552,6 +592,7 @@ impl Planner<'_> {
                     text: String::new(),
                     review: false,
                     note: format!("{pause:.2} s of quiet beside a sound trimmed to a breath"),
+                    again: None,
                 })
             })
             .collect()
@@ -684,7 +725,8 @@ fn mistakes(w: &[&TranscriptWord], tokens: &[String]) -> Vec<Mistake> {
     for i in 1..w.len() {
         let (a, b) = (w[i - 1], w[i]);
         if !tokens[i].is_empty() && tokens[i - 1] == tokens[i] && b.start - a.end < 0.5 {
-            let emphatic = a.text.trim_end().ends_with([',', ';', '!', '.', '?', '…'])
+            let emphatic = (a.text.trim_end().ends_with([',', ';', '!', '.', '?', '…'])
+                && !(a.text.trim_end().ends_with(',') && SMALL.contains(&tokens[i].as_str())))
                 || DOUBLING.contains(&tokens[i].as_str());
             let note = if emphatic {
                 format!(
@@ -701,13 +743,38 @@ fn mistakes(w: &[&TranscriptWord], tokens: &[String]) -> Vec<Mistake> {
                 score: 1.0,
                 sure: !emphatic,
                 note,
+                again: None,
             });
+        }
+        // "with the with the launch team"
+        for size in 2..=3 {
+            let Some(first) = (i + 1).checked_sub(2 * size) else {
+                break;
+            };
+            let second = first + size;
+            let small = tokens[first..second]
+                .iter()
+                .all(|word| SMALL.contains(&word.as_str()));
+            let doubled = tokens[first..second] == tokens[second..=i]
+                && tokens[first..second]
+                    .iter()
+                    .any(|word| *word != tokens[first]);
+            if small && doubled && w[second].start - w[second - 1].end < 0.5 {
+                out.push(Mistake {
+                    words: first..second,
+                    reason: CutReason::Stutter,
+                    score: 1.0,
+                    sure: !ends_sentence(&w[second - 1].text),
+                    note: format!("stutter: repeated \"{}\"", tokens[first..second].join(" ")),
+                    again: None,
+                });
+            }
         }
     }
     for take in sentence_ranges(w, &(0..w.len())) {
         if let Some(again) = said_again(w, tokens, &take) {
             let gap = w[again].start - w[take.end - 1].end;
-            push_retake(&mut out, w, take, gap, 1.0, true, false);
+            push_retake(&mut out, w, take, (again, gap), 1.0, true, false);
         }
     }
     let segments = segments(w);
@@ -726,8 +793,23 @@ fn mistakes(w: &[&TranscriptWord], tokens: &[String]) -> Vec<Mistake> {
             let prefix_restart = prefix >= 2 && sigs[i].len() <= sigs[j].len();
             let repeated = repeated_sentences(w, si, sj);
             if !repeated.is_empty() {
-                for range in repeated {
-                    push_retake(&mut out, w, range, gap, score, prefix_restart, false);
+                for (range, again) in repeated {
+                    // A line that comes back a third time, with other things in between, is meant.
+                    let retake = prefix_restart && score >= 0.45 && gap <= RETAKE_GAP;
+                    let line = &tokens[range.clone()];
+                    let times = tokens.windows(line.len()).filter(|said| *said == line);
+                    if !retake && times.count() > 2 {
+                        continue;
+                    }
+                    push_retake(
+                        &mut out,
+                        w,
+                        range,
+                        (again, gap),
+                        score,
+                        prefix_restart,
+                        false,
+                    );
                 }
                 continue;
             }
@@ -742,7 +824,7 @@ fn mistakes(w: &[&TranscriptWord], tokens: &[String]) -> Vec<Mistake> {
             }
             let span = w[si.end - 1].end - w[si.start].start;
             if span <= RETAKE_SPAN {
-                push_retake(&mut out, w, si.clone(), gap, score, true, true);
+                push_retake(&mut out, w, si.clone(), (sj.start, gap), score, true, true);
             }
         }
     }
@@ -753,7 +835,8 @@ fn push_retake(
     out: &mut Vec<Mistake>,
     w: &[&TranscriptWord],
     range: Range<usize>,
-    gap: f64,
+    // The word it starts again with, and the seconds in between.
+    (again, gap): (usize, f64),
     score: f64,
     same_opening: bool,
     allow_false_start: bool,
@@ -793,6 +876,7 @@ fn push_retake(
             if same_opening { ", same opening" } else { "" },
             phrase.join(" "),
         ),
+        again: Some(w[again].start),
     });
 }
 
@@ -822,18 +906,24 @@ fn said_again(w: &[&TranscriptWord], tokens: &[String], take: &Range<usize>) -> 
     .then(|| again[0])
 }
 
-/// Sentences inside `earlier` whose words occur, in order, inside `later`.
+/// Sentences inside `earlier` whose words occur, in order, inside `later`, and the word they start
+/// again with.
 fn repeated_sentences(
     w: &[&TranscriptWord],
     earlier: &Range<usize>,
     later: &Range<usize>,
-) -> Vec<Range<usize>> {
+) -> Vec<(Range<usize>, usize)> {
     let hay = word_tokens(w, later.clone());
     sentence_ranges(w, earlier)
         .into_iter()
-        .filter(|sentence| {
+        .filter_map(|sentence| {
             let needle = word_tokens(w, sentence.clone());
-            needle.len() >= 4 && contains_sequence(&hay, &needle)
+            if needle.len() < 4 {
+                return None;
+            }
+            let mut places = hay.windows(needle.len());
+            let at = places.position(|words| words.iter().zip(&needle).all(|(a, b)| a.1 == b.1))?;
+            Some((sentence, hay[at].0))
         })
         .collect()
 }
@@ -851,16 +941,9 @@ fn sentence_ranges(w: &[&TranscriptWord], seg: &Range<usize>) -> Vec<Range<usize
     out
 }
 
-fn word_tokens(w: &[&TranscriptWord], range: Range<usize>) -> Vec<String> {
-    w[range]
-        .iter()
-        .map(|x| clean_token(&x.text))
-        .filter(|t| !t.is_empty())
-        .collect()
-}
-
-fn contains_sequence(hay: &[String], needle: &[String]) -> bool {
-    !needle.is_empty() && hay.windows(needle.len()).any(|win| win == needle)
+fn word_tokens(w: &[&TranscriptWord], range: Range<usize>) -> Vec<(usize, String)> {
+    let words = range.map(|i| (i, clean_token(&w[i].text)));
+    words.filter(|(_, word)| !word.is_empty()).collect()
 }
 
 /// Herk Edit Kit's segments: break on a pause over 0.85 s, at a sentence end once the segment is
@@ -1442,5 +1525,113 @@ mod tests {
             "auto-cut overlaps the sentence: {:?}",
             plan.removed
         );
+    }
+
+    /// The words of `text` at a talking pace, with a breath after every sentence.
+    fn talk(text: &str) -> Transcript {
+        let mut t = 0.5;
+        let words = text.split_whitespace().map(|word| {
+            let start = t;
+            t += 0.36;
+            if word.ends_with(['.', '?']) {
+                t += 0.4;
+            }
+            TranscriptWord {
+                text: word.into(),
+                start,
+                end: start + 0.3,
+                confidence: None,
+            }
+        });
+        let words = words.collect();
+        Transcript {
+            asset: "a".into(),
+            provider: "test".into(),
+            language: Some("en".into()),
+            duration: t + 1.0,
+            words,
+        }
+    }
+
+    const BEFORE: &str = "Firing a thruster makes a big difference to our orbit.";
+    const TAKE_1: &str = "So the service of Bennu was really unexpected. We had expected to find \
+        large large areas of sand, essentially a beach. As we got to Bennu we realized that we \
+        were dealing with a rocky surface that was boulders everywhere. We have selected \
+        Nightingale as our primary site for a number of reasons. There are some large boulders \
+        around it, but we have an onboard hazard map capability. If the spacecraft looks to be \
+        coming down onto a hazard, it will wave off at five meters and back safely away. So \
+        although there are risks we're confident.";
+    const TAKE_2: &str = "The surface of Bennu was really unexpected. We had expected to find \
+        large areas of sand. In fact, we had designed to go to a beach. So the project did select \
+        the Nightingale site. However, we have an onboard hazard map capability on the spacecraft. \
+        So as we are descending, if the spacecraft discovers that it is coming down on a hazard, \
+        it will do a wave off at the five meter point and safely back away.";
+    const AFTER: &str = "OSIRIS-REx really needs to be autonomous out in deep space.";
+
+    fn told_twice(text: &str, cut: bool) -> Vec<Removal> {
+        let settings = CutSettings {
+            remove_told_twice: cut,
+            ..CutSettings::natural()
+        };
+        let plan = plan_cuts(&talk(text), &[], 0, &settings);
+        let removed = plan.removed.into_iter();
+        removed.filter(|r| r.reason == CutReason::Retake).collect()
+    }
+
+    #[test]
+    fn an_answer_given_twice_in_other_words_is_found_and_the_second_one_stays() {
+        let text = [BEFORE, TAKE_1, TAKE_2, AFTER].join(" ");
+        let asked = told_twice(&text, true);
+        let [cut] = &asked[..] else {
+            panic!("{asked:?}");
+        };
+        assert!(!cut.review);
+        assert!(cut.text.starts_with("So the service") && cut.text.ends_with("we're confident."));
+        // The first cut only says so, with the time of both.
+        let first = told_twice(&text, false);
+        assert!(first[0].review && first[0].text == cut.text, "{first:?}");
+        let t = talk(&text);
+        let second = t.words.iter().rfind(|w| w.text == "The").unwrap().start;
+        assert_eq!(first[0].again, Some(second));
+    }
+
+    #[test]
+    fn what_is_said_again_on_purpose_stays() {
+        let refrain = "This is a year of action. We land a rover on the far side. This is a year \
+            of action. We test the biggest engine ever built. This is a year of action. We send \
+            people around the moon. This is a year of action. Thank you.";
+        assert_eq!(told_twice(refrain, true), []);
+        // Steps of a tutorial that are alike, and people who come back to a word they like.
+        let steps = "Now scroll down and click the save button. Type the name of your school in \
+            the box. Then click show preview at the bottom. Add brackets around the name of the \
+            town. Now scroll down and look at the page. Type the job of the person in the box. \
+            Then click show preview and see the difference. Put the link behind the word doctor.";
+        assert!(told_twice(steps, true).iter().all(|r| r.review));
+        // Said again at the end of a talk, long after: maybe a retake, maybe the summary.
+        let filler: String = (0..30)
+            .map(|n| format!("Number{n} looks at topic{n} with instrument{n} near crater{n}. "))
+            .collect();
+        let far = [TAKE_1, &filler, TAKE_2].join(" ");
+        let far = told_twice(&far, true);
+        assert!(far.iter().all(|r| r.review), "{far:?}");
+    }
+
+    #[test]
+    fn a_stutter_goes_also_with_commas_in_it() {
+        let cut = |text: &str| -> Vec<(String, bool)> {
+            let plan = plan_cuts(&talk(text), &[], 0, &CutSettings::natural());
+            let removed = plan.removed.into_iter();
+            let stutters = removed.filter(|r| r.reason == CutReason::Stutter);
+            stutters.map(|r| (r.text, r.review)).collect()
+        };
+        assert_eq!(
+            cut("I watched the, the, the ascent."),
+            [("the, the,".into(), false)]
+        );
+        assert_eq!(
+            cut("They interact with the with the launch team."),
+            [("with the".into(), false)]
+        );
+        assert_eq!(cut("What it is, is a boat."), [("is,".into(), true)]);
     }
 }

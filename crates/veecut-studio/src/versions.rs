@@ -61,7 +61,7 @@ impl Version {
 
 /// What `project` did to the version before it, the most noticeable part of it, and where to look.
 fn last_done(before: Option<&Project>, project: &Project, dir: &Path) -> (String, Option<f64>) {
-    let empty = |project: &Project| project.main().items.is_empty();
+    let empty = |project: &Project| project.duration() <= 0.0;
     match before {
         _ if empty(project) => ("Empty".into(), None),
         Some(before) if !empty(before) => {

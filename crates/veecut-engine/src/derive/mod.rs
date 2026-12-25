@@ -38,8 +38,10 @@ use crate::workspace::Workspace;
 
 pub use around::TimeMap;
 pub use beat::{Snapped, beats, known_beats, mark_beats, on_timeline, snap};
+pub(crate) use follow::aims;
 pub use follow::{Seen, Subject, follow, let_go, subject};
 pub use freeze::freeze;
+pub(crate) use made::same_recording;
 pub use made::{MadeFrom, Tool, changes, made_from};
 pub use ramp::{Curve, ramp};
 pub use reverse::reverse;

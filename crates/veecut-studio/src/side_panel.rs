@@ -70,6 +70,8 @@ impl Studio {
                 }
                 let Some(doc) = &self.document else { return };
                 self.inspector.dressing = self.clip_tools.busy().then(|| self.clip_tools.blurs());
+                self.inspector.looks_open = self.browse.tab == browse::Tab::Captions
+                    && self.browse.captions.part == browse::captions::Part::Styles;
                 let keyed = self.inspector.keyed.clone();
                 let scene = inspector::Scene {
                     project: &doc.project,
@@ -184,9 +186,22 @@ impl Studio {
     pub(super) fn to_check(&self) -> usize {
         self.document.as_ref().map_or(0, |doc| {
             inspector::pending_reviews(&doc.project).count()
-                + self.ask.findings.len()
+                + self.open_findings().count()
                 + self.notes.unfinished_edits().count()
         })
+    }
+
+    /// What the requests of this session left to check, each with its place among the findings:
+    /// not of one that was taken back, and not what the edit has settled since.
+    pub(super) fn open_findings(&self) -> impl Iterator<Item = (usize, &str)> {
+        let project = self.document.as_ref().map(|doc| &doc.project);
+        let all = self.ask.findings.iter().enumerate();
+        all.filter(move |(_, found)| {
+            let request = self.notes.get(found.note);
+            request.is_none_or(|note| note.state != notes::State::Undone)
+                && project.is_some_and(|p| !veecut_engine::fix::settled(&found.words, p))
+        })
+        .map(|(index, found)| (index, found.words.as_str()))
     }
 
     /// True once a press here led somewhere else.
@@ -208,10 +223,14 @@ impl Studio {
                 return;
             }
             way_out = inspector::needs_review(ui, &doc.project, &mut changes);
-            for (index, words) in self.ask.findings.iter().enumerate() {
+            for (index, words) in self.open_findings() {
                 let at = inspector::time_in(words).filter(|at| *at < doc.project.duration());
-                let row = ui.push_id(("finding", index), |ui| inspector::check_row(ui, words, at));
-                match (row.inner, at) {
+                let row = ui.push_id(("finding", index), |ui| {
+                    inspector::finding_row(ui, words, at)
+                });
+                let (checked, fix) = row.inner;
+                way_out = fix.or(way_out.take());
+                match (checked, at) {
                     (Some(inspector::Checked::Fine), _) => fine = Some(index),
                     (Some(inspector::Checked::Look), Some(at)) => {
                         inspector::request_play(ui.ctx(), at);

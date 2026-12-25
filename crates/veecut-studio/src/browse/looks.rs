@@ -317,8 +317,8 @@ impl Studio {
         scroll(ui, "filters", |ui| {
             kit::card_grid(ui, cards.len() + 1, 1.0, None, |ui, i| {
                 let Some((look, name)) = cards.get(i) else {
-                    let card = kit::Card::new("Import .cube").without_plus();
-                    let card = card.detail("A color file from another program or a pack");
+                    let card = kit::Card::new("Color file").without_plus();
+                    let card = card.detail("A .cube file from another program or a pack");
                     let shown = card.show(ui, |ui, area| {
                         let icon = Icon::PLUS.size(24.0);
                         icon.paint(ui.painter(), area.center(), theme::TEXT_MUTED);

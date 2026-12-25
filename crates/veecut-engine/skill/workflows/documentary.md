@@ -29,7 +29,7 @@ It needs pictures: `--broll`, `--find` or both. Without them the edit does not s
 - Transcribes the take and cuts pauses and mistakes like the talking-head recipes, then crops around the face. The speaker's camera gets no grade.
 - Splits the timeline into runs of pictures and face beats, cutting on word onsets. It opens on pictures and never puts two face beats in a row. A run holds about 4 s of pictures; a face beat lasts 1.2 to 2.5 s (aim 1.8 s), which puts the face on screen about 30 percent of the time.
 - Changes the picture every 0.6 to 1.5 s (aim 0.95 s). In videos over 3 minutes, the first 10 s keep that pace and the rest breathes to 1.2 to 2.0 s (aim 1.6 s).
-- Uses the `--broll` files first, in order. With `--find`, it searches one query per run: the run's own name or concrete word, anchored to the video's subject (concrete words said at least twice, names first), so a line about "the test" searches "sls test", not "test". Vague words such as "ability", "important" or "properly" never go into a query. It keeps only results whose title shares a word with the query and drops titles about abuse, violence or sex, skips flagged results, prefers moving footage, takes at most 2 files per run and at most 12 per edit. A provider that fails twice is left out of the later searches. With fewer files than pictures it reuses the least used one and says so in review.
+- Uses the `--broll` files first, in order. With fewer of them than pictures it reuses the least used one and says so in review. With `--find`, it searches for the things and names each other run mentions, never for verbs, times or amounts; a name that keeps coming back is added to plain words ("moon craters"). It keeps only results whose title names the thing, drops charts, leaflets and titles about abuse, violence or sex, skips flagged results, prefers moving footage, and takes at most 2 files per run and 24 per edit. A provider that keeps failing is left out. A found picture is shown only in its own run; runs without one stay on the speaker, or on a moving background in a script.
 - Starts each video picture past the file's opening (a tenth of it, and at least its first 10 s, where B-roll packages put slates, titles and contact cards) and steps past stretches that would read as black, so a dark space shot or a fade never becomes a black beat.
 - Grades every picture from what the line says: money, fire or history turns warm; documents, data and news mono; code, tech, night or space cold; places and buildings teal. Other pictures rotate so about 40 percent stay natural. Stills that are not mono get a 0.22 halftone; vignette is 0.35 on natural pictures and 0.25 on the rest. Every picture gets a slow push of 5.5 percent per second, at most 1.2x.
 - Puts a cut effect on some pictures: a 9-frame tile reveal on the very first picture and at the start of every third run, a 4-frame negative into a new chapter (a line after a pause of 1 s or more), a 9-frame rack focus at other run starts, a 4-frame datamosh when the line says "broke", "leaked", "crash", "error" and similar, a 4-frame whip out of a shot of 1.2 s or more (at most every 20 s), and a 1-frame white box on every third cut inside a run.
@@ -68,6 +68,8 @@ From NextPhase Editor V1's published measurements (by Jad M.H, NextPhase AI comm
 
 ## Common notes
 
+Try `veecut do "THE NOTE"` first, in the user's own words. The rows below are what it understands, or what to do when it says it cannot.
+
 Look up ids with `veecut status --json`. Pictures are clips on the `broll` track; display words are on the `text` track; sounds on `sfx`; the bed on `music`.
 
 | Note | Fix |
@@ -80,13 +82,13 @@ Look up ids with `veecut status --json`. Pictures are clips on the `broll` track
 | "Move that word" | `{"op":"move","item":"text-4","start":12.3}`, and move the tick on the `sfx` track that starts with it. |
 | "Remove that word" | `{"op":"delete","item":"text-4"}`, and delete its tick on the `sfx` track. |
 | "Change that word" | `{"op":"patch","item":"text-4","patch":{"text":"BILLIONS"}}` |
-| "Fewer clicks" | Delete the clicks they mean from the `sfx` track, or quieten them all by patching their `volume`. |
+| "Fewer clicks" | `veecut do "make the sounds quieter"` or `veecut do "mute the sounds"`; or delete the clicks they mean from the `sfx` track. |
 | "Add a click here" | Find the kit file path with `veecut sfx --json`, `veecut add PATH --role sfx`, then `add_clip` it on `sfx` at the picture change plus 0.008 s minus its hit time, with the same volume as the other clicks. |
 | "Blur my background" | `veecut do "blur the background"`, or with `from=0:05 to=0:10`. Found footage without a person stays as it is. |
 | "Put a big word behind me" | `veecut cutout --at 21.4 --dur 1.6 --mega "NEVER"` inside one main-track clip. |
 | "Keep the music under the punchline" | The bed is split around the punchline: the middle piece on the `music` track has volume 0, and its neighbours fade out and in over 0.02 s. Patch that piece back to the volume of its neighbours, `{"op":"patch","item":"clip-40","patch":{"volume":0.21}}` with their value, and delete the impact on the `sfx` track where the bed came back. |
 | "Drop the music under this line instead" | Bring the old cut back (row above). Get the line's `timeline_start` and the next line's from `veecut transcript --json`, split the music there, `{"op":"split","at":31.2,"track":"music"}` and `{"op":"split","at":33.9,"track":"music"}`, patch the piece between to `{"volume":0}`, the piece before to `{"fade_out":0.02}` and the piece after to `{"fade_in":0.02}`. |
-| "Cut this sentence" | `veecut transcript-search "SENTENCE" --json`, then `veecut cut-phrase "SENTENCE"`. Pictures, words and sounds ripple with it. |
+| "Cut this sentence" | `veecut cut-phrase "SENTENCE"`; if it repeats, ask which and pass `--occurrence N`. Pictures, words and sounds ripple with it. |
 
 More ops in `reference/editor-api.md`, sound in `reference/sound.md`, footage and rights in `reference/sourcing.md`, all relative to the loaded `SKILL.md` directory, never the workspace root.
 

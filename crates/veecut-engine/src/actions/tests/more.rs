@@ -44,7 +44,7 @@ fn apart(a: &[Vec<[f32; 3]>], b: &[Vec<[f32; 3]>]) -> f32 {
 }
 
 /// The talk without words on it, cut into three clips.
-fn three() -> Desk {
+pub(super) fn three() -> Desk {
     let mut desk = desk();
     desk.keep("remove_captions");
     for at in [6.0, 13.0] {
@@ -747,6 +747,186 @@ fn cuts_move_to_the_beat_of_the_music_on_the_timeline() {
         desk.p.markers.len()
     );
     nothing(&desk, "beat_marks");
+}
+
+/// Eight shots of three seconds, silent, with music under them.
+fn montage(kind: VideoKind) -> Desk {
+    let mut desk = desk();
+    desk.p.kind = kind;
+    desk.p.canvas = Canvas::landscape();
+    for track in &mut desk.p.tracks {
+        track.items.clear();
+    }
+    let song = desk.ws.inbox().join("beat.wav");
+    let click = "aevalsrc='if(lt(mod(t,0.5),0.04),0.8*sin(2*PI*180*t),0)':s=48000:d=30";
+    media::run(
+        Command::new(media::ffmpeg().unwrap())
+            .args(["-v", "error", "-f", "lavfi", "-i", click])
+            .arg(&song),
+    )
+    .unwrap();
+    let main = desk.p.main().id.clone();
+    for shot in 0..8 {
+        apply(
+            &mut desk.p,
+            json!({ "op": "add_clip", "asset": "asset-3", "track": main,
+                "src_in": 0.5 * f64::from(shot), "duration": 3.0 }),
+        );
+    }
+    desk.keep("add_music file=beat.wav");
+    desk
+}
+
+fn texts(p: &Project) -> Vec<(String, f64, f64)> {
+    let items = p.tracks.iter().flat_map(|track| &track.items);
+    let mut texts: Vec<_> = items
+        .filter_map(|item| match &item.body {
+            crate::project::ItemBody::Text(text) => {
+                Some((text.text.clone(), item.start, item.end()))
+            }
+            _ => None,
+        })
+        .collect();
+    texts.sort_by(|a, b| a.1.total_cmp(&b.1));
+    texts
+}
+
+#[test]
+fn a_shorter_promo_tells_all_its_lines_in_order_up_to_the_last() {
+    let mut desk = montage(VideoKind::Promo);
+    let lines = [
+        "Meet it",
+        "It rolls out at night",
+        "Stage by stage",
+        "Watch it live",
+    ];
+    for (i, line) in lines.iter().enumerate() {
+        let preset = if i == 3 { "cta" } else { "title" };
+        apply(
+            &mut desk.p,
+            json!({ "op": "add_text", "text": line, "start": 6.0 * i as f64, "duration": 5.95,
+                "preset": preset }),
+        );
+    }
+    let done = desk.run("make_shorter length=15");
+    let end = length(&done.project);
+    assert!((13.5..=15.0).contains(&end), "{end}");
+    let told = texts(&done.project);
+    let words: Vec<&str> = told.iter().map(|line| line.0.as_str()).collect();
+    assert_eq!(words, lines);
+    for pair in told.windows(2) {
+        assert!(
+            pair[0].2 <= pair[1].1 && pair[0].2 - pair[0].1 > 1.0,
+            "{told:?}"
+        );
+    }
+    assert!((told[3].2 - end).abs() < 0.05, "{told:?}");
+    // So short that nobody could read them all: the first and the last one stay.
+    let done = desk.run("make_shorter length=5");
+    let told = texts(&done.project);
+    assert_eq!(
+        (told[0].0.as_str(), told.last().unwrap().0.as_str()),
+        (lines[0], lines[3])
+    );
+    assert!(
+        done.warnings
+            .iter()
+            .any(|line| line.contains("Stage by stage"))
+    );
+}
+
+#[test]
+fn a_shorter_music_video_ends_with_a_sung_line_and_moves_no_word() {
+    let mut desk = montage(VideoKind::MusicVideo);
+    let captions = desk.p.track_of_kind(TrackKind::Captions).unwrap();
+    let line = |i: usize| {
+        json!({ "id": format!("cap-{i}"), "start": 2.6 * i as f64, "duration": 2.6,
+            "type": "caption", "words": [{ "text": format!("line{i}"), "start": 0.0, "end": 2.0 }] })
+    };
+    let sung: Vec<_> = (0..9).map(line).collect();
+    apply(
+        &mut desk.p,
+        json!({ "op": "set", "path": format!("/tracks/{captions}/items"), "value": sung }),
+    );
+    let pages = |p: &Project| -> Vec<(String, f64)> {
+        let items = &p.tracks[captions].items;
+        items
+            .iter()
+            .map(|item| (item.id.clone(), item.start))
+            .collect()
+    };
+    let done = desk.run("make_shorter length=15");
+    let end = length(&done.project);
+    // Lines begin at 13 and 15.6 s.
+    assert!((12.9..=13.0).contains(&end), "{end}");
+    assert_eq!(pages(&done.project), pages(&desk.p)[..5]);
+    let song = done
+        .project
+        .tracks
+        .iter()
+        .find(|track| track.kind == TrackKind::Audio);
+    let song = &song.unwrap().items[0];
+    assert!((song.end() - end).abs() < 0.05 && song.clip().unwrap().fade_out > 0.5);
+}
+
+#[test]
+fn faster_cuts_cut_every_shot_in_two_on_the_beat() {
+    let mut desk = montage(VideoKind::Vlog);
+    let was = desk.p.clone();
+    let done = desk.keep("cut_faster");
+    let main = &desk.p.main().items;
+    assert_eq!((main.len(), done.changed.len()), (16, 8));
+    assert_eq!(length(&desk.p), length(&was));
+    for cut in main.iter().map(|item| item.start) {
+        let off = (cut / 0.5 - (cut / 0.5).round()).abs() * 0.5;
+        assert!(off < 0.05, "a cut at {cut}");
+    }
+    // Nobody sees the same picture go on over a cut.
+    for pair in main.windows(2) {
+        let [a, b] = [&pair[0], &pair[1]].map(|item| item.clip().unwrap());
+        let on = (a.src_out(pair[0].duration) - b.src_in).abs() < 0.1 && a.zooms == b.zooms;
+        assert!(!on, "{a:?} {b:?}");
+    }
+    // A cut on every beat is as fast as it gets.
+    while desk.try_at(0.0, "cut_faster").is_ok() {
+        desk.keep("cut_faster");
+        assert_eq!(length(&desk.p), length(&was));
+    }
+    nothing(&desk, "cut_faster");
+    let shortest = desk.p.main().items.iter().map(|item| item.duration);
+    assert!(shortest.fold(f64::MAX, f64::min) > 0.45);
+}
+
+#[test]
+fn a_screen_made_vertical_shows_whole_with_its_captions_under_it() {
+    let mut desk = montage(VideoKind::Tutorial);
+    desk.p.captions.position = 0.88;
+    let done = desk.keep("change_shape shape=9:16");
+    let main = &done.project.main().items;
+    assert!(
+        main.iter()
+            .all(|item| item.clip().unwrap().fit == crate::project::Fit::Contain)
+    );
+    assert!(done.project.canvas.backdrop.is_some());
+    // The picture ends at 66% of the height.
+    assert!((0.68..0.83).contains(&desk.p.captions.position));
+    desk.keep("change_shape shape=16:9");
+    assert_eq!(desk.p.captions.position, 0.88);
+}
+
+#[test]
+fn words_with_no_room_behind_the_head_go_and_it_is_said() {
+    let mut desk = desk();
+    desk.p.canvas = Canvas::landscape();
+    apply(
+        &mut desk.p,
+        json!({ "op": "add_text", "text": "SPACE", "start": 3.0, "duration": 1.2, "preset": "mega" }),
+    );
+    desk.keep("crop_to part=face");
+    let done = desk.run("change_shape shape=9:16");
+    let shown = texts(&done.project).iter().any(|text| text.0 == "SPACE");
+    let said = done.warnings.iter().any(|line| line.contains("SPACE"));
+    assert!(!shown && said, "{:?}", done.warnings);
 }
 
 /// Each of them is one step that Undo takes back.

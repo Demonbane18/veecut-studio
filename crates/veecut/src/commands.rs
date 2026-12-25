@@ -23,7 +23,7 @@ use veecut_engine::graphics::{self, FaceFit, Graphics};
 use veecut_engine::ops::{self, Op};
 use veecut_engine::project::{
     Access, AssetKind, AssetRole, Canvas, CaptionMode, Item, ItemBody, PROJECT_FILE, Project,
-    Source, TrackKind, VideoKind,
+    Source, Track, TrackKind, VideoKind,
 };
 use veecut_engine::recipes::{self, EditRequest, ExplainerMotion};
 use veecut_engine::render::{self, Quality, RenderOptions};
@@ -31,9 +31,9 @@ use veecut_engine::skills;
 use veecut_engine::speak::Speak;
 use veecut_engine::style::{self, Style};
 use veecut_engine::subtitles;
-use veecut_engine::transcript::Transcript;
+use veecut_engine::transcript::{PhraseMatch, PlacedWord, Transcript};
 use veecut_engine::workspace::{Conflict, ExportName, ReadOnly, Workspace};
-use veecut_engine::{captions, fsutil, generate, handoff, look, media, qa, transcribe};
+use veecut_engine::{captions, derive, fsutil, generate, handoff, look, media, qa, transcribe};
 
 /// A command's result.
 pub struct Out {
@@ -104,6 +104,8 @@ pub struct EditArgs {
     /// Cutaway footage and images.
     #[arg(long, num_args = 1..)]
     pub broll: Vec<PathBuf>,
+    /// A song, or music VeeCut makes: calm, gentle, upbeat, arcade or "night forest". A vlog and a
+    /// promo without a song get some of it.
     #[arg(long)]
     pub music: Option<PathBuf>,
     /// Narration or a separate microphone recording. With --script, the name of the voice that
@@ -114,8 +116,8 @@ pub struct EditArgs {
     /// workspace for agents). VeeCut speaks it, and the files and --broll are its pictures.
     #[arg(long)]
     pub script: Option<String>,
-    /// With --script: the person said yes to the download its voice needs.
-    #[arg(long, requires = "script")]
+    /// With a script: the person said yes to the download its voice needs.
+    #[arg(long)]
     pub download: bool,
     /// Explainer visual motion: hold, push or glide. Omit to keep recipe defaults.
     #[arg(long, value_name = "MOTION")]
@@ -135,6 +137,9 @@ pub struct EditArgs {
     /// How many clips the clips recipe makes.
     #[arg(long)]
     pub clips: Option<usize>,
+    /// What the clips are about: words that are said in them, for example "navigation, descent".
+    #[arg(long, value_name = "WORDS")]
+    pub about: Option<String>,
     /// Build the project but do not render a draft.
     #[arg(long)]
     pub no_render: bool,
@@ -222,6 +227,9 @@ pub struct TranscriptArgs {
     /// The raw word-level transcript.
     #[arg(long)]
     pub raw: bool,
+    /// Of the whole recording a clip was made from, not only of the part the clip came with.
+    #[arg(long)]
+    pub source: bool,
     #[command(flatten)]
     #[serde(flatten)]
     pub project: ProjectArg,
@@ -241,6 +249,10 @@ pub struct TranscriptSearchArgs {
     /// Spoken phrase; ignores case and punctuation. When nobody says exactly that, the nearest
     /// words come back as `near`.
     pub phrase: String,
+    /// Search the whole recording, also what is not in the edit.
+    #[arg(long)]
+    #[serde(default)]
+    pub source: bool,
     #[command(flatten)]
     #[serde(flatten)]
     pub project: ProjectArg,
@@ -256,6 +268,24 @@ pub struct CutPhraseArgs {
     #[command(flatten)]
     #[serde(flatten)]
     pub project: ProjectArg,
+}
+
+/// A project named right behind the command, as people and agents write it, or with `-p`.
+#[derive(Args, Default)]
+pub struct NamedProject {
+    /// The project, as -p takes it. Default: the most recently changed project.
+    #[arg(value_name = "PROJECT")]
+    named: Option<String>,
+    #[command(flatten)]
+    project: ProjectArg,
+}
+
+impl NamedProject {
+    pub fn arg(self) -> ProjectArg {
+        ProjectArg {
+            project: self.named.or(self.project.project),
+        }
+    }
 }
 
 // Command line only: MCP takes the ops as JSON (`mcp::OpsCallArgs`), never from a file.
@@ -614,6 +644,7 @@ fn complete_command(args: &EditArgs, missing: &recipes::Missing) -> String {
     flag("--hook", args.hook.as_ref().map(text));
     flag("--language", args.language.as_ref().map(text));
     flag("--clips", args.clips.map(|clips| clips.to_string()));
+    flag("--about", args.about.as_ref().map(text));
     flag("--picture-style", args.picture_style.as_ref().map(text));
     flag("--skill", args.skill.as_ref().map(text));
     for (name, on) in [
@@ -977,6 +1008,88 @@ fn item_line(project: &Project, item: &Item) -> String {
     line
 }
 
+/// Pictures of one track that fill the canvas over other pictures, which nobody sees then.
+#[derive(serde::Serialize)]
+struct Covering {
+    track: String,
+    items: Vec<String>,
+    files: Vec<String>,
+    from: f64,
+    to: f64,
+}
+
+impl Covering {
+    fn line(&self) -> String {
+        let many = self.items.len();
+        format!(
+            "{} on {} {} other pictures from {} to {}: {} ({})",
+            if many == 1 {
+                "1 picture".into()
+            } else {
+                format!("{many} pictures")
+            },
+            self.track,
+            if many == 1 { "lies over" } else { "lie over" },
+            time(self.from),
+            time(self.to),
+            self.items.join(", "),
+            match self.files.as_slice() {
+                [file] if many > 1 => format!("all {file}"),
+                files => files.join(", "),
+            }
+        )
+    }
+}
+
+fn covering(project: &Project) -> Vec<Covering> {
+    let fills = |item: &Item| {
+        let clip = item.clip().filter(|clip| {
+            let whole = clip.mask.is_none() && clip.shape.is_none() && clip.crop.is_none();
+            whole && clip.frame.is_none() && clip.opacity >= 1.0
+        })?;
+        let asset = project.asset(&clip.asset)?;
+        (asset.kind == AssetKind::Image).then(|| rel_name(&asset.path))
+    };
+    let seen = |track: &&Track| {
+        matches!(track.kind, TrackKind::Main | TrackKind::Overlay) && !track.hidden
+    };
+    let tracks: Vec<&Track> = project.tracks.iter().filter(seen).collect();
+    let mut found = Vec::new();
+    for (at, track) in tracks.iter().enumerate().skip(1) {
+        let under: Vec<&Item> = (tracks[..at].iter())
+            .flat_map(|track| &track.items)
+            .filter(|item| fills(item).is_some())
+            .collect();
+        let covers = |item: &&Item| {
+            let mut under = under.iter();
+            under.any(|other| other.start < item.end() - 0.05 && other.end() > item.start + 0.05)
+        };
+        let items: Vec<&Item> = (track.items.iter())
+            .filter(|item| fills(item).is_some())
+            .filter(covers)
+            .collect();
+        let (Some(first), Some(last)) = (items.first(), items.last()) else {
+            continue;
+        };
+        let mut files: Vec<String> = items.iter().filter_map(|item| fills(item)).collect();
+        files.sort();
+        files.dedup();
+        found.push(Covering {
+            track: track.name.clone(),
+            items: items.iter().map(|item| item.id.clone()).collect(),
+            files,
+            from: first.start,
+            to: last.end(),
+        });
+    }
+    found
+}
+
+fn rel_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    name.to_string_lossy().into_owned()
+}
+
 fn time_ms(t: f64) -> String {
     let ms = (t.max(0.0) * 1000.0).round() as u64;
     format!("{}:{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000)
@@ -1004,6 +1117,63 @@ fn project_transcript(dir: &Path, project: &Project) -> Result<Transcript> {
         );
     }
     Ok(transcript)
+}
+
+/// Where the recording says a phrase, and when the edit plays that, if it does. `plays` are the
+/// words the edit has.
+fn in_recording(plays: &[PlacedWord], found: &PhraseMatch) -> Value {
+    let mut plays = plays.iter();
+    let plays = plays.find(|word| word.id == found.words[0].id);
+    json!({
+        "source_start": found.source_start, "source_end": found.source_end,
+        "timeline": plays.map(|word| word.timeline_start),
+        "said": found.said(), "sentence": found.sentence,
+    })
+}
+
+/// `veecut transcript-search --source`.
+fn search_recording(project: &Project, whole: &Transcript, phrase: &str) -> Result<Out> {
+    let (mut found, mut near) = (whole.find_in_recording(phrase)?, Vec::new());
+    let mut text = match found.len() {
+        0 => {
+            near = whole.near_in_recording(phrase);
+            match near.len() {
+                0 => format!("Nobody says {phrase:?} or anything like it in the recording.\n"),
+                _ => format!("Nobody says {phrase:?} in exactly these words. The nearest:\n"),
+            }
+        }
+        1 => "Said once in the recording:\n".into(),
+        n => format!("Said {n} times in the recording:\n"),
+    };
+    let plays = whole.placed_words(project);
+    let rows = |found: &[PhraseMatch]| -> Vec<Value> {
+        found.iter().map(|m| in_recording(&plays, m)).collect()
+    };
+    let json = json!({
+        "phrase": phrase, "asset": whole.asset, "matches": rows(&found), "near": rows(&near),
+    });
+    found.append(&mut near);
+    for (found, row) in found.iter().zip(rows(&found)) {
+        let _ = writeln!(
+            text,
+            "source {}-{}, {}: {}",
+            time_ms(found.source_start),
+            time_ms(found.source_end),
+            match row["timeline"].as_f64() {
+                Some(at) => format!("in the edit at {}", time_ms(at)),
+                None => "not in the edit".into(),
+            },
+            found.sentence
+        );
+    }
+    if !found.is_empty() {
+        let _ = writeln!(
+            text,
+            "Another part goes in with the op add_clip: asset {:?}, src_in and duration.",
+            whole.asset
+        );
+    }
+    Ok(Out::new(text, json))
 }
 
 /// A workspace plus project lookup.
@@ -1039,6 +1209,16 @@ impl Ctx {
         let project = Project::load(&dir.join(PROJECT_FILE))
             .map_err(|error| project_load_error(error, arg))?;
         Ok((dir, project))
+    }
+
+    /// Which project a command changed, when nobody named one and there are several.
+    pub(crate) fn unnamed(&self, arg: &ProjectArg, dir: &Path) -> String {
+        let several = || self.ws.list_projects().is_ok_and(|all| all.len() > 1);
+        if arg.project.is_some() || !several() {
+            return String::new();
+        }
+        let slug = dir.file_name().unwrap_or_default().to_string_lossy();
+        format!("\nThis was {slug}, the project you worked on last.")
     }
 
     /// Rejects a newer format before a command starts downloads or rendering.
@@ -1131,6 +1311,7 @@ impl Ctx {
         }
         let kind = match &args.kind {
             Some(kind) => Some(kind_of(kind)?),
+            None if args.about.is_some() => Some(VideoKind::Clips),
             None => args.script.is_some().then_some(VideoKind::Explainer),
         };
         let mut req = EditRequest::new(kind.unwrap_or_default());
@@ -1140,7 +1321,16 @@ impl Ctx {
         req.broll = (args.broll.iter())
             .map(|file| self.input(file))
             .collect::<Result<_>>()?;
-        req.music = args.music.as_deref().map(|f| self.input(f)).transpose()?;
+        if let Some(music) = &args.music {
+            match (self.input(music), music.to_string_lossy().parse()) {
+                (Ok(file), _) => req.music = Some(file),
+                (Err(_), Ok(bed)) => req.bed = Some(bed),
+                (Err(no_file), Err(no_name)) => {
+                    let named = music.extension().is_none();
+                    return Err(if named { no_name } else { no_file });
+                }
+            }
+        }
         match &args.script {
             Some(script) => {
                 let voice = args.voice.as_ref();
@@ -1162,6 +1352,7 @@ impl Ctx {
         if let Some(n) = args.clips {
             req.clips = n;
         }
+        req.about = args.about.clone();
         req.render = !args.no_render;
         req.find = args.find;
         req.skill = args.skill.clone();
@@ -1172,6 +1363,9 @@ impl Ctx {
         let chosen = recipes::choose(&self.ws, &files, kind, &mut req, progress)?;
         for line in &chosen {
             progress(line);
+        }
+        if let Some(script) = &mut req.script {
+            script.download = args.download;
         }
         let made = recipes::edit(&self.ws, &req, progress, &mut |quote| {
             let mut output = std::io::stderr().lock();
@@ -1546,19 +1740,31 @@ impl Ctx {
                 .collect();
             tracks.push(json!({ "id": t.id, "kind": t.kind, "name": t.name, "muted": t.muted, "hidden": t.hidden, "items": items }));
         }
+        let covering = covering(&p);
+        for on in &covering {
+            let _ = writeln!(text, "  {}", on.line());
+        }
         let missing: Vec<&str> = veecut_engine::workspace::relink::missing(&p, &dir)
             .into_iter()
             .map(|a| a.id.as_str())
             .collect();
-        for a in &p.assets {
+        let offset = |id: &str| p.cameras.get(id).and_then(|camera| camera.offset);
+        let mut assets = json!(p.assets);
+        for (i, a) in p.assets.iter().enumerate() {
+            let camera = offset(&a.id).map(|offset| {
+                // In seconds to add to a moment of the talk for the same moment of this camera.
+                assets[i]["offset"] = json!(offset);
+                format!(" camera, offset {offset:+.2} s")
+            });
             let _ = writeln!(
                 text,
-                "  asset {}: {} ({:?}, {:?}, {:.1} s){}",
+                "  asset {}: {} ({:?}, {:?}, {:.1} s){}{}",
                 a.id,
                 a.path.display(),
                 a.kind,
                 a.role,
                 a.duration,
+                camera.unwrap_or_default(),
                 if missing.contains(&a.id.as_str()) {
                     " MISSING"
                 } else {
@@ -1618,10 +1824,11 @@ impl Ctx {
         let json = json!({
             "waiting": waiting,
             "project": rel(&self.ws, &dir), "name": p.name, "kind": p.kind, "canvas": p.canvas, "duration": p.duration(),
-            "look": p.look, "captions": p.captions, "audio": p.audio, "assets": p.assets, "tracks": tracks,
+            "look": p.look, "captions": p.captions, "audio": p.audio, "assets": assets, "tracks": tracks,
             "markers": p.markers, "drafts": drafts, "sections": sections, "finals": finals,
             "transcript": dir.join("transcript.json").is_file(), "missing": missing,
             "base_style": p.style.as_ref().map(|s| &s.name), "style_parts": style_parts,
+            "covering": covering,
         });
         Ok(Out::new(text, json))
     }
@@ -1680,7 +1887,16 @@ impl Ctx {
             return Ok(Out::new(text.clone(), json!({ "text": text })));
         }
         let t = first_words(&dir, &p)
-            .context("this project has no transcript; `veecut captions --rebuild` needs one too")?;
+            .context("this project has no transcript; `veecut captions --rebuild` makes one")?;
+        // Only a clip has less than its recording.
+        let whole = || (p.kind == VideoKind::Clips).then(|| recipes::whole(&dir, &t));
+        let (t, more) = match args.source {
+            true => (whole().flatten().unwrap_or(t), false),
+            false => {
+                let more = whole().flatten().is_some();
+                (t, more)
+            }
+        };
         if args.raw {
             return Ok(Out::new(
                 serde_json::to_string_pretty(&t)?,
@@ -1720,22 +1936,40 @@ impl Ctx {
                 "text": s.text
             }));
         }
+        if more {
+            text.push_str("This is the part the clip was made from. `veecut transcript --source` has the whole recording.\n");
+        }
         Ok(Out::new(
             text,
-            json!({ "asset": t.asset, "language": t.language, "sentences": rows }),
+            json!({ "asset": t.asset, "language": t.language, "sentences": rows, "more_recorded": more }),
         ))
     }
 
     pub fn transcript_search(&self, args: TranscriptSearchArgs) -> Result<Out> {
         let (dir, p) = self.project(&args.project)?;
         let transcript = project_transcript(&dir, &p)?;
+        if args.source {
+            let whole = recipes::whole(&dir, &transcript).unwrap_or(transcript);
+            return search_recording(&p, &whole, &args.phrase);
+        }
         let matches = transcript.find_phrase(&p, &args.phrase)?;
-        let near = if matches.is_empty() {
-            transcript.near_phrase(&p, &args.phrase)
-        } else {
-            Vec::new()
-        };
+        let (mut near, mut recorded) = (Vec::new(), Vec::new());
+        if matches.is_empty() {
+            near = transcript.near_phrase(&p, &args.phrase);
+            let whole = recipes::whole(&dir, &transcript);
+            let whole = whole.as_ref().unwrap_or(&transcript);
+            recorded = whole.find_in_recording(&args.phrase)?;
+        }
         let mut text = match (matches.len(), near.len()) {
+            (0, _) if !recorded.is_empty() => {
+                let at: Vec<String> = recorded.iter().map(|m| time(m.source_start)).collect();
+                format!(
+                    "Nobody says {:?} in this edit; the recording says it at {}. `veecut transcript-search {} --source` has the sentences.\n",
+                    args.phrase,
+                    at.join(", "),
+                    recipes::quoted(&args.phrase)
+                )
+            }
             (0, 0) => format!(
                 "Nobody says {:?} or anything like it in this edit.\n",
                 args.phrase
@@ -1772,7 +2006,10 @@ impl Ctx {
         }
         Ok(Out::new(
             text,
-            json!({ "phrase": args.phrase, "matches": matches, "near": near }),
+            json!({
+                "phrase": args.phrase, "matches": matches, "near": near,
+                "recording": recorded.iter().map(|m| in_recording(&[], m)).collect::<Vec<_>>(),
+            }),
         ))
     }
 
@@ -1787,8 +2024,9 @@ impl Ctx {
             .map_err(project_error)?;
         Ok(Out::new(
             format!(
-                "Cut phrase occurrence {}. Saved; `veecut undo` restores this change.",
-                cut.cut.occurrence
+                "Cut phrase occurrence {}. Saved; `veecut undo` restores this change.{}",
+                cut.cut.occurrence,
+                self.unnamed(&args.project, &dir)
             ),
             serde_json::to_value(&cut)?,
         ))
@@ -1810,7 +2048,11 @@ impl Ctx {
 
     /// Applies ops given as JSON text; MCP calls this directly, so it never reads files or stdin.
     pub(crate) fn apply_ops(&self, input: &str, project: &ProjectArg) -> Result<Out> {
-        let list = ops::parse_ops(input)?;
+        // Behind what went wrong, so that nobody has to guess a name.
+        let known = |error: anyhow::Error| {
+            anyhow!("{error:#}\n`veecut schema` lists every op with its fields.")
+        };
+        let list = ops::parse_ops(input).map_err(known)?;
         if list.is_empty() {
             bail!("no operations were given; `veecut schema` shows the available operations");
         }
@@ -1824,8 +2066,12 @@ impl Ctx {
                 } else {
                     asset_files(&dir, p)?
                 };
-                let done = ops::apply_all(p, &list)?;
+                let done = ops::apply_all(p, &list).map_err(known)?;
                 check_rights(&dir, &before.sources, &files, &list, p)?;
+                if p.canvas != before.canvas {
+                    // In another shape, a clip that follows somebody shows its whole picture again.
+                    *p = derive::let_go(&self.ws, &dir, p)?.0;
+                }
                 Ok((done, before, p.clone()))
             })
             .map_err(project_error)?;
@@ -1855,6 +2101,22 @@ impl Ctx {
                 None => writeln!(text, " The face leaves no room for it at this size."),
             };
         }
+        let covered_texts = graphics::covered_texts(&after, &touched);
+        for on in &covered_texts {
+            let _ = write!(
+                text,
+                "{} lies over {} ({:?}) from {} to {}.",
+                on.item,
+                on.over,
+                on.says,
+                time(on.start),
+                time(on.end)
+            );
+            let _ = match &on.fix {
+                Some(fix) => writeln!(text, " To move it off: {}", serde_json::to_string(fix)?),
+                None => writeln!(text, " Give them different times, or take one off."),
+            };
+        }
         let mut graphics = Graphics::new();
         graphics.load_project_fonts(&after, &dir);
         let news = graphics::caption_news(&mut graphics, &before, &after, 3);
@@ -1864,12 +2126,13 @@ impl Ctx {
         }
         let _ = write!(
             text,
-            "Saved. Studio previews the change; `veecut frame` checks a still."
+            "Saved. Studio previews the change; `veecut frame` checks a still.{}",
+            self.unnamed(project, &dir)
         );
         Ok(Out::new(
             text,
             json!({ "applied": done, "duration": duration, "changed": true,
-                "caption_layout": layout, "covered_faces": covered }),
+                "caption_layout": layout, "covered_faces": covered, "covered_texts": covered_texts }),
         ))
     }
 
@@ -1885,8 +2148,9 @@ impl Ctx {
         let word = if redo { "Redid" } else { "Undid" };
         Ok(Out::new(
             format!(
-                "{word} the last change; the project is {:.1} s long.",
-                p.duration()
+                "{word} the last change; the project is {:.1} s long.{}",
+                p.duration(),
+                self.unnamed(&args, &dir)
             ),
             json!({ "duration": p.duration() }),
         ))
@@ -2435,8 +2699,8 @@ impl Ctx {
                 }
                 let mut pages = captions::build_all(p, &transcripts);
                 let current = captions::current(p);
-                if pages.is_empty() && !current.is_empty() {
-                    bail!("no transcribed words play in this edit; the captions are unchanged");
+                if pages.is_empty() && (args.rebuild || !current.is_empty()) {
+                    bail!("nobody is heard in the parts this edit plays; the captions are unchanged");
                 }
                 let rows = captions::compare(current, &pages);
                 let count = |want: fn(captions::PageChange) -> bool| {
@@ -2825,12 +3089,18 @@ pub fn doctor(workspace: Option<&Path>) -> Result<Out> {
             "not inside one; run `veecut init`".into(),
         ),
     }
-    for line in transcribe::status() {
-        check(
-            "transcription",
-            !line.contains("missing") && !line.contains("not "),
-            line,
-        );
+    // The one that is ready first. While there is one, nobody has to set up the other.
+    let ready = |line: &String| !line.contains("missing") && !line.contains("not ");
+    let (listens, others): (Vec<_>, Vec<_>) = transcribe::status().into_iter().partition(ready);
+    let choice = !listens.is_empty();
+    for line in listens {
+        check("transcription", true, line);
+    }
+    for line in others {
+        match choice {
+            true => check("transcription", true, format!("{line} (not needed)")),
+            false => check("transcription", false, line),
+        }
     }
     match skills::load_catalog() {
         Ok(Some(c)) => check(
@@ -3793,6 +4063,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn status_tells_how_far_apart_the_cameras_started() {
+        let (_temp, ctx, dir) = speech_project();
+        let file = dir.join(PROJECT_FILE);
+        let mut project = Project::load(&file).unwrap();
+        let id = project.assets[0].id.clone();
+        let camera = veecut_engine::project::Camera {
+            offset: Some(-1.3),
+            ..Default::default()
+        };
+        project.cameras.insert(id, camera);
+        project.save(&file).unwrap();
+        let status = ctx.status(ProjectArg::default()).unwrap();
+        assert_eq!(status.json["assets"][0]["offset"], json!(-1.3));
+        assert!(status.text.contains("offset -1.30 s"), "{}", status.text);
+    }
+
+    #[test]
     fn damaged_default_project_reports_recovery_without_selecting_another_project() {
         let Some((_temp, ctx, dir)) = sample_project() else {
             return;
@@ -4128,6 +4415,127 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn status_names_pictures_that_hide_others() {
+        let (_temp, ctx, dir) = speech_project();
+        let file = dir.join(PROJECT_FILE);
+        let mut project = Project::load(&file).unwrap();
+        for id in ["one", "two"] {
+            project.assets.push(
+                serde_json::from_value(json!({
+                    "id": id, "path": format!("{id}.png"), "kind": "image", "role": "image",
+                    "duration": 0.0, "width": 1080, "height": 1920, "fps": 0.0, "has_audio": false
+                }))
+                .unwrap(),
+            );
+        }
+        let ops = |ops: Value| serde_json::from_value::<Vec<Op>>(ops).unwrap();
+        let picture = |asset: &str, start: f64, more: Value| {
+            let mut op = json!({"op": "add_clip", "asset": asset, "track": "broll", "start": start,
+                "duration": 1.0});
+            let fields = op.as_object_mut().unwrap();
+            fields.extend(more.as_object().unwrap().clone());
+            op
+        };
+        // B-roll over the speaker is what B-roll is for.
+        let over = ops(json!([picture("one", 1.0, json!({}))]));
+        ops::apply_all(&mut project, &over).unwrap();
+        project.save(&file).unwrap();
+        let status = ctx.status(ProjectArg::default()).unwrap();
+        assert_eq!(status.json["covering"], json!([]));
+
+        let more = ops(json!([
+            {"op": "add_clip", "asset": "two", "track": "main", "duration": 6.0},
+            picture("one", 11.0, json!({})),
+            picture("one", 12.0, json!({})),
+            picture("one", 14.0, json!({"frame": {"x": 0.1, "y": 0.1, "w": 0.3, "h": 0.2}}))
+        ]));
+        ops::apply_all(&mut project, &more).unwrap();
+        project.save(&file).unwrap();
+        let status = ctx.status(ProjectArg::default()).unwrap();
+        let covering = &status.json["covering"];
+        assert_eq!(covering.as_array().unwrap().len(), 1, "{covering}");
+        assert_eq!(covering[0]["files"], json!(["one.png"]));
+        assert_eq!(covering[0]["items"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            (&covering[0]["from"], &covering[0]["to"]),
+            (&json!(11.0), &json!(13.0))
+        );
+        assert!(status.text.contains("2 pictures on "), "{}", status.text);
+    }
+
+    /// A clip of a long recording: what was said outside of it is found all the same.
+    #[test]
+    fn a_clip_can_be_searched_beyond_what_it_plays() {
+        let (_temp, ctx, dir) = speech_project();
+        let whole = Transcript::load(&dir.join("transcript.json")).unwrap();
+        whole
+            .save(&ctx.ws.projects().join(".sources/abc/transcript.json"))
+            .unwrap();
+        let mut own = whole.clone();
+        own.words.truncate(3);
+        own.save(&dir.join("transcript.json")).unwrap();
+        let file = dir.join(PROJECT_FILE);
+        let mut project = Project::load(&file).unwrap();
+        project.kind = VideoKind::Clips;
+        project.tracks[0].items[0].duration = 3.0;
+        project.tracks[0].items[0].clip_mut().unwrap().src_in = 1.0;
+        project.save(&file).unwrap();
+
+        let search = |phrase: &str, source: bool| {
+            let found = ctx.transcript_search(TranscriptSearchArgs {
+                phrase: phrase.into(),
+                source,
+                ..Default::default()
+            });
+            found.unwrap()
+        };
+        let end = search("end", false);
+        assert!(
+            end.text
+                .contains("in this edit; the recording says it at 0:08.0"),
+            "{}",
+            end.text
+        );
+        assert_eq!(end.json["matches"], json!([]));
+        assert_eq!(end.json["recording"][0]["source_start"], 8.0);
+        let hello = search("hello there", true);
+        let found = hello.json["matches"].as_array().unwrap();
+        assert_eq!(found.len(), 2, "{}", hello.text);
+        assert_eq!(
+            (&found[0]["timeline"], &found[1]["timeline"]),
+            (&json!(0.123), &json!(null))
+        );
+        assert!(search("rockets", true).text.starts_with("Nobody says"));
+        let words = |source| {
+            let read = ctx.transcript(TranscriptArgs {
+                source,
+                ..Default::default()
+            });
+            let read = read.unwrap().json;
+            (
+                read["sentences"].as_array().unwrap().len(),
+                read["more_recorded"].clone(),
+            )
+        };
+        assert_eq!(words(false), (2, json!(true)));
+        assert_eq!(words(true), (4, json!(false)));
+
+        // The part that is dragged in later has its captions at once.
+        let more = json!([{"op": "add_clip", "asset": "speech", "src_in": 5.0, "duration": 4.0}]);
+        ctx.apply_ops(&more.to_string(), &Default::default())
+            .unwrap();
+        ctx.captions(CaptionsArgs {
+            rebuild: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let project = Project::load(&file).unwrap();
+        let captions = captions::to_srt(&project);
+        assert!(captions.contains("End"), "{captions}");
+        assert!(search("end", false).json["matches"][0]["timeline_start"].is_number());
+    }
+
+    #[test]
     fn status_before_the_first_edit_says_how_to_start() {
         let temp = tempfile::tempdir().unwrap();
         let ctx = Ctx {
@@ -4151,6 +4559,72 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_vlog_without_a_song_is_cut_to_music_that_veecut_makes() {
+        if media::ffprobe().is_err() {
+            return;
+        }
+        let (_temp, ctx, _dir) = speech_project();
+        std::fs::create_dir_all(ctx.ws.inbox()).unwrap();
+        for n in 0..12 {
+            image::RgbImage::from_pixel(64, 36, image::Rgb([20 * n, 90, 200]))
+                .save(ctx.ws.inbox().join(format!("{n:02}.png")))
+                .unwrap();
+        }
+        let edit = |kind: &str, music: Option<&str>, copy: Option<&str>| {
+            let made = ctx.edit(
+                EditArgs {
+                    files: (0..12).map(|n| format!("{n:02}.png").into()).collect(),
+                    kind: Some(kind.into()),
+                    music: music.map(Into::into),
+                    copy: copy.map(Into::into),
+                    no_render: true,
+                    ..Default::default()
+                },
+                &mut |_| {},
+            );
+            let made = made.unwrap_or_else(|error| panic!("{kind} {music:?}: {error:#}"));
+            let slug = made.json["project_slugs"][0].as_str().unwrap().to_owned();
+            let dir = ctx.ws.projects().join(slug);
+            (Project::load(&dir.join(PROJECT_FILE)).unwrap(), dir)
+        };
+        for (music, file) in [(None, "music-beat-"), (Some("calm"), "music-pads-")] {
+            let (project, dir) = edit("vlog", music, None);
+            let song = recipes::music(&project).unwrap();
+            assert!(
+                song.path.to_string_lossy().contains(file),
+                "{:?}",
+                song.path
+            );
+            // Every picture is seen, and the music fades out with the last one.
+            assert_eq!(project.main().items.len(), 12);
+            let playing = project.tracks.iter().flat_map(|track| &track.items);
+            let mut playing =
+                playing.filter(|item| item.clip().is_some_and(|c| c.asset == song.id));
+            let bed = playing.next().unwrap();
+            assert!((bed.end() - project.main().items[11].end()).abs() < 0.05);
+            assert!(bed.clip().unwrap().fade_out > 0.0);
+            let beats = derive::beats(&ctx.ws, &project.asset_path(&dir, song)).unwrap();
+            for cut in project
+                .main()
+                .items
+                .iter()
+                .skip(1)
+                .filter(|item| item.clip().is_some_and(|clip| clip.transition.is_none()))
+            {
+                let off = beats.beats.iter().map(|beat| (beat - cut.start).abs());
+                assert!(off.fold(1.0, f64::min) < 0.05, "a cut at {}", cut.start);
+            }
+        }
+        let (promo, _) = edit("promo", None, Some("Sun\\nSea\\nJoin us"));
+        assert!(recipes::music(&promo).is_some());
+        assert!(
+            (15.0..40.0).contains(&promo.duration()),
+            "{}",
+            promo.duration()
+        );
+    }
+
+    #[test]
     fn an_edit_that_misses_something_gives_the_command_that_works() {
         if media::ffprobe().is_err() {
             return;
@@ -4165,26 +4639,31 @@ pub(crate) mod tests {
             let error = ctx.edit(args, &mut |_| {}).err().unwrap();
             format!("{error:#}")
         };
-        let vlog = || EditArgs {
-            files: vec!["our trip".into()],
-            kind: Some("promo".into()),
+        let film = |files: &[&str]| EditArgs {
+            files: files.iter().map(PathBuf::from).collect(),
+            kind: Some("music-video".into()),
+            copy: Some("Sun\\nSea".into()),
             no_render: true,
             ..Default::default()
         };
-        let error = ask(vlog());
         // Both things at once, with made-up names while there is nothing to use.
+        std::fs::rename(&trip, ctx.ws.root.join("our trip")).unwrap();
+        for waiting in ctx.ws.waiting().unwrap() {
+            std::fs::remove_file(waiting).unwrap();
+        }
+        let error = ask(film(&[]));
         assert!(
-            error.contains("music") && error.contains("the lines it shows"),
+            error.contains("music, which it is cut to") && error.contains("videos or pictures"),
             "{error}"
         );
-        let [trip, lines, own] =
-            ["our trip", r"Line one\nLine two", r"Sun\nSea"].map(recipes::quoted);
+        let own = recipes::quoted(r"Sun\nSea");
         assert!(
             error.ends_with(&format!(
-                "For example: veecut edit {trip} --kind promo --no-render --music song.mp3 --copy {lines}"
+                "For example: veecut edit clip1.mp4 clip2.mp4 --kind music-video --copy {own} --no-render --music song.mp3"
             )),
             "{error}"
         );
+        let trip = recipes::quoted("our trip");
         // A song in the inbox makes it a command that runs as it is.
         let song = ctx.ws.inbox().join("song.wav");
         let made = std::process::Command::new(media::ffmpeg().unwrap())
@@ -4193,13 +4672,10 @@ pub(crate) mod tests {
             .status()
             .unwrap();
         assert!(made.success());
-        let error = ask(EditArgs {
-            copy: Some("Sun\\nSea".into()),
-            ..vlog()
-        });
+        let error = ask(film(&["our trip"]));
         assert!(
             error.ends_with(&format!(
-                "This works: veecut edit {trip} --kind promo --copy {own} --no-render --music inbox/song.wav"
+                "This works: veecut edit {trip} --kind music-video --copy {own} --no-render --music inbox/song.wav"
             )),
             "{error}"
         );
@@ -4274,6 +4750,56 @@ pub(crate) mod tests {
         );
         let fix = on_face.json["covered_faces"][0]["fix"].clone();
         assert_eq!(run(json!([fix])).json["covered_faces"], json!([]));
+
+        // So is one on another title.
+        let words = |start: f64| {
+            let op = json!({"op": "add_text", "text": "Buy *now*", "preset": "title",
+                "position": {"x": 0.5, "y": 0.9}, "start": start, "duration": 1.0});
+            run(json!([op]))
+        };
+        assert_eq!(words(6.0).json["covered_texts"], json!([]));
+        let again = words(6.5);
+        assert!(
+            again
+                .text
+                .contains("lies over text-3 (\"Buy now\") from 0:06.5"),
+            "{}",
+            again.text
+        );
+        let fix = again.json["covered_texts"][0]["fix"].clone();
+        assert_eq!(run(json!([fix])).json["covered_texts"], json!([]));
+    }
+
+    #[test]
+    fn a_change_without_a_name_says_which_of_several_projects_it_was() {
+        let (_temp, ctx, dir) = speech_project();
+        let quieter = |volume: f64, project: ProjectArg| {
+            let op = json!({"op": "patch", "item": "clip-1", "patch": {"volume": volume}});
+            ctx.apply_ops(&op.to_string(), &project).unwrap().text
+        };
+        assert!(!quieter(0.5, ProjectArg::default()).contains("my-edit"));
+        ctx.ws.copy_project(&dir, "Other").unwrap();
+        let said = quieter(0.6, ProjectArg::default());
+        let changed = ctx.ws.resolve_project(None).unwrap();
+        let slug = changed.file_name().unwrap().to_str().unwrap();
+        assert!(said.contains(&format!("This was {slug}")), "{said}");
+        let named = ProjectArg {
+            project: Some("my-edit".into()),
+        };
+        assert!(!quieter(0.7, named).contains("This was"));
+    }
+
+    #[test]
+    fn a_wrong_op_says_where_the_right_ones_are() {
+        let (_temp, ctx, _dir) = speech_project();
+        for wrong in [
+            json!([{"op": "set_caption_style", "size": 0.06}]),
+            json!([{"op": "patch", "item": "clip-1", "patch": {"loudness": 2}}]),
+        ] {
+            let error = ctx.apply_ops(&wrong.to_string(), &Default::default());
+            let error = format!("{:#}", error.err().unwrap());
+            assert!(error.contains("`veecut schema`"), "{error}");
+        }
     }
 
     #[test]
@@ -4665,7 +5191,7 @@ pub(crate) mod tests {
             &agent::efforts(AgentKind::Claude, None),
             None,
         );
-        assert!(claude.starts_with("Claude Code (claude)\n  models:\n"));
+        assert!(claude.starts_with("Claude (claude)\n  models:\n"));
         assert!(claude.contains(agent::ULTRACODE), "{claude}");
         let gemini = describe_models(
             AgentKind::Gemini,
@@ -4777,7 +5303,7 @@ pub(crate) mod tests {
         let after = agent::Unavailable {
             agent: AgentKind::Claude,
             kind: agent::FailureKind::Limit,
-            message: "Claude Code has hit a usage or rate limit.".into(),
+            message: "Claude has hit a usage or rate limit.".into(),
         };
         let document = agent_json(
             AgentKind::Codex,
@@ -4795,7 +5321,7 @@ pub(crate) mod tests {
                     "from": "claude",
                     "to": "codex",
                     "kind": "limit",
-                    "message": "Claude Code has hit a usage or rate limit.",
+                    "message": "Claude has hit a usage or rate limit.",
                 }],
                 "usage": { "seconds": 3.0 },
             })

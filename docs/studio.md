@@ -8,11 +8,11 @@ On this page: [make a first cut](#make-a-first-cut) · [the window](#the-window)
 
 ![The first screen, with the ten kinds of video](images/start.png)
 
-1. Put what you have in the box: a recording, a folder of clips with a song, pictures or a text file. You can also paste a script, or type what you want, such as "make a vlog of our trip". English, Filipino and Taglish work. The clock has your recent recordings. Nothing recorded yet? Press **Try the sample**. It needs no download and no internet.
-2. VeeCut works out the [kind of video](recipes.md) and asks for what is missing. Click the kind to change it. The sliders icon has the shape, style, pace, language and name.
+1. Put what you have in the box: a recording, a folder of clips with a song, pictures or a text file. You can also paste a script, or type what you want, such as "make a vlog of our trip". English, Filipino and Taglish work. A vlog or a promo needs no song: VeeCut makes the music, and the tile with the note changes it. The clock has your recent recordings. Nothing recorded yet? Press **Try the sample**. It needs no download and no internet.
+2. VeeCut works out the [kind of video](recipes.md) and asks for what is missing. Click the kind to change it. The sliders icon has the ratio, style, pace, language, voice and name.
 3. Press **Make a first cut**. The draft opens on the timeline. **Edit by hand** opens your files uncut, and **Start empty** opens an empty timeline.
 
-A voice on your computer reads a pasted script aloud. Press its name in the box to hear the others. VeeCut says how large a download is and asks first. No pictures? **Find free ones** searches [free sources](recipes.md#found-footage-and-rights) for words of your script. Without pictures, the captions carry the video.
+A voice on your computer reads a pasted script aloud. Press its name in the box to hear the others. VeeCut says how large a download is and asks first. No pictures? **Find free ones** searches [free sources](recipes.md#found-footage-and-rights) for words of your script. Without pictures, the captions carry the video on a moving background, and **Find pictures** can still look for some later.
 
 VeeCut never moves or changes your files. If it hears the wrong language, choose the right one under the sliders icon and it remembers. Anything else you asked for waits in the prompt box of the editor until you press Enter.
 
@@ -25,10 +25,10 @@ To make a second version, such as a wide one, point at a project on the first sc
 ![An edit in VeeCut Studio](images/studio.png)
 
 - **Left:** what you can add. The plus on a card puts it at the playhead, and you can drag it to the picture or the timeline.
-- **Middle:** your video, with the prompt box under it. Click the clock to type a time. F shows the video full screen, and G shows where apps cover the edges.
+- **Middle:** your video, with the prompt box under it. The menu with the ratio makes it tall, wide or square. Click the clock to type a time. F shows the video full screen, and G shows where apps cover the edges.
 - **Right:** settings for what you selected, or for the whole project when nothing is selected. Select several things to change them together. Double-click a slider to reset it.
 - **Bottom:** the tools and the timeline. Point at an icon for its name and key. The three dots have the rest.
-- **Top:** the project's name, with a menu to rename it, open its folder or go back to an earlier version. The gear has text size, less motion, connections and skills.
+- **Top:** the project's name, with a menu to rename it, open its folder or go back to an earlier version. The gear has text size, less motion, connections and styles.
 
 Drag the space between the cards to resize them. The editor saves as you work, and VeeCut keeps the last 50 saves of a project, yours and your agent's.
 
@@ -38,7 +38,7 @@ Press Cmd+K and type, in English or Taglish: "cut the pauses and add captions", 
 
 ![Typing a request in Taglish, then comparing the edit before and after](images/prompt.gif)
 
-- **Free, on your computer.** VeeCut does common edits itself, without an agent and without sending anything. Type `/` to see all of them. The box also suggests next steps for this edit.
+- **Free, on your computer.** VeeCut does common edits itself, without an agent and without sending anything. Type `/` to see all of them. The box also suggests next steps for this edit, or for what you selected. If VeeCut can't do exactly what you typed, it offers the closest edits.
 - **With an agent.** Everything else goes to the AI agent you connected. If you have none, the box says so and nothing is sent. [Work with a coding agent](agents.md) explains how to connect one and what it gets.
 - **Point at it.** Select something before you type, and the request is about that. Or type `@` and pick a clip, a caption or a file. Or press P and circle a spot. The circled picture stays on your computer unless you share it.
 - **Speak it.** The microphone writes down what you say, on your computer, so you can read it before you send it.
@@ -69,7 +69,7 @@ Right-click anything to see what you can do with it. **Replace** puts another fi
 
 A first cut of someone talking has captions already. For an edit you made by hand, press **Add captions** in the Captions tab. VeeCut listens and writes what is said, and you can go on editing meanwhile.
 
-- **Styles** shows your own words in each look. One click changes all captions. Select a caption for its font, colors, size and place. **Auto** keeps captions clear of faces. **Upper**, **Middle** and **Lower** leave them where you say.
+- **Styles** shows your own words in thirteen looks. One click changes all captions. They keep one size through the video and have an outline instead of a box, so they read on any picture. Select a caption for its font, colors, size and place. **Auto** keeps captions clear of faces. **Upper**, **Middle** and **Lower** leave them where you say.
 - **Words** is everything that is said, as text. Drag over some words and press **Cut**: they leave the picture, the sound and the captions. Click a pause to cut it, or cut all of them with one button. **Fix** corrects a misheard word everywhere.
 - **Lines** is the captions as a list. Type over one. Enter splits it, and Backspace at its start joins it to the one before.
 - **The three dots** import and save subtitle files (`.srt` and `.vtt`), listen again, or remove the captions. **Translate** writes a request for your agent, which you can read before you send it.
@@ -84,7 +84,7 @@ After a first cut, VeeCut knows where the face is and keeps captions, titles and
 
 Click anything in the **Audio** tab to hear it. Its plus adds it.
 
-- **Music** has your own songs, music that comes with VeeCut, and a search for free music. It plays under the whole edit and gets quieter while someone speaks; how much is under **Sound** at the right. **Cut to the beat** moves your cuts onto the nearest beats. Songs in `my-sounds/music` are there in every project.
+- **Music** has your own songs, five that VeeCut makes itself, and a search for free music, with a button for chill, happy, epic, lofi and sad. It plays under the whole edit and gets quieter while someone speaks; how much is under **Sound** at the right. **Cut to the beat** moves your cuts onto the nearest beats. Songs in `my-sounds/music` are there in every project.
 - **Sounds** has whooshes, pops, clicks and more. Type to search, also online.
 - **AI voice** reads what you type in English, Filipino, Taglish and seven more languages. Hear a voice before you choose it. The first use needs a download, 68 MB for the English voices and 2.0 GB for the others, and then they work offline. Your own words come along as captions. **Add my voice** makes one from twenty seconds of you reading.
 - **Record**, also the red dot over the timeline, counts to three, then records you while the video plays. **Keep** puts it on the timeline, **Again** starts over. Without headphones, leave **Hear the video** off.
@@ -96,16 +96,16 @@ Music and sounds from the web say Free, Credit or Check. For Credit, VeeCut keep
 Point at a card to see it move. Click it to put it in the video.
 
 - **Text** goes in at the playhead, clear of the face, ready for you to type. Click another card right after to change the style. **Save this style**, under **Mine**, keeps a look you made for every project.
-- **Effects** go on the whole picture for three seconds, or on what you selected. Click a lit card to take it off.
+- **Effects** go on the whole picture for three seconds, or on the clip, title or sticker you selected. Click a lit card to take it off.
 - **Transitions** go on the nearest cut. Set the length, or put one on every cut.
 - **Stickers** land beside the face with a small pop. Search in English or Tagalog, such as `puso` or `pera`. A selected sticker can pulse, float or wiggle. **Mine** keeps your own pictures, such as a logo.
-- **Looks** has color filters, also from your own `.cube` files, and styles that change the captions, colors and sounds together. **Save this look** keeps yours under **Mine**. **Adjust** changes the colors of the whole video. [Styles and skills](styles.md) has more, also from other people.
+- **Looks** has color filters, also from your own `.cube` files, and styles that change the captions, colors and sounds together. **Save this style** keeps yours under **Mine**. **Adjust** changes the colors of the whole video. [Styles and skills](styles.md) has more, also from other people.
 
 ## Settings of a clip
 
 Select a clip to see its settings at the right. With nothing selected they are for the whole video.
 
-- **Video:** size, place, crop and mirror. **Whole** shows the full picture, and **Canvas** fills the room around it with a blur, a color, a gradient or a picture. **Shape** cuts it to a circle, a heart or a star.
+- **Video:** size, place, crop and mirror. **Whole** shows the full picture, and **Canvas** fills the room around it with a blur, a color, a gradient or a picture. **Mask** cuts it to a circle, a heart or a star.
 - **Background**, under Video, is for what is behind a person: blur it, remove it, or put words behind them. **Smooth skin** is right below. Cutting out a person for the first time downloads a 26 MB model. VeeCut says how long is left, and you can go on editing. For a green screen, click its color on the footage.
 - **Speed:** from a quarter to four times, a curve, or backwards. The voice keeps its pitch.
 - **Audio:** volume, fades, **Clean voice** and voice effects such as robot or phone. A clip over the main video is silent until you turn on **Play its sound**.
@@ -131,7 +131,7 @@ Press **Export** or Cmd+E, choose where the video goes, and press **Export** aga
 - **TikTok and Reels**, **YouTube**, **Feed** and **Square** show your video in each shape. Only the exported copy changes.
 - **Best 1080p** is right for posting. **Quick draft** is for checking. **Sharp 4K** makes a larger file and takes longest.
 - **Sound** saves only an `.mp3`, `.m4a` or `.wav`. **Captions file** saves an `.srt` or `.vtt` for YouTube. **Cover picture** saves the moment you see.
-- What is left to check stands above the button. If the rights of found footage are not clear, Export waits until you allow it or take it out.
+- What is left to check stands above the button, and VeeCut repairs some of it there: **Show all of it** brings back a picture that is cut off at the sides. If the rights of found footage are not clear, Export waits until you allow it or take it out.
 
 You can keep editing while it works. When it is done, **Play** it, **Show in folder**, or **Copy** the file and paste it in a chat. Videos go to the `outbox` folder. VeeCut checks each one for its size, length, loudness and black frames.
 
@@ -236,13 +236,13 @@ They take effect only with `VEECUT_STUDIO_SHOTS` set. With a tab, a window or an
 | `VEECUT_STUDIO_DIALOG=rebuild` | Reviews caption pages without applying them |
 | `VEECUT_STUDIO_DIALOG=compare` | Shows the newest request with saved before and after edits |
 | `VEECUT_STUDIO_DIALOG=review\|failed` | Shows the draft or request review reached from Export |
-| `VEECUT_STUDIO_DIALOG=mix` | Opens Save this look without saving anything |
+| `VEECUT_STUDIO_DIALOG=mix` | Opens Save this style without saving anything |
 | `VEECUT_STUDIO_DIALOG=export` | Opens Export. `VEECUT_STUDIO_CLICK=Export` then starts it, `VEECUT_STUDIO_HOVER=Stop` waits for the first picture and `VEECUT_STUDIO_HOVER=Copy` for a short video to finish. Set `VEECUT_STUDIO_EXPORT_ASPECT` to `9:16`, `16:9`, `4:5` or `1:1` to preview a preset. |
 | `VEECUT_STUDIO_DIALOG=section\|section-note` | Shows Only a part around `VEECUT_STUDIO_AT` without writing a video, or an unsent request about it |
 | `VEECUT_STUDIO_DIALOG=exports` | Shows this project's earlier videos without opening a player |
 | `VEECUT_STUDIO_DIALOG=handoff` | Saves `outbox/handoff.fcpxml` for another editor and shows what it says |
 | `VEECUT_STUDIO_DIALOG=kit\|kit-open\|kit-dialog` | Shows every part of the interface: at rest, with a menu and a popover open, or behind a dialog |
-| `VEECUT_STUDIO_SKILLS=1` | Opens the Skills window |
+| `VEECUT_STUDIO_SKILLS=1` | Opens the Styles window |
 | `VEECUT_STUDIO_ERROR=<message>` | Shows an error |
 | `VEECUT_STUDIO_RELINK=<folder>` | Looks for missing media in that folder first |
 | `VEECUT_STUDIO_DROP=<path>` | Hovers these files (several separated like `PATH`) over `VEECUT_STUDIO_DROP_ZONE=timeline\|picture\|files\|window` and saves `00-hover.png`, then drops them there and saves `01-dropped.png` |

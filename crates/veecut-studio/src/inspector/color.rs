@@ -1,4 +1,4 @@
-//! The colour of one clip: a filter, its own adjustments, a `.cube` file, and the treatments
+//! The colour of one clip: a filter, its own adjustments, a `.cube` file, and the moods
 //! documentaries use.
 use super::*;
 use pictures::Footage;
@@ -14,7 +14,7 @@ pub(super) fn form(ui: &mut Ui, state: &mut Inspector, scene: &Scene, item: &mut
     changed |= section(ui, "Filter", clip.filter.is_some(), |ui| {
         filter(ui, state, scene.project, &mut clip.filter, own)
     });
-    changed |= section(ui, "Treatment", clip.grade.is_some(), |ui| {
+    changed |= section(ui, "Mood", clip.grade.is_some(), |ui| {
         grade(ui, &mut clip.grade, height)
     });
     changed
@@ -85,8 +85,8 @@ pub(super) fn filter(
                 chosen = Some(Some(look));
             }
         } else {
-            let card = kit::Card::new("LUT file")
-                .detail("A .cube file")
+            let card = kit::Card::new("Color file")
+                .detail("A .cube file from another program or a pack")
                 .without_plus();
             let card = card.show(ui, |ui, rect| backdrop::icon(ui, rect, Icon::FOLDER_PLUS));
             if card.card.clicked() {

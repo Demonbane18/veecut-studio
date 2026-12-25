@@ -211,7 +211,9 @@ impl Studio {
                             })
                             .collect()
                     })
-                    .map_err(|error| format!("waveform for {}: {error:#}", path.display()));
+                    .map_err(|error| {
+                        format!("Could not read the sound of {}: {error:#}", filename(&path))
+                    });
                 if wave_results.send((epoch, id, result)).is_err() {
                     break;
                 }
@@ -219,7 +221,7 @@ impl Studio {
             }
         });
         let projects = if opts.project.is_none() {
-            project_cards(&workspace)?
+            project_cards(&workspace, &HashSet::new())?
         } else {
             Vec::new()
         };
@@ -337,7 +339,7 @@ impl Studio {
     }
 
     fn refresh_projects(&mut self) {
-        match project_cards(&self.workspace) {
+        match project_cards(&self.workspace, &self.new_projects) {
             Ok(cards) => self.projects = cards,
             Err(error) => self.notice(format!("Could not list projects: {error:#}")),
         }
@@ -744,6 +746,7 @@ impl Studio {
         }
         self.poll_browser(ctx);
         while let Some((id, pictures)) = self.strips.next(self.epoch, ctx) {
+            self.timeline.cards.remove(&id);
             self.timeline.pictures.insert(id, pictures);
         }
         while let Some((id, beats)) = self.songs.next(self.epoch) {
@@ -792,7 +795,7 @@ impl Studio {
                         .as_ref()
                         .is_some_and(|(_, names)| !names.is_empty())
                     {
-                        self.notice(error);
+                        self.notice(format!("Could not show the video: {error}"));
                     }
                 }
                 _ => {}
@@ -960,6 +963,21 @@ impl Studio {
         } else {
             captions.marked(self.browse.tab)
         };
+        for id in self.strips.waiting(self.epoch) {
+            if !self.timeline.cards.contains_key(id)
+                && let Some(asset) = doc.project.asset(id)
+                && let Some(card) = self.services.file_preview(
+                    ui,
+                    ui.max_rect(),
+                    &self.workspace,
+                    self.epoch,
+                    doc.dir(),
+                    asset,
+                )
+            {
+                self.timeline.cards.insert(id.to_owned(), card);
+            }
+        }
         let changes = self.timeline.show(
             ui,
             &doc.project,

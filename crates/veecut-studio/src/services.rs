@@ -976,8 +976,12 @@ impl Services {
                         .as_ref()
                         .and_then(|look| look.pack.as_ref()?.name.clone())
                         .unwrap_or_else(|| style_title(&name));
-                    skills::new_skill(&ws, &name, &description, look.map(|look| *look))
-                        .map(|_| (format!("Saved {title}. Find it in Looks."), vec![name]))
+                    skills::new_skill(&ws, &name, &description, look.map(|look| *look)).map(|_| {
+                        (
+                            format!("Saved {title}. Find it in Looks, under Styles."),
+                            vec![name],
+                        )
+                    })
                 }
                 SkillJob::Sync => skills::sync().map(|_| Default::default()),
                 SkillJob::Refresh => Ok(Default::default()),
@@ -2002,7 +2006,7 @@ mod tests {
         assert!(!transcript.rendering);
         assert_eq!(
             transcript.log.back().unwrap(),
-            "Claude Code could not run: Out of quota. Continuing with Codex."
+            "Claude could not run: Out of quota. Continuing with Codex."
         );
         let usage = Usage {
             cost_usd: Some(0.02),
@@ -2015,7 +2019,7 @@ mod tests {
         assert_eq!(done.model, codex);
         assert_eq!(
             done.message.as_deref(),
-            Some("Claude Code hit its limit. Ran with Codex.")
+            Some("Claude hit its limit. Ran with Codex.")
         );
         assert!(!done.unavailable && !done.stopped);
 
@@ -2028,7 +2032,7 @@ mod tests {
         );
         assert_eq!(
             stopped.message.as_deref(),
-            Some("Claude Code hit its limit. Ran with Codex. Agent stopped.")
+            Some("Claude hit its limit. Ran with Codex. Agent stopped.")
         );
 
         // Codex could not work either: the row takes Codex and its own error, after the switch.
@@ -2049,7 +2053,7 @@ mod tests {
         assert_eq!(failed.model, codex);
         assert_eq!(
             failed.message.as_deref(),
-            Some("Claude Code hit its limit. Codex is not signed in.")
+            Some("Claude hit its limit. Codex is not signed in.")
         );
         assert!(failed.unavailable && !failed.stopped);
 

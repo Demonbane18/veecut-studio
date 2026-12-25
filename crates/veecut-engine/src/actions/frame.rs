@@ -15,8 +15,7 @@ use crate::project::{
     AssetKind, AssetRole, Backdrop, Canvas, Clip, Color, Fit, Item, Point, Project, Rect,
 };
 
-/// How soft the picture gets that fills the sides, 0 to 1.
-pub(super) const SOFT: f32 = 0.6;
+pub(super) use crate::recipes::SOFT;
 
 /// Width over height of what a clip shows of its file, in pixels.
 fn shape(p: &Project, clip: &Clip) -> Option<f32> {

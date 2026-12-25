@@ -1,8 +1,13 @@
 //! The row over the prompt box: what is being done and how far it is, then what came of it with
 //! the way back, or why it did not work and what helps.
-use veecut_engine::agent::AgentKind;
+use veecut_engine::{
+    actions::{Download, Model},
+    agent::AgentKind,
+    speak::size,
+};
 
 use super::super::*;
+use super::list::{Choice, Pick};
 use crate::{
     icons::{self, Icon},
     kit,
@@ -32,9 +37,9 @@ pub(in crate::app) enum Says {
     Failed(u64),
     /// Taking this request back takes later edits with it: how many, when anybody knows.
     GoBack(u64, Option<usize>),
-    /// This request needs a speech model first, of so many bytes.
-    Model(u64, u64),
-    /// Dictation needs it.
+    /// This request needs these models first.
+    Model(u64, Vec<Download>),
+    /// Dictation needs a speech model of so many bytes.
     VoiceModel(u64),
     /// Nobody here can do what was typed.
     NeedsAgent,
@@ -71,6 +76,8 @@ pub(super) enum Act {
     Download,
     NotNow,
     Do(Vec<Step>),
+    /// The closest to what was typed.
+    Pick(Pick),
     WhatWorks,
     Connect,
     AskAgent(u64, AgentKind),
@@ -102,9 +109,31 @@ impl Words {
     }
 }
 
-/// "574 MB"
-pub(super) fn megabytes(bytes: u64) -> String {
-    format!("{} MB", bytes / 1_000_000)
+/// What a request needs before it can run, and what that is for. `what`: "Captions need".
+fn needs(what: &str, first: &[Download]) -> Words {
+    let (title, does) = match first {
+        [one] => match &one.model {
+            Model::Speech => (
+                format!("{what} a speech model"),
+                "It listens on this computer.",
+            ),
+            Model::Cutout => (
+                format!("{what} a cut-out model"),
+                "It finds people on this computer.",
+            ),
+            Model::Voice(name) => (
+                format!("{what} the voice {name}"),
+                "It speaks on this computer.",
+            ),
+        },
+        several => (
+            format!("{what} {} models", several.len()),
+            "They work on this computer.",
+        ),
+    };
+    let bytes = first.iter().map(|need| need.bytes).sum();
+    Words::new(Icon::DOWNLOAD_SIMPLE, theme::ACCENT, title)
+        .detail(format!("{}, once. {does}", size(bytes)))
 }
 
 fn short(words: &str, most: usize) -> String {
@@ -118,6 +147,7 @@ fn short(words: &str, most: usize) -> String {
 
 /// What an engine message says first, as a sentence without its trail of causes.
 fn reason(message: &str) -> String {
+    let message = toasts::plain(message);
     let first = message.lines().next().unwrap_or_default().trim();
     let mut letters = first.chars();
     letters
@@ -153,7 +183,9 @@ impl Studio {
             self.row()?,
             Row::Agent | Row::VeeCut | Row::Did | Row::Busy | Row::Waiting
         );
-        Some(if self.ask.narrow && !simple {
+        // The closest to what was typed goes under the words.
+        let near = matches!(self.row()?, Row::NeedsAgent) && !self.near().is_empty();
+        Some(if self.ask.narrow && !simple || near {
             TALL
         } else {
             ROW
@@ -265,7 +297,7 @@ impl Studio {
                 };
                 Words::new(Icon::WARNING_CIRCLE, theme::WARN, "You've edited since").detail(detail)
             }
-            Says::Model(id, bytes) => {
+            Says::Model(id, first) => {
                 let captions = self.notes.get(*id).is_some_and(|note| {
                     note.steps.iter().any(|step| step.action == "add_captions")
                 });
@@ -274,32 +306,26 @@ impl Studio {
                 } else {
                     "This needs"
                 };
-                Words::new(
-                    Icon::DOWNLOAD_SIMPLE,
-                    theme::ACCENT,
-                    format!("{what} a speech model"),
-                )
-                .detail(format!(
-                    "{}, once. It listens on this computer.",
-                    megabytes(*bytes)
-                ))
+                needs(what, first)
             }
-            Says::VoiceModel(bytes) => Words::new(
-                Icon::DOWNLOAD_SIMPLE,
-                theme::ACCENT,
-                "Speaking needs a speech model",
-            )
-            .detail(format!(
-                "{}, once. It listens on this computer.",
-                megabytes(*bytes)
-            )),
+            Says::VoiceModel(bytes) => {
+                let model = Download {
+                    model: Model::Speech,
+                    bytes: *bytes,
+                };
+                needs("Speaking needs", &[model])
+            }
             Says::NeedsAgent => {
                 let part = self.part();
-                if part.is_empty() {
-                    Words::new(Icon::ROBOT, theme::ACCENT, "This one needs an AI agent")
-                } else {
+                let near = &self.ask.mind.answer.near;
+                if !part.is_empty() {
                     let title = format!("VeeCut can do this part: {}", note_flow::in_words(&part));
                     Words::new(Icon::ROBOT, theme::ACCENT, title).detail("The rest needs an agent.")
+                } else if near.is_empty() {
+                    Words::new(Icon::ROBOT, theme::ACCENT, "This one needs an AI agent")
+                } else {
+                    Words::new(Icon::INFO, theme::ACCENT, "VeeCut can't do exactly that")
+                        .detail(near.why.unwrap_or("Closest:"))
                 }
             }
             Says::CannotRun(why) => Words::new(Icon::WARNING_CIRCLE, theme::WARN, why.as_str()),
@@ -309,6 +335,14 @@ impl Studio {
     /// What VeeCut could do of the words in the box.
     fn part(&self) -> Vec<Step> {
         self.ask.mind.answer.part.iter().map(Step::from).collect()
+    }
+
+    /// What it has that comes closest to them, when it can do no part of them.
+    fn near(&self) -> Vec<Choice> {
+        match self.ask.mind.answer.part.is_empty() {
+            true => self.closest(),
+            false => Vec::new(),
+        }
     }
 
     /// The buttons, from the right. `words`: there is room for their names.
@@ -411,11 +445,29 @@ impl Studio {
             Row::NeedsAgent => {
                 act = close(ui);
                 let part = self.part();
-                if part.is_empty() {
+                let near = self.near();
+                if !near.is_empty() {
+                    if ui.add(kit::quiet("Connect an agent")).clicked() {
+                        act = Some(Act::Connect);
+                    }
+                    // As many as fit whole, the best one at the left.
+                    let mut room = ui.available_width();
+                    let fits = near.iter().take_while(|choice| {
+                        room -= wide(ui, &choice.words) + 48.0;
+                        room >= 0.0
+                    });
+                    let fits: Vec<&Choice> = fits.collect();
+                    for choice in fits.into_iter().rev() {
+                        let icon = choice.icon.tint(theme::ACCENT);
+                        if ui.add(kit::chip((icon, choice.words.as_str()))).clicked() {
+                            act = Some(Act::Pick(choice.pick.clone()));
+                        }
+                    }
+                } else if part.is_empty() {
                     if ui.add(kit::filled("Connect an agent")).clicked() {
                         act = Some(Act::Connect);
                     }
-                    if second(ui, "What works here") {
+                    if second(ui, "What VeeCut can do") {
                         act = Some(Act::WhatWorks);
                     }
                 } else {
@@ -570,6 +622,10 @@ impl Studio {
                 self.ask.says = None;
                 self.send_steps(steps);
             }
+            Act::Pick(pick) => {
+                self.ask.says = None;
+                self.take_pick(pick, ctx);
+            }
             Act::WhatWorks => {
                 self.ask.says = None;
                 self.open_actions(ctx);
@@ -587,11 +643,17 @@ impl Studio {
 
 /// The other choice in a question, where there is room for it. True when it was pressed.
 fn second(ui: &mut egui::Ui, name: &str) -> bool {
+    ui.available_width() > wide(ui, name) + 24.0 && ui.add(kit::quiet(name)).clicked()
+}
+
+/// How wide `words` are on a button.
+fn wide(ui: &egui::Ui, words: &str) -> f32 {
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let words = ui
-        .painter()
-        .layout_no_wrap(name.to_owned(), font, theme::TEXT);
-    ui.available_width() > words.size().x + 24.0 && ui.add(kit::quiet(name)).clicked()
+    let words = words.to_owned();
+    ui.painter()
+        .layout_no_wrap(words, font, theme::TEXT)
+        .size()
+        .x
 }
 
 fn failed_words(note: &Note) -> Words {

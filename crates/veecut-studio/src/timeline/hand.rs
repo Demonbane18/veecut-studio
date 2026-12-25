@@ -339,7 +339,12 @@ impl Timeline {
                     continue;
                 };
                 let top = g.first + row.top;
-                if area.bottom() < top || area.top() > top + row.height() {
+                // What goes on behind the main row is not touched.
+                let open = self.rows.open(index);
+                let area = area
+                    .with_min_y(area.top().max(g.first + open.min))
+                    .with_max_y(area.bottom().min(g.first + open.max));
+                if area.bottom() < top || area.top() > top + row.height() || area.is_negative() {
                     continue;
                 }
                 for (item, below) in row.items(track) {

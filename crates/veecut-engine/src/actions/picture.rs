@@ -3,15 +3,16 @@
 use anyhow::{Context, Result, bail};
 use serde_json::json;
 
-use super::place::{Side, around, beside};
+use super::place::{Side, around, beside, overlap};
 use super::said::Said;
 use super::{Edit, Report, nothing, quote};
 use crate::derive;
 use crate::look;
 use crate::ops::{self, Op};
 use crate::project::{
-    Adjust, AssetKind, AssetRole, Backdrop, Canvas, CaptionMode, Color, Effect, Fit, Fx, Item,
-    ItemBody, LookPreset, Project, Rect, Shape, ShapeKind, Stroke, TrackKind, VideoKind, Zoom,
+    Adjust, AssetKind, AssetRole, Backdrop, Canvas, CaptionMode, CaptionStyle, Color, Effect, Fit,
+    Fx, Item, ItemBody, LookPreset, Point, Project, Rect, Shape, ShapeKind, Stroke, TextPreset,
+    TrackKind, VideoKind, Zoom,
 };
 use crate::recipes::{self, Camera, count};
 use crate::skills;
@@ -369,16 +370,22 @@ pub(super) fn hide(edit: &mut Edit) -> Result<Report> {
 }
 
 pub(super) fn punch_ins(edit: &mut Edit) -> Result<Report> {
-    if !super::cuts::on_camera(&edit.p) {
-        bail!("Punch-ins need someone talking to the camera.");
-    }
-    let said = edit.said()?;
-    edit.find_faces()?;
     let stronger = match edit.values.choice("strength") {
         "soft" => 0.55,
         "strong" => 1.6,
         _ => 1.0,
     };
+    if ["at", "phrase"]
+        .iter()
+        .any(|id| edit.values.given(id).is_some())
+    {
+        return zoom_in(edit, stronger);
+    }
+    if !super::cuts::on_camera(&edit.p) {
+        bail!("Zooms need someone talking to the camera.");
+    }
+    let said = edit.said()?;
+    edit.find_faces()?;
     let mut camera = Camera::for_kind(edit.p.kind);
     // The zooms people made stay. Those VeeCut put there make room for the new ones.
     let own: std::collections::BTreeMap<String, Vec<Zoom>> = (edit.p.main().items.iter())
@@ -452,13 +459,13 @@ pub(super) fn punch_ins(edit: &mut Edit) -> Result<Report> {
     }
     if n == 0 {
         return nothing(match own.is_empty() {
-            true => "The shots are too short for punch-ins.",
+            true => "The shots are too short for zooms.",
             false => "Your own zooms leave no room for more.",
         });
     }
     ops::apply_all(&mut edit.p, &ops)?;
     if edit.p.main() == edit.scene.project.main() {
-        return nothing("The punch-ins are already there.");
+        return nothing("The zooms are already there.");
     }
     reframe(edit)?;
     let kept: usize = own.values().map(Vec::len).sum();
@@ -467,7 +474,57 @@ pub(super) fn punch_ins(edit: &mut Edit) -> Result<Report> {
         1 => "your own zoom stays".into(),
         _ => "your own zooms stay".into(),
     };
-    Ok((format!("Added {}", count(n, "punch-in")), Some(detail)))
+    Ok((format!("Added {}", count(n, "zoom")), Some(detail)))
+}
+
+/// One zoom at one moment, toward whoever is there. Another one in its place makes room for it.
+fn zoom_in(edit: &mut Edit, stronger: f32) -> Result<Report> {
+    let (from, to) = when(edit, 2.5)?;
+    edit.find_faces()?;
+    let shown = edit.p.main_at(from).map(|(_, item)| item.clone());
+    let Some(item) = shown.filter(|item| item.clip().is_some()) else {
+        bail!("Nothing is on screen at {}.", super::clock(from));
+    };
+    let mut zoom = Zoom {
+        at: from - item.start,
+        duration: to.min(item.end()) - from,
+        scale: 1.0 + 0.3 * stronger,
+        focus: None,
+        ease: 0.3,
+    };
+    let mut aimed = edit.p.clone();
+    let clip = aimed
+        .main_mut()
+        .items
+        .iter_mut()
+        .find(|other| other.id == item.id);
+    if let Some(clip) = clip.and_then(Item::clip_mut) {
+        let face = edit.p.faces.get(&clip.asset);
+        clip.focus = clip
+            .focus
+            .or(face.and_then(|track| crate::analyze::focus(track)));
+        clip.zooms = vec![zoom.clone()];
+    }
+    recipes::aim_clips_at_faces(&mut aimed);
+    let clip = aimed.item(&item.id).and_then(Item::clip);
+    zoom.focus = clip.and_then(|clip| clip.zooms[0].focus);
+    let apart = |o: &&Zoom| o.at + o.duration <= zoom.at || o.at >= zoom.at + zoom.duration;
+    let zooms = &item.clip().expect("just checked").zooms;
+    let mut zooms: Vec<&Zoom> = zooms.iter().filter(apart).chain([&zoom]).collect();
+    zooms.sort_by(|a, b| a.at.total_cmp(&b.at));
+    let op = Op::Patch {
+        item: item.id.clone(),
+        patch: json!({ "zooms": zooms }),
+    };
+    ops::apply(&mut edit.p, &op)?;
+    reframe(edit)?;
+    edit.look_at = Some(from + 0.6);
+    edit.changed.push(item.id);
+    let lasts = super::seconds(zoom.duration);
+    Ok((
+        format!("Zoomed in at {}", super::clock(from)),
+        Some(format!("for {lasts}")),
+    ))
 }
 
 /// Whether VeeCut made this zoom: it jumps in at the face, by an amount that `strength` gives, or
@@ -490,6 +547,15 @@ pub(super) fn reframe(edit: &mut Edit) -> Result<()> {
 
 /// The black bars of the cinematic look: one box whose thick edges are the bars.
 const BARS: &str = "cinema-bars";
+
+pub(super) fn has_bars(p: &Project) -> bool {
+    p.item(BARS).is_some()
+}
+
+pub(super) fn remove_bars(p: &mut Project) -> Result<()> {
+    ops::apply(p, &Op::Delete { item: BARS.into() })?;
+    Ok(())
+}
 
 pub(super) fn cinematic(edit: &mut Edit) -> Result<Report> {
     let (contrast, saturation, vignette) = match edit.values.choice("strength") {
@@ -642,9 +708,33 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
             }
         ));
     }
-    let bars = edit.values.choice("fill") == "bars";
-    let whole = bars || edit.values.choice("fill") == "whole";
+    let whole = matches!(fill, Some("bars" | "whole"));
     let ratio = |w: u32, h: u32| w as f32 / h.max(1) as f32;
+    // Nobody said how the footage fills the new shape. A screen shows whole, as there are words up
+    // to its edges. Of anything else the part stays that has the most to see in it.
+    let cut: Vec<String> = (edit.p.main().items.iter())
+        .filter(|item| !whole && recipes::cuts_much(&edit.p, item))
+        .map(|item| item.id.clone())
+        .collect();
+    let screens = match fill {
+        None => screens(edit, &cut)?,
+        Some(_) => Vec::new(),
+    };
+    if !screens.is_empty() && edit.p.canvas.backdrop.is_none() {
+        let backdrop = Some(Backdrop::Blur {
+            amount: super::frame::SOFT,
+        });
+        let canvas = Canvas {
+            backdrop,
+            ..edit.p.canvas.clone()
+        };
+        let set = Op::Set {
+            path: "/canvas".into(),
+            value: json!(canvas),
+        };
+        ops::apply(&mut edit.p, &set)?;
+    }
+    let aims = aims(edit, &cut, &screens);
     let (before, after) = (
         ratio(old.width, old.height),
         ratio(wanted.width, wanted.height),
@@ -653,8 +743,9 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
     let mut lost = false;
     for item in &edit.p.main().items {
         let Some(clip) = item.clip() else { continue };
+        let whole = whole || screens.contains(&clip.asset);
         let mut patch = json!({});
-        if fill.is_some() {
+        if fill.is_some() || whole {
             patch["fit"] = json!(if whole { Fit::Contain } else { Fit::Cover });
         }
         let face = edit
@@ -662,10 +753,11 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
             .faces
             .get(&clip.asset)
             .and_then(|track| crate::analyze::focus(track));
+        let aim = face.or_else(|| *aims.get(&item.id)?);
         if clip.focus.is_none()
-            && let Some(face) = face
+            && let Some(aim) = aim
         {
-            patch["focus"] = json!(face);
+            patch["focus"] = json!(aim);
         }
         if patch != json!({}) {
             ops.push(Op::Patch {
@@ -673,14 +765,7 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
                 patch,
             });
         }
-        if let Some(asset) = edit.p.asset(&clip.asset)
-            && asset.width > 0
-            && face.is_none()
-            && !whole
-        {
-            let source = ratio(asset.width, asset.height);
-            lost |= (source / after).min(after / source) < 0.7;
-        }
+        lost |= face.is_none() && !whole && cut.contains(&item.id);
     }
     // A picture laid over the video keeps its own shape.
     for item in edit
@@ -708,16 +793,11 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
             });
         }
     }
-    // Type is a fraction of the height; keep it about as large to read in the new shape.
-    if edit.p.captions.mode != CaptionMode::Subtitle {
-        let short = |c: &Canvas| c.width.min(c.height) as f32 / c.height as f32;
-        let size = edit.p.captions.size * (short(&edit.p.canvas) / short(&old)).sqrt();
-        ops.push(Op::Set {
-            path: "/captions/size".into(),
-            value: json!((size.clamp(0.02, 0.12) * 1000.0).round() / 1000.0),
-        });
-    }
     ops::apply_all(&mut edit.p, &ops)?;
+    // Of several people the one who speaks shows.
+    let unsure = recipes::follow(&mut edit.p)?;
+    edit.warnings.extend(recipes::unsure_note(&unsure));
+    super::captions::in_new_shape(edit, &old)?;
     let mut aimed = edit.p.clone();
     recipes::aim_clips_at_faces(&mut aimed);
     let ops: Vec<Op> = (aimed.main().items.iter().zip(&edit.p.main().items))
@@ -731,8 +811,12 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
         })
         .collect();
     ops::apply_all(&mut edit.p, &ops)?;
+    captions_beside(edit, &old)?;
     keep_clear(edit)?;
     reframe(edit)?;
+    let ops = crate::matte::realign(&edit.p);
+    ops::apply_all(&mut edit.p, &ops)?;
+    room_behind(edit)?;
     if lost {
         edit.warnings.push(
             "A lot of the picture is cut off now. Say “without cropping” to show all of it.".into(),
@@ -749,6 +833,187 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
         .into(),
         Some(format!("{}×{}", wanted.width, wanted.height)),
     ))
+}
+
+/// The files behind `clips` that show a screen or slides.
+fn screens(edit: &mut Edit, clips: &[String]) -> Result<Vec<String>> {
+    /// A face this tall is somebody in front of the camera. In a recording of a screen it is small
+    /// and in a corner.
+    const PERSON: f32 = 0.25;
+    let mut files: Vec<&str> = (clips.iter())
+        .filter_map(|id| Some(edit.p.item(id)?.clip()?.asset.as_str()))
+        .collect();
+    files.sort_unstable();
+    files.dedup();
+    if edit.p.kind == VideoKind::Tutorial || files.is_empty() {
+        return Ok(files.into_iter().map(str::to_owned).collect());
+    }
+    let person = |id: &str| {
+        let faces = edit.p.faces.get(id).map_or(&[][..], Vec::as_slice);
+        let mut tall: Vec<f32> = faces.iter().map(|face| face.h).collect();
+        tall.sort_by(f32::total_cmp);
+        tall.get(tall.len() / 2).is_some_and(|tall| *tall >= PERSON)
+    };
+    let look: Vec<_> = (files.iter())
+        .filter(|id| !person(id))
+        .filter_map(|id| edit.p.asset(id))
+        .filter(|asset| asset.kind == AssetKind::Video)
+        .map(|asset| (asset, edit.p.asset_path(edit.scene.dir(), asset)))
+        .collect();
+    (edit.progress)("Looking at the footage");
+    let seen = recipes::by_fours(&look, |(asset, file)| {
+        let shows = crate::analyze::shows(file, asset.duration);
+        shows.is_ok_and(|shows| shows == crate::analyze::Shows::Screen)
+    });
+    edit.gate()?;
+    let screens = look.iter().zip(seen).filter(|(_, screen)| *screen);
+    Ok(screens.map(|((asset, _), _)| asset.id.clone()).collect())
+}
+
+/// Where the `clips` that lose much of their picture are aimed when nobody's face says it.
+fn aims(
+    edit: &mut Edit,
+    clips: &[String],
+    screens: &[String],
+) -> std::collections::HashMap<String, Option<Point>> {
+    let unaimed = |id: &&String| {
+        let clip = edit.p.item(id).and_then(Item::clip);
+        clip.is_some_and(|clip| {
+            clip.focus.is_none()
+                && !screens.contains(&clip.asset)
+                && !edit.p.faces.contains_key(&clip.asset)
+        })
+    };
+    let clips: Vec<String> = clips.iter().filter(unaimed).cloned().collect();
+    if clips.is_empty() {
+        return Default::default();
+    }
+    let aims = derive::aims(edit.scene.ws, edit.scene.dir(), edit.stop, &edit.p, &clips);
+    clips.into_iter().zip(aims).collect()
+}
+
+/// The middle of the room below a wide picture that a tall video shows whole, as a fraction of the
+/// height. None when the picture fills the video.
+fn below_picture(p: &Project, canvas: &Canvas) -> Option<f32> {
+    let shown = canvas.width as f32 / canvas.height as f32;
+    let mut end = 0.0f32;
+    for clip in p.main().items.iter().filter_map(Item::clip) {
+        let asset = p.asset(&clip.asset).filter(|asset| asset.height > 0)?;
+        let picture = asset.width as f32 / asset.height as f32;
+        if clip.fit != Fit::Contain || picture <= shown {
+            return None;
+        }
+        end = end.max(0.5 + shown / picture / 2.0);
+    }
+    let safe = crate::graphics::safe_area(canvas);
+    let room = safe.y + safe.h - end;
+    (end > 0.0 && room >= 0.1).then_some(end + room / 2.0)
+}
+
+/// Captions stand under a wide picture that a tall video shows whole, not on it. When the picture
+/// fills the video again they go back to where they usually are.
+fn captions_beside(edit: &mut Edit, old: &Canvas) -> Result<()> {
+    let at = edit.p.captions.position;
+    let near = |place: Option<f32>| place.is_some_and(|place| (place - at).abs() < 0.005);
+    let place = match below_picture(&edit.p, &edit.p.canvas) {
+        // On the picture, which is as far above the middle as below it.
+        Some(below) if (1.0 - below..below).contains(&at) || at > below => below,
+        Some(_) => return Ok(()),
+        None if near(below_picture(edit.scene.project, old)) => {
+            let low =
+                edit.p.kind == VideoKind::Tutorial || edit.p.captions.mode == CaptionMode::Subtitle;
+            if low {
+                0.88
+            } else {
+                CaptionStyle::default().position
+            }
+        }
+        None => return Ok(()),
+    };
+    ops::apply(
+        &mut edit.p,
+        &Op::Set {
+            path: "/captions/position".into(),
+            value: json!(place),
+        },
+    )?;
+    Ok(())
+}
+
+/// The large words behind somebody need room beside or above the head. Without it they go, with
+/// the cut-out in front of them, and the person hears of it.
+fn room_behind(edit: &mut Edit) -> Result<()> {
+    /// This much of the words has to show.
+    const SHOWS: f32 = 0.45;
+    let words: Vec<Item> = (edit.p.tracks.iter())
+        .filter(|track| !track.hidden)
+        .flat_map(|track| &track.items)
+        .filter(|item| matches!(&item.body, ItemBody::Text(t) if t.preset == TextPreset::Mega))
+        .cloned()
+        .collect();
+    if words.is_empty() {
+        return Ok(());
+    }
+    let mut graphics = edit.graphics();
+    let canvas = edit.p.canvas.clone();
+    let size = (canvas.width, canvas.height);
+    for item in words {
+        let (Some(face), Some(text)) = (
+            around(&crate::graphics::faces_between(
+                &edit.p,
+                item.start,
+                item.end(),
+            )),
+            graphics.text_box(&canvas, &item, size),
+        ) else {
+            continue;
+        };
+        // With the hair and the ears.
+        let head = Rect {
+            x: face.x - face.w * 0.15,
+            y: face.y - face.h * 0.35,
+            w: face.w * 1.3,
+            h: 1.0,
+        };
+        let shows = |text: Rect| 1.0 - overlap(text, head) / (text.w * text.h).max(1e-6);
+        if shows(text) >= SHOWS {
+            continue;
+        }
+        let above = Rect {
+            y: head.y - text.h * 0.6,
+            ..text
+        };
+        if above.y >= 0.02 {
+            ops::apply(
+                &mut edit.p,
+                &Op::Patch {
+                    item: item.id.clone(),
+                    patch: json!({ "position": Point::new(0.5, above.y + above.h / 2.0) }),
+                },
+            )?;
+            continue;
+        }
+        let front: Vec<String> = (edit.p.tracks.iter())
+            .filter(|track| track.kind == TrackKind::Overlay)
+            .flat_map(|track| &track.items)
+            .filter(|front| front.clip().is_some_and(crate::project::Clip::cut_out))
+            .filter(|front| {
+                (front.start - item.start).abs() < 0.1 && (front.end() - item.end()).abs() < 0.1
+            })
+            .map(|front| front.id.clone())
+            .collect();
+        for id in front.into_iter().chain([item.id.clone()]) {
+            ops::apply(&mut edit.p, &Op::Delete { item: id })?;
+        }
+        if let ItemBody::Text(text) = &item.body {
+            edit.warnings.push(format!(
+                "{} is off the video at {}: there is no room for it behind the head in this shape.",
+                quote(&text.text, 40),
+                super::clock(item.start)
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Text and pictures that lie on a face in the new shape move off it.

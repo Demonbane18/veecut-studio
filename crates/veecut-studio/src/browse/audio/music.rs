@@ -1,69 +1,30 @@
-//! Music under the whole edit: loops that come with VeeCut, the person's own songs, and free ones
+//! Music under the whole edit: what VeeCut makes itself, the person's own songs, and free ones
 //! from the web. Whichever is added repeats to the end and goes down when somebody speaks.
 use super::{find::Finder, *};
 use veecut_engine::{
     derive,
     footage::{self, MediaKind},
     recipes,
-    sfx::{self, Bed, Sound},
+    sfx::{self, Bed},
 };
 
 const SONGS: &[&str] = &["mp3", "wav", "m4a", "aac", "flac", "ogg", "aiff"];
 
-/// Music that comes with VeeCut.
-#[derive(Clone, Copy)]
-enum Loop {
-    /// Played for the length of the edit, with an ending.
-    Bed(Bed),
-    /// A sound of the kit that repeats.
-    Kit(Sound),
-}
+/// What people look for when they have no song in mind yet.
+const MOODS: [&str; 5] = ["Chill", "Happy", "Epic", "Lofi", "Sad"];
 
-const LOOPS: [Loop; 5] = [
-    Loop::Bed(Bed::Pads),
-    Loop::Bed(Bed::Plucks),
-    Loop::Bed(Bed::Beat),
-    Loop::Kit(Sound::Chiptune),
-    Loop::Kit(Sound::ForestNight),
-];
-
-/// What a loop of the kit is called.
-pub(super) fn loop_name(sound: Sound) -> &'static str {
-    match sound {
-        Sound::ForestNight => "Night forest",
-        _ => "Arcade",
-    }
-}
-
-impl Loop {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Bed(bed) => bed.label(),
-            Self::Kit(sound) => loop_name(sound),
-        }
-    }
-
-    fn about(self) -> &'static str {
-        match self {
-            Self::Bed(bed) => bed.about(),
-            Self::Kit(Sound::ForestNight) => "wind and crickets for a dark story",
-            Self::Kit(_) => "a game, a list, something playful",
-        }
-    }
-}
-
-/// A loop to hear before it is chosen.
-struct Taste {
-    of: Loop,
-    file: PathBuf,
-    levels: Vec<f32>,
-    seconds: f64,
+/// Music by VeeCut, to hear before it is chosen.
+pub(in crate::app) struct Taste {
+    pub of: Bed,
+    pub file: PathBuf,
+    pub levels: Vec<f32>,
+    pub seconds: f64,
 }
 
 pub(in crate::app) struct Music {
     pub(super) finder: Finder,
     /// Made on first use.
-    loops: Option<Job<Vec<Taste>>>,
+    tastes: Option<Job<Vec<Taste>>>,
     shelf: Shelf,
 }
 
@@ -71,7 +32,7 @@ impl Default for Music {
     fn default() -> Self {
         Self {
             finder: Finder::new(MediaKind::Music),
-            loops: None,
+            tastes: None,
             shelf: Shelf::default(),
         }
     }
@@ -81,14 +42,23 @@ impl Music {
     pub(super) fn poll(&mut self) {
         self.finder.poll();
         self.shelf.poll();
-        if let Some(loops) = &mut self.loops {
-            loops.poll();
+        if let Some(tastes) = &mut self.tastes {
+            tastes.poll();
         }
     }
 
+    /// The music by VeeCut, made the first time somebody asks. None until it is there.
+    pub fn tastes(&mut self, ws: &Workspace) -> Option<&Result<Vec<Taste>, String>> {
+        let ws = ws.clone();
+        let tastes = self
+            .tastes
+            .get_or_insert_with(|| Job::spawn(move |_| tastes(&ws)));
+        tastes.result.as_ref()
+    }
+
     pub(super) fn ready(&self) -> bool {
-        let loops = self.loops.as_ref().is_some_and(|job| job.result.is_some());
-        let listed = loops || self.finder.open() && !self.finder.empty_handed();
+        let tasted = self.tastes.as_ref().is_some_and(|job| job.result.is_some());
+        let listed = tasted || self.finder.open() && !self.finder.empty_handed();
         self.finder.ready() && listed && self.shelf_ready()
     }
 
@@ -160,6 +130,20 @@ impl Studio {
     pub(super) fn music_ui(&mut self, ui: &mut egui::Ui) {
         let finder = &mut self.browse.audio.music.finder;
         finder.field(ui, "music_search", "Search free music");
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            for mood in MOODS {
+                let on = finder.open() && finder.query.trim().eq_ignore_ascii_case(mood);
+                if ui.add(kit::chip(mood).selected(on)).clicked() {
+                    if on {
+                        finder.clear();
+                    } else {
+                        finder.query = mood.into();
+                        finder.start();
+                    }
+                }
+            }
+        });
         ui.add_space(2.0);
         let found = finder.open();
         scroll(ui, ("music", found), |ui| {
@@ -332,11 +316,14 @@ impl Studio {
 
     fn loops_ui(&mut self, ui: &mut egui::Ui) {
         title(ui, "Free with VeeCut");
-        let ws = self.workspace.clone();
-        let loops = &mut self.browse.audio.music.loops;
-        loops.get_or_insert_with(|| Job::spawn(move |_| tastes(&ws)));
-        let loops = self.browse.audio.music.loops.as_ref();
-        let loops = match loops.and_then(|loops| loops.result.as_ref()) {
+        let making = self
+            .browse
+            .audio
+            .making
+            .as_ref()
+            .map(|making| making.id.clone());
+        let audio = &mut self.browse.audio;
+        let tastes = match audio.music.tastes(&self.workspace) {
             None => {
                 theme::busy(ui);
                 return;
@@ -345,20 +332,20 @@ impl Studio {
                 ui.colored_label(theme::BAD, error);
                 return;
             }
-            Some(Ok(loops)) => loops,
+            Some(Ok(tastes)) => tastes,
         };
         let (mut hear, mut add) = (None, None);
         list(ui, |ui| {
-            for taste in loops {
-                let name = taste.of.name();
+            for taste in tastes {
+                let name = taste.of.label();
                 let row = kit::SoundRow::new(name)
                     .detail(taste.of.about())
                     .wave(&taste.levels)
-                    .heard(heard(&self.browse.audio.player, name, taste.seconds))
-                    .busy(self.adding(name))
+                    .heard(heard(&audio.player, name, taste.seconds))
+                    .busy(making.as_deref() == Some(name))
                     .show(ui);
                 if row.add {
-                    add = Some((taste.of, taste.file.clone()));
+                    add = Some(taste.of);
                 } else if row.card.clicked() {
                     hear = Some((name, taste.file.clone()));
                 }
@@ -367,17 +354,10 @@ impl Studio {
         if let Some((name, file)) = hear {
             self.hear(name, Heard::File(file), ui.ctx());
         }
-        if let Some((of, file)) = add {
-            self.make(of.name(), "Making the music", move |bench| {
-                match of {
-                    Loop::Bed(bed) => {
-                        sfx::lay_bed(bench.ws, &mut bench.project, bench.dir, bed)?;
-                    }
-                    Loop::Kit(_) => {
-                        recipes::set_music(bench.ws, &mut bench.project, bench.dir, &file)?;
-                    }
-                }
-                Ok(Made::new(under_the_edit(of.name())))
+        if let Some(bed) = add {
+            self.make(bed.label(), "Making the music", move |bench| {
+                sfx::lay_bed(bench.ws, &mut bench.project, bench.dir, bed)?;
+                Ok(Made::new(under_the_edit(bed.label())))
             });
         }
     }
@@ -387,19 +367,14 @@ fn under_the_edit(name: &str) -> String {
     format!("{name} plays under the whole edit.")
 }
 
-/// Twenty seconds of each bed, and the kit's loops, in the folder of the sound kit.
+/// Twenty seconds of each, in the folder of the sound kit.
 fn tastes(ws: &Workspace) -> Result<Vec<Taste>> {
-    let kit = sfx::kit(ws)?;
-    LOOPS
+    let folder = sfx::kit_dir(ws);
+    std::fs::create_dir_all(&folder)?;
+    Bed::ALL
         .into_iter()
         .map(|of| {
-            let file = match of {
-                Loop::Bed(bed) => sfx::bed(&sfx::kit_dir(ws), bed, 20.0)?,
-                Loop::Kit(sound) => {
-                    let known = kit.iter().find(|known| known.sound == sound);
-                    known.context("a loop of the kit is gone")?.path.clone()
-                }
-            };
+            let file = sfx::bed(&folder, of, 20.0)?;
             let (levels, seconds) = levels(&file)?;
             Ok(Taste {
                 of,

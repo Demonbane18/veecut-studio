@@ -44,8 +44,7 @@ fn punch() -> f32 {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
     /// Remove the timeline range [from, to) from every track and close the gap (ripple).
-    /// Use it for pauses, mistakes and anything the viewer should not see. A range running past
-    /// the end cuts up to the end; one that removes nothing is refused.
+    /// A range past the end stops there.
     CutRange { from: f64, to: f64 },
     /// Split items at a timeline time. Without `track`, every item crossing `at` is split.
     Split {
@@ -144,7 +143,8 @@ pub enum Op {
     /// overlays and sounds over it stay with the picture. Speeds run from 0.05 to 16.
     SetSpeed { item: String, speed: f64 },
     /// JSON merge patch (RFC 7386) on one item, for example
-    /// `{"op":"patch","item":"clip-3","patch":{"volume":0.5}}`.
+    /// `{"op":"patch","item":"clip-3","patch":{"volume":0.5}}`, or `{"words":"The new line"}` for
+    /// what a caption says; VeeCut gives each word its time.
     Patch { item: String, patch: Value },
     /// Set any project value by JSON pointer, for example
     /// `{"op":"set","path":"/captions/position","value":0.3}`.
@@ -312,18 +312,52 @@ fn apply_checked(project: &mut Project, op: &Op) -> Result<Applied> {
 }
 
 /// Parses one op, a JSON array of ops, or JSON lines. Errors name the line, never echo it.
+/// `captions.size` is another way to write the path `/captions/size`.
 pub fn parse_ops(text: &str) -> Result<Vec<Op>> {
-    if text.trim_start().starts_with('[') {
-        return serde_json::from_str(text.trim()).context("ops must be a JSON array of op objects");
+    let mut ops: Vec<Op> = if text.trim_start().starts_with('[') {
+        serde_json::from_str(text.trim()).context("ops must be a JSON array of op objects")?
+    } else {
+        text.lines()
+            .enumerate()
+            .filter(|(_, l)| !l.trim().is_empty())
+            .map(|(i, l)| {
+                serde_json::from_str(l.trim())
+                    .with_context(|| format!("line {} is not a valid op", i + 1))
+            })
+            .collect::<Result<_>>()?
+    };
+    // Here and not where a path is followed: what may not be set is refused by its path.
+    for op in &mut ops {
+        if let Op::Set { path, .. } = op
+            && !path.is_empty()
+            && !path.starts_with('/')
+        {
+            let dotted = path.trim_start_matches(['$', '.']);
+            *path = match dotted.contains('/') {
+                true => format!("/{dotted}"),
+                false => format!("/{}", dotted.replace('.', "/")),
+            };
+        }
     }
-    text.lines()
-        .enumerate()
-        .filter(|(_, l)| !l.trim().is_empty())
-        .map(|(i, l)| {
-            serde_json::from_str(l.trim())
-                .with_context(|| format!("line {} is not a valid op", i + 1))
-        })
-        .collect()
+    Ok(ops)
+}
+
+/// `patch` with timed words where it has plain text for those of a caption.
+fn with_word_times(item: &Item, patch: &Value) -> Result<Value> {
+    let mut patch = patch.clone();
+    if let ItemBody::Caption(caption) = &item.body
+        && let Some(text) = patch.get("words").and_then(Value::as_str)
+    {
+        let words: Vec<String> = text.split_whitespace().map(String::from).collect();
+        if words.is_empty() {
+            bail!("patch field /words: a caption needs words; use delete to take it off");
+        }
+        let length = patch.get("duration").and_then(Value::as_f64);
+        let length = length.unwrap_or(item.duration);
+        let words = crate::subtitles::reworded(&caption.words, words, length);
+        patch["words"] = serde_json::to_value(words)?;
+    }
+    Ok(patch)
 }
 
 fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
@@ -579,10 +613,11 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
         Op::Patch { item, patch } => {
             let (ti, ii) = p.find(item).ok_or_else(|| no_item(item))?;
             let original = &p.tracks[ti].items[ii];
+            let patch = with_word_times(original, patch)?;
             let mut value = serde_json::to_value(original)?;
-            merge_patch(&mut value, patch);
+            merge_patch(&mut value, &patch);
             let schema = item_patch_schema(&value)?;
-            validate_patch_fields(patch, schema, schema, "")?;
+            validate_patch_fields(&patch, schema, schema, "")?;
             let patched: Item =
                 serde_json::from_value(value).context("the patch does not fit this item")?;
             if patched.id != *item {
@@ -816,9 +851,20 @@ fn split_where(p: &mut Project, ti: usize, at: f64, chosen: impl Fn(&Item) -> bo
     while ii < p.tracks[ti].items.len() {
         let item = &p.tracks[ti].items[ii];
         if item.start < at - EPS && item.end() > at + EPS && chosen(item) {
-            let left = slice(item, item.start, at);
+            let mut left = slice(item, item.start, at);
             let mut right = slice(item, at, item.end());
             right.id = p.new_id(prefix(&right));
+            // It does not leave and come back where it is only split.
+            if let (ItemBody::Text(left), ItemBody::Text(right)) = (&mut left.body, &mut right.body)
+            {
+                (left.anim_out, right.anim_in) = (Anim::None, Anim::None);
+            }
+            if let (ItemBody::Shape(left), ItemBody::Shape(right)) =
+                (&mut left.body, &mut right.body)
+                && let (Some(left), Some(right)) = (&mut left.anim, &mut right.anim)
+            {
+                (left.exit, right.enter) = (Anim::None, Anim::None);
+            }
             if let Some(c) = right.clip_mut() {
                 c.transition = None;
             }
@@ -1536,6 +1582,34 @@ mod tests {
     use crate::render::math::Pose;
 
     #[test]
+    fn a_split_title_stays_on_screen_at_the_split() {
+        let mut p = Project::new("title", VideoKind::default(), Canvas::vertical());
+        let text = Op::AddText {
+            text: "Hello".into(),
+            start: 1.0,
+            duration: 4.0,
+            preset: TextPreset::Title,
+            position: None,
+            style: None,
+            anim_in: Some(Anim::Pop),
+            anim_out: Some(Anim::Fade),
+            track: None,
+        };
+        let id = apply(&mut p, &text).unwrap().items[0].clone();
+        let split = Op::Split {
+            at: 3.0,
+            track: None,
+        };
+        let right = apply(&mut p, &split).unwrap().items[0].clone();
+        let anims = |id: &str| match &p.item(id).unwrap().body {
+            ItemBody::Text(text) => (text.anim_in, text.anim_out),
+            _ => unreachable!(),
+        };
+        assert_eq!(anims(&id), (Anim::Pop, Anim::None));
+        assert_eq!(anims(&right), (Anim::None, Anim::Fade));
+    }
+
+    #[test]
     fn marker_context_is_optional_versioned_and_validated() {
         let mut project = Project::new("review", VideoKind::default(), Canvas::vertical());
         apply(
@@ -2152,11 +2226,8 @@ mod tests {
                 "/item",
                 "unknown field",
             ),
-            (
-                serde_json::json!({"words": "I'll set up VeeCut."}),
-                "/words",
-                "array",
-            ),
+            (serde_json::json!({"words": 5}), "/words", "array"),
+            (serde_json::json!({"words": " "}), "/words", "delete"),
             (
                 serde_json::json!({"words": [{
                     "text": "VeeCut", "start": 0.0, "end": 0.8, "typo": true
@@ -2215,6 +2286,49 @@ mod tests {
         )
         .unwrap();
         assert_eq!(caption_words(&p), vec![("VeeCut".into(), 0.0)]);
+    }
+
+    #[test]
+    fn a_caption_takes_plain_text_and_a_path_takes_dots() {
+        let mut p = project();
+        let words = |p: &Project| match &p.item("cap-1").unwrap().body {
+            ItemBody::Caption(page) => page.words.clone(),
+            _ => unreachable!(),
+        };
+        let (before, length) = (words(&p), p.item("cap-1").unwrap().duration);
+        let mut say = |text: &str| {
+            let op = serde_json::json!({"op": "patch", "item": "cap-1", "patch": {"words": text}});
+            let ops = parse_ops(&op.to_string()).unwrap();
+            apply_all(&mut p, &ops).unwrap();
+            words(&p)
+        };
+        // As many words keep the times of those before them.
+        let as_many = vec!["Yes"; before.len()].join(" ");
+        let now = say(&as_many);
+        let times = |words: &[Word]| -> Vec<_> { words.iter().map(|w| (w.start, w.end)).collect() };
+        assert_eq!(times(&now), times(&before));
+        assert!(now.iter().all(|word| word.text == "Yes"));
+        let long = say("Now it says something much longer than that");
+        assert_eq!(long.len(), 8);
+        assert!(long.is_sorted_by(|a, b| a.end <= b.start + 1e-9));
+        assert!((long[7].end - length).abs() < 1e-6);
+
+        for path in [
+            "captions.size",
+            "captions/size",
+            "/captions/size",
+            ".captions.size",
+        ] {
+            let op = serde_json::json!({"op": "set", "path": path, "value": 0.07});
+            let ops = parse_ops(&op.to_string()).unwrap();
+            assert_eq!(
+                ops,
+                [Op::Set {
+                    path: "/captions/size".into(),
+                    value: 0.07.into()
+                }]
+            );
+        }
     }
 
     #[test]

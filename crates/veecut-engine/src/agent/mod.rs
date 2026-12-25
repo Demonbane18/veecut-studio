@@ -34,9 +34,9 @@ use crate::workspace::Workspace;
 pub use decode::{Output, PlanItem, PlanState, StepKind};
 pub use everywhere::{Commands, EntryState, Everywhere};
 pub use models::{EffortChoice, ModelChoice, ModelCost, efforts, known_models, models};
-pub use process::Stop;
 pub(crate) use process::{Group, find_program, spawn_group};
-use process::{Spawn, agent_command, launch};
+use process::{Leash, Spawn, agent_command, launch};
+pub use process::{Stop, end_with_the_run};
 pub use prompt::{NoteAnnotation, NoteSection, SelectedItem, format_timecode, studio_prompt};
 use protocol::{Decoder, Protocol, acp::Setup};
 pub use readiness::{AgentStatus, Readiness, detect, installed};
@@ -456,8 +456,10 @@ fn build_command(
     (argv, format)
 }
 
-/// Set to "1" in the environment of every agent [`run`] starts (not readiness probes), so a
-/// `veecut` command the agent runs can refuse to start another agent inside the run.
+/// Set in the environment of every agent [`run`] starts (not readiness probes), so a `veecut`
+/// command the agent runs can refuse to start another agent inside the run. It is the path of the
+/// file by which the command knows that the person stopped the run (see [`end_with_the_run`]), or
+/// "1" for the MCP server and where there is no such file.
 pub const AGENT_RUN_ENV: &str = "VEECUT_AGENT_RUN";
 
 /// What `veecut mcp` sets [`AGENT_RUN_ENV`] to for itself when an agent VeeCut did not start calls
@@ -529,14 +531,16 @@ pub fn run(
             .filter(|model| !model.is_empty())
             .or(kind.default_model()),
     };
-    let env = run_env(kind, custom.is_some(), &ws.root);
+    let leash = Leash::new();
+    let mark = leash.as_ref().map_or_else(|| "1".into(), Leash::mark);
+    let env = run_env(kind, custom.is_some(), &ws.root, mark);
     let spawn = Spawn {
         program: &program,
         args: &argv[1..],
         root: &ws.root,
         env: &env,
     };
-    if format == Protocol::Acp {
+    let outcome = if format == Protocol::Acp {
         let veecut = find_program("veecut")
             .context("VeeCut's MCP server is missing. Put the veecut program on PATH.")?;
         let root = real_path(&ws.root)?;
@@ -552,7 +556,11 @@ pub fn run(
         drive_decoder(&spawn, stop, decoder, on_output)
     } else {
         drive(&spawn, stop, format, model, Some(kind), on_output)
+    };
+    if let (Some(leash), Ok(Outcome::Finished(_))) = (leash, &outcome) {
+        leash.finish();
     }
+    outcome
 }
 
 /// `path` as an agent sees it once it runs there. OpenCode takes a file named through a symlink
@@ -568,13 +576,18 @@ fn real_path(path: &Path) -> io::Result<PathBuf> {
 
 /// The environment [`run`] adds for an agent: a default command's lean context (see
 /// [`AgentKind::lean_env`]), and [`AGENT_RUN_ENV`] for every command, custom ones included.
-fn run_env(kind: AgentKind, custom: bool, root: &Path) -> Vec<(&'static str, String)> {
+fn run_env(
+    kind: AgentKind,
+    custom: bool,
+    root: &Path,
+    mark: String,
+) -> Vec<(&'static str, String)> {
     let mut env = if custom {
         Vec::new()
     } else {
         kind.lean_env(root)
     };
-    env.push((AGENT_RUN_ENV, "1".into()));
+    env.push((AGENT_RUN_ENV, mark));
     env
 }
 
@@ -1508,7 +1521,7 @@ mod output_tests {
 
         // An ordinary error is no reason to switch.
         let (result, seen, tried) = fake_chain(&ws, &chain, &[], &Stop::default(), |_, _| {
-            Err(anyhow!("Claude Code said: Prompt is too long"))
+            Err(anyhow!("Claude said: Prompt is too long"))
         });
         assert_eq!(tried, [Claude]);
         assert!(result.is_err() && unavailable(&result).is_none());
@@ -1540,7 +1553,7 @@ mod output_tests {
                 .starts_with("The project changed during the run")
         );
         assert!(blocked.message.contains("Undo"));
-        assert!(blocked.message.ends_with("Claude Code is limited."));
+        assert!(blocked.message.ends_with("Claude is limited."));
 
         // A project state that cannot be read allows no switch either: the failure stands as it
         // is. A folder where `my-rules.md` should be cannot be read as a file.
@@ -1569,7 +1582,7 @@ mod output_tests {
         assert_eq!(
             seen,
             [
-                Output::Log("Claude Code log".into()),
+                Output::Log("Claude log".into()),
                 Output::Switched {
                     to: OpenCode,
                     after: limited(Claude)
@@ -1672,8 +1685,8 @@ mod output_tests {
         let root = Path::new("/work/space");
         let marker = (AGENT_RUN_ENV, "1".to_string());
         for kind in AgentKind::ALL {
-            let default = run_env(kind, false, root);
-            let custom = run_env(kind, true, root);
+            let default = run_env(kind, false, root, marker.1.clone());
+            let custom = run_env(kind, true, root, marker.1.clone());
             assert!(default.contains(&marker), "{kind:?}");
             assert!(custom.contains(&marker), "{kind:?}");
             // Only a default command adds the lean context.

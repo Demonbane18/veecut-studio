@@ -1,12 +1,16 @@
 //! Words on screen: the hook, titles, a name tag and the end card, all clear of the face.
 
 use anyhow::Result;
+use serde_json::json;
 
-use super::{Edit, Report, nothing, quote};
-use crate::graphics::safe_area;
+use super::said::Said;
+use super::{Edit, Report, captions, nothing, quote};
+use crate::graphics::{Graphics, safe_area};
 use crate::ops::{self, Op};
-use crate::project::{Anim, Item, ItemBody, Point, TextPreset, TrackKind};
-use crate::recipes;
+use crate::project::{
+    Anim, Item, ItemBody, Point, Project, Text, TextPreset, TextStyle, TrackKind,
+};
+use crate::{recipes, stickers};
 
 /// Adds text and moves it clear of the face. Returns the item's id.
 fn put(
@@ -45,9 +49,123 @@ fn texts<'e>(edit: &'e Edit, preset: TextPreset) -> impl Iterator<Item = &'e Ite
     edit.p
         .tracks
         .iter()
-        .filter(|track| track.kind == TrackKind::Text)
+        // One with an effect stands on an overlay track.
+        .filter(|track| matches!(track.kind, TrackKind::Text | TrackKind::Overlay))
         .flat_map(|track| &track.items)
         .filter(move |item| matches!(&item.body, ItemBody::Text(text) if text.preset == preset))
+}
+
+/// The words somebody put on the picture. Captions are none of them, and no sticker is.
+pub(super) fn written(p: &Project) -> impl Iterator<Item = (&Item, &Text)> {
+    let tracks = p.tracks.iter().filter(|track| !track.hidden);
+    tracks
+        .flat_map(|track| &track.items)
+        .filter(|item| !stickers::is_sticker(p, item))
+        .filter_map(|item| match &item.body {
+            ItemBody::Text(text) if !text.text.trim().is_empty() => Some((item, text)),
+            _ => None,
+        })
+}
+
+/// Changes the style of all of them. `clear` moves those that reach a face now off it.
+fn style_all(edit: &mut Edit, styles: Vec<(String, TextStyle)>, clear: bool) -> Result<()> {
+    for (id, style) in styles {
+        let op = Op::Patch {
+            item: id.clone(),
+            patch: json!({ "style": style }),
+        };
+        ops::apply(&mut edit.p, &op)?;
+        let item = edit.p.item(&id).expect("just changed");
+        let middle = item.start + (item.duration / 2.0).min(1.0);
+        edit.look_at.get_or_insert(middle);
+        if clear {
+            settle(edit, &id)?;
+        }
+        edit.changed.push(id);
+    }
+    Ok(())
+}
+
+/// Moves a text that may reach a face now off it, to the nearest free place.
+pub(super) fn settle(edit: &mut Edit, id: &str) -> Result<()> {
+    edit.find_faces()?;
+    let Some(item) = edit.p.item(id) else {
+        return Ok(());
+    };
+    // A callout points at a place, so it stays.
+    let points = matches!(&item.body, ItemBody::Text(t) if t.preset == TextPreset::Callout);
+    let size = (edit.p.canvas.width, edit.p.canvas.height);
+    let now = edit.graphics().text_box(&edit.p.canvas, item, size);
+    if let Some(now) = now.filter(|_| !points) {
+        let middle = Point::new(now.x + now.w / 2.0, now.y + now.h / 2.0);
+        edit.place_text(id, middle)?;
+    }
+    Ok(())
+}
+
+pub(super) fn resize(edit: &mut Edit, bigger: bool) -> Result<Report> {
+    let (by, word) = if bigger {
+        (1.25, "bigger")
+    } else {
+        (0.8, "smaller")
+    };
+    let new: Vec<(String, TextStyle)> = written(&edit.p)
+        .filter_map(|(item, text)| {
+            let now = Graphics::text_size(text, &edit.p.canvas);
+            let size = (now * by).clamp(0.015, 0.3);
+            let style = TextStyle {
+                size: Some((size * 1000.0).round() / 1000.0),
+                ..text.style.clone()
+            };
+            ((size - now).abs() > 0.001).then(|| (item.id.clone(), style))
+        })
+        .collect();
+    if new.is_empty() {
+        return nothing(match written(&edit.p).next() {
+            None => "There is no title in this edit.".to_string(),
+            Some(_) => format!("The titles cannot get any {word}."),
+        });
+    }
+    style_all(edit, new, bigger)?;
+    Ok((format!("Made the titles {word}"), Some(String::new())))
+}
+
+/// The titles in the letters of a caption look, or in another color.
+pub(super) fn restyle(edit: &mut Edit) -> Result<Report> {
+    let color = edit.values.color("color");
+    let named = edit.values.given("style");
+    let look =
+        (named.is_some() || color.is_none()).then(|| captions::look(edit.values.choice("style")));
+    let new: Vec<(String, TextStyle)> = written(&edit.p)
+        .map(|(item, text)| {
+            let mut style = text.style.clone();
+            if let Some(look) = &look {
+                style.font = Some(look.font.clone());
+                style.uppercase = Some(look.uppercase);
+                (style.color, style.accent) = (Some(look.color), Some(look.highlight));
+            }
+            style.color = color.or(style.color);
+            (item.id.clone(), text.style.clone(), style)
+        })
+        .filter(|(_, old, new)| old != new)
+        .map(|(id, _, new)| (id, new))
+        .collect();
+    if new.is_empty() {
+        return nothing(match written(&edit.p).next() {
+            None => "There is no title in this edit.",
+            Some(_) => "The titles already look like that.",
+        });
+    }
+    // Another font can be wider.
+    style_all(edit, new, look.is_some())?;
+    let title = match (named, color) {
+        (None, Some(color)) => format!("Titles in {}", super::understand::color_name(color)),
+        _ => format!(
+            "{} titles",
+            captions::look_name(edit.values.choice("style"))
+        ),
+    };
+    Ok((title, Some(String::new())))
 }
 
 /// Takes out what the new text stands in for.
@@ -58,8 +176,17 @@ fn replace(edit: &mut Edit, old: Vec<String>) -> Result<()> {
 }
 
 /// The line `add_hook` uses when nobody typed one.
-pub(super) fn best_hook(said: &super::said::Said) -> Option<String> {
+pub(super) fn best_hook(said: &Said) -> Option<String> {
     recipes::hook_from(&said.words).map(|(text, _)| text)
+}
+
+/// What a title says until somebody types over it: the best line that was said, when VeeCut knows
+/// the words already and it is not on screen yet.
+fn own_words(edit: &Edit) -> String {
+    let said = Said::saved(edit.scene.dir(), &edit.p);
+    let line = said.as_ref().and_then(best_hook);
+    let line = line.filter(|line| written(&edit.p).all(|(_, text)| text.text != *line));
+    line.map_or_else(|| "Your title".into(), |line| line.replace('*', ""))
 }
 
 pub(super) fn hook(edit: &mut Edit) -> Result<Report> {
@@ -95,7 +222,10 @@ pub(super) fn hook(edit: &mut Edit) -> Result<Report> {
 }
 
 pub(super) fn title(edit: &mut Edit) -> Result<Report> {
-    let text = edit.values.text("text").expect("required");
+    let text = match edit.values.text("text") {
+        Some(text) => text,
+        None => own_words(edit),
+    };
     let at = edit.values.seconds("at").unwrap_or(edit.scene.at);
     let lasts = edit.values.seconds("seconds").unwrap_or(3.0);
     if at > edit.length() - 0.3 {
@@ -106,7 +236,7 @@ pub(super) fn title(edit: &mut Edit) -> Result<Report> {
         );
     }
     let safe = safe_area(&edit.p.canvas);
-    put(
+    let id = put(
         edit,
         &text,
         TextPreset::Title,
@@ -114,10 +244,45 @@ pub(super) fn title(edit: &mut Edit) -> Result<Report> {
         (Anim::Pop, Anim::Fade),
         Point::new(safe.x + safe.w / 2.0, safe.y + safe.h * 0.3),
     )?;
+    let place = edit.values.choice("place");
+    if place != "top" {
+        let mut graphics = edit.graphics();
+        super::added::put_at(edit, &mut graphics, &id, "title", place)?;
+    }
     Ok((
-        format!("Added {}", quote(&text, 40)),
+        format!("Added {}", quote(&text.replace('*', ""), 40)),
         Some(format!("at {}", super::clock(at))),
     ))
+}
+
+/// When the person on the main track is seen from `from` on: the first moment without another
+/// picture over all of it, and for how many of `lasts` seconds. `from` when there is none.
+fn seen(p: &Project, from: f64, lasts: f64) -> (f64, f64) {
+    /// Long enough to read a name.
+    const READ: f64 = 1.5;
+    let mut over: Vec<(f64, f64)> = (p.tracks.iter())
+        .filter(|track| track.kind == TrackKind::Overlay && !track.hidden)
+        .flat_map(|track| &track.items)
+        .filter(|item| (item.clip()).is_some_and(|clip| clip.frame.is_none() && !clip.cut_out()))
+        .map(|item| (item.start, item.end()))
+        .collect();
+    over.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut at = from;
+    for &(start, end) in &over {
+        if start - at >= READ {
+            break;
+        }
+        at = at.max(end);
+    }
+    let next = over
+        .iter()
+        .map(|&(start, _)| start)
+        .find(|&start| start > at);
+    let until = next.unwrap_or(f64::MAX).min(super::length(p));
+    match until - at >= READ {
+        true => (at, lasts.min(until - at)),
+        false => (from, lasts),
+    }
 }
 
 pub(super) fn name_tag(edit: &mut Edit) -> Result<Report> {
@@ -134,16 +299,19 @@ pub(super) fn name_tag(edit: &mut Edit) -> Result<Report> {
         .filter(|item| item.start < 1.0)
         .map(Item::end)
         .fold(0.5, f64::max);
-    let at = edit
-        .values
-        .seconds("at")
-        .unwrap_or_else(|| after_hook.min((edit.length() - 4.0).max(0.0)));
+    let (at, lasts) = match edit.values.seconds("at") {
+        Some(at) => (at, 4.0),
+        None => {
+            let from = after_hook.min((edit.length() - 4.0).max(0.0));
+            seen(&edit.p, from, 4.0)
+        }
+    };
     let safe = safe_area(&edit.p.canvas);
     put(
         edit,
         &text,
         TextPreset::LowerThird,
-        (at, 4.0),
+        (at, lasts),
         (Anim::SlideRight, Anim::Fade),
         Point::new(safe.x + safe.w * 0.35, safe.y + safe.h * 0.83),
     )?;

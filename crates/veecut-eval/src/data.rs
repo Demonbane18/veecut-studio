@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use veecut_engine::{
     project::{PROJECT_FILE, Project, VideoKind},
+    recipes,
     transcript::Transcript,
 };
 
@@ -406,7 +407,9 @@ pub fn projects(root: &Path) -> Result<(Vec<PathBuf>, Vec<Project>, Vec<Transcri
                 .is_some_and(|n| n.to_string_lossy().starts_with("transcript"))
                 && path.extension().is_some_and(|e| e == "json")
             {
-                transcripts.push(Transcript::load(&path)?);
+                // A clip has only the words of its own stretch, and a task is about all of them.
+                let own = Transcript::load(&path)?;
+                transcripts.push(recipes::whole(&dir, &own).unwrap_or(own));
             }
         }
         paths.push(path);

@@ -75,7 +75,12 @@ enum Act {
     Delete,
 }
 
-pub(in crate::app) fn project_cards(workspace: &Workspace) -> Result<Vec<ProjectCard>> {
+/// The projects, the `new` ones first and in the order of their names: the clips of one recording
+/// are finished in any order.
+pub(in crate::app) fn project_cards(
+    workspace: &Workspace,
+    new: &HashSet<PathBuf>,
+) -> Result<Vec<ProjectCard>> {
     let cards = workspace.list_projects()?.into_iter().map(|(slug, path)| {
         let file = path.join(PROJECT_FILE);
         let project = Project::load(&file).ok();
@@ -94,7 +99,12 @@ pub(in crate::app) fn project_cards(workspace: &Workspace) -> Result<Vec<Project
             },
         }
     });
-    Ok(cards.collect())
+    let mut cards: Vec<_> = cards.collect();
+    cards.sort_by_cached_key(|card| {
+        let new = new.contains(&card.path);
+        (!new, new.then(|| (card.name.len(), card.name.clone())))
+    });
+    Ok(cards)
 }
 
 /// "Today", "Yesterday", "Monday", "Dec 19", "Dec 19, 2025".

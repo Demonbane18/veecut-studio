@@ -321,7 +321,12 @@ impl Note {
     /// What it cost, as far as anybody knows.
     pub fn price(&self) -> String {
         let Some(agent) = self.agent else {
-            return "Free, on this computer".into();
+            let online = |step: &Step| actions::goes_online(&step.action);
+            return if self.steps.iter().any(online) {
+                "Free, from picture sites".into()
+            } else {
+                "Free, on this computer".into()
+            };
         };
         match (self.cost, agent.cost_note()) {
             (Some(cost), Some(what)) => format!("${cost:.2} {what}"),
@@ -1443,7 +1448,7 @@ mod tests {
         notes
             .transition(dir, failed, State::Working, None, None)
             .unwrap();
-        let reason = Some("Claude Code hit its limit.".to_string());
+        let reason = Some("Claude hit its limit.".to_string());
         notes
             .transition(dir, failed, State::Failed, Some(0.5), reason.clone())
             .unwrap();
@@ -1550,7 +1555,7 @@ mod tests {
             (Some(AgentKind::Claude), State::Failed)
         );
         assert_eq!(note.model.model.as_deref(), Some("opus"));
-        assert_eq!(note.who(), "Claude Code · opus");
+        assert_eq!(note.who(), "Claude · opus");
     }
 
     #[test]

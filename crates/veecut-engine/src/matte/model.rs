@@ -36,6 +36,10 @@ pub(super) fn ready() -> bool {
     download::verified(&path(), MODEL.bytes, MODEL.sha256).unwrap_or(false)
 }
 
+pub(super) fn download_size() -> Option<u64> {
+    (!ready()).then_some(MODEL.bytes)
+}
+
 pub(super) fn status() -> String {
     let bytes = MODEL.bytes;
     match std::fs::metadata(path()) {

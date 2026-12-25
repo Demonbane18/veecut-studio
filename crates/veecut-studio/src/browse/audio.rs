@@ -2,11 +2,11 @@
 //! Whatever has to be fetched or made for the edit goes through [`Studio::make`].
 use super::*;
 use std::sync::Arc;
-use veecut_engine::generate::Stop;
+use veecut_engine::{actions::NothingToDo, generate::Stop};
 
 mod find;
 mod mic;
-mod music;
+pub(in crate::app) mod music;
 mod own;
 pub(in crate::app) mod player;
 mod record;
@@ -177,7 +177,14 @@ impl Making {
                     tell,
                     stop,
                 };
-                let made = theirs(&mut bench)?;
+                let same = bench.project.clone();
+                let made = match theirs(&mut bench) {
+                    // That it is like that already is an answer.
+                    Err(error) if error.is::<NothingToDo>() => {
+                        return Ok((same, Made::new(error.to_string())));
+                    }
+                    made => made?,
+                };
                 bench.project.normalize();
                 Ok((bench.project, made))
             }),
@@ -330,6 +337,10 @@ impl Studio {
             self.browse.audio.making = Some(again);
             return;
         }
+        if next == making.base {
+            self.post_status(StatusKind::Status, made.said);
+            return;
+        }
         let changed = self.apply(vec![Op::Set {
             path: "/".into(),
             value: json!(next),
@@ -352,9 +363,7 @@ impl Studio {
 /// person's own.
 pub(in crate::app) fn own_sound(path: &Path) -> Option<&'static str> {
     use veecut_engine::sfx::{Bed, Sound};
-    let file = filename(path);
-    let bed = |bed: &Bed| file.starts_with(&format!("music-{}-", bed.slug()));
-    if let Some(bed) = Bed::ALL.into_iter().find(bed) {
+    if let Some(bed) = veecut_engine::sfx::made_bed(path) {
         return Some(bed.label());
     }
     let kit = Path::new(".veecut/sfx");
@@ -367,7 +376,9 @@ pub(in crate::app) fn own_sound(path: &Path) -> Option<&'static str> {
     Some(match sound {
         // It plays the same chords.
         Sound::Calm => Bed::Pads.label(),
-        bed if bed.is_bed() => music::loop_name(bed),
+        // As earlier versions laid them.
+        Sound::Chiptune => Bed::Arcade.label(),
+        Sound::ForestNight => Bed::Forest.label(),
         cue => sounds::name(cue),
     })
 }
@@ -555,6 +566,28 @@ mod tests {
         rig.frame(vec![]);
         rig.frame(vec![]);
         assert!(rig.sees("Search again") && rig.sees("Add Gentle"));
+    }
+
+    #[test]
+    fn a_mood_searches_the_free_music_and_a_second_press_brings_the_lists_back() {
+        let name = "a_mood_searches_the_free_music_and_a_second_press_brings_the_lists_back";
+        let found = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(&found, r#"{"candidates":[],"warnings":[]}"#).unwrap();
+        let found = found.path().to_str().unwrap();
+        if !testing::with_ffmpeg(module_path!(), name, &[("VEECUT_STUDIO_FOUND", found)]) {
+            return;
+        }
+        let mut rig = studio();
+        rig.frame(vec![]);
+        rig.click("Chill", false);
+        until(&mut rig, "the search", |s| {
+            s.browse.audio.music.finder.empty_handed()
+        });
+        assert_eq!(rig.studio.browse.audio.music.finder.query, "Chill");
+        rig.frame(vec![]);
+        assert!(rig.sees("Nothing found. Try other words."));
+        rig.click("Chill", false);
+        assert!(!rig.studio.browse.audio.music.finder.open());
     }
 
     #[test]

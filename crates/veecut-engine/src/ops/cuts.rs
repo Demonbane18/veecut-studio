@@ -3,6 +3,7 @@
 use serde_json::{Map, Value, json};
 
 use super::{EPS, Op};
+use crate::derive::same_recording;
 use crate::project::{AssetKind, Item, Project, Transition, TransitionKind};
 
 /// Fewer seconds than this between two flashes could make more than three in a second, which can
@@ -24,7 +25,8 @@ pub struct EveryCut {
 ///
 /// A transition takes at most half of the shorter clip beside it, so part of every clip plays
 /// untouched. One that would have to be cut to less than half its length is left out. A crossfade
-/// blends with what the file holds after the cut, so no clip, caption or sound moves.
+/// blends with what the file holds after the cut, so no clip, caption or sound moves. Where that was
+/// cut out, the last picture before the cut stands still instead, and nothing of it is heard.
 pub fn every_cut(project: &Project, transition: Option<&Transition>) -> EveryCut {
     cuts(project, transition, None)
 }
@@ -58,12 +60,13 @@ pub fn longest(project: &Project, item: &str, kind: TransitionKind) -> f64 {
 fn cuts(project: &Project, transition: Option<&Transition>, only: Option<&str>) -> EveryCut {
     let mut done = EveryCut::default();
     let items = &project.main().items;
-    // What each clip becomes: its length and its transition.
-    let mut after: Vec<(f64, Option<Transition>)> = items
+    // What each clip becomes: its length, its transition and whether that blends with a still.
+    let mut after: Vec<(f64, Option<Transition>, bool)> = items
         .iter()
         .map(|item| {
             let own = item.clip().and_then(|clip| clip.transition.clone());
-            (item.duration, own)
+            let still = item.clip().is_some_and(|clip| clip.over_still);
+            (item.duration, own, still)
         })
         .collect();
     let mut flashed = f64::NEG_INFINITY;
@@ -74,7 +77,7 @@ fn cuts(project: &Project, transition: Option<&Transition>, only: Option<&str>) 
         let Some(before) = i.checked_sub(1).map(|i| &items[i]) else {
             // The first clip has no cut before it, but it can come in with a move.
             if transition.is_none() {
-                after[i].1 = None;
+                (after[i].1, after[i].2) = (None, false);
             }
             continue;
         };
@@ -107,6 +110,9 @@ fn cuts(project: &Project, transition: Option<&Transition>, only: Option<&str>) 
                 fits
             }
         };
+        after[i].2 = next.as_ref().is_some_and(|next| {
+            next.kind == TransitionKind::Crossfade && left_out(project, before, &items[i])
+        });
         after[i].1 = next;
     }
     // What each clip lends to the crossfade after it. No clip shares more than half of itself, and
@@ -123,13 +129,16 @@ fn cuts(project: &Project, transition: Option<&Transition>, only: Option<&str>) 
             });
         after[i - 1].0 = own + blend;
     }
-    for (item, (duration, transition)) in items.iter().zip(after) {
+    for (item, (duration, transition, still)) in items.iter().zip(after) {
         let mut patch = Map::new();
         if (duration - item.duration).abs() > EPS {
             patch.insert("duration".into(), json!(duration));
         }
         if item.clip().is_some_and(|c| c.transition != transition) {
             patch.insert("transition".into(), json!(transition));
+        }
+        if item.clip().is_some_and(|c| c.over_still != still) {
+            patch.insert("over_still".into(), json!(still));
         }
         if !patch.is_empty() {
             done.ops.push(Op::Patch {
@@ -139,6 +148,21 @@ fn cuts(project: &Project, transition: Option<&Transition>, only: Option<&str>) 
         }
     }
     done
+}
+
+/// Whether something was cut out between two main clips that show one recording.
+fn left_out(project: &Project, before: &Item, next: &Item) -> bool {
+    let (Some(a), Some(b)) = (before.clip(), next.clip()) else {
+        return false;
+    };
+    let (Some(from), Some(to)) = (project.asset(&a.asset), project.asset(&b.asset)) else {
+        return false;
+    };
+    // The seconds of a file a tool made are not the recording's, and it holds only the part it was
+    // made for and what was cut out around that.
+    from.kind != AssetKind::Image
+        && same_recording(from, to)
+        && (from.id != to.id || (b.src_in - a.src_out(next.start - before.start)).abs() > 0.001)
 }
 
 /// `wanted` as long as the clips allow, in whole frames, or nothing where it does not fit.
@@ -271,6 +295,42 @@ mod tests {
         let lengths =
             |p: &Project| -> Vec<f64> { p.main().items.iter().map(|i| i.duration).collect() };
         assert!(near(&lengths(&p), &lengths(&before)), "{:?}", lengths(&p));
+    }
+
+    #[test]
+    fn a_crossfade_blends_with_a_still_only_where_something_was_cut_out() {
+        let mut p = edit(&[2.0, 2.0, 2.0, 2.0, 2.0]);
+        for (id, path) in [
+            ("other", "other.mp4"),
+            ("steady", "media/film-steady-0a1b2c3d.mov"),
+        ] {
+            let mut asset = p.assets[0].clone();
+            (asset.id, asset.path) = (id.into(), path.into());
+            p.assets.push(asset);
+        }
+        // Split, a part cut out, the same recording steadied, another recording.
+        let clips = [
+            ("film", 5.0),
+            ("film", 7.0),
+            ("film", 10.0),
+            ("steady", 1.0),
+            ("other", 3.0),
+        ];
+        for (item, (asset, src_in)) in p.main_mut().items.iter_mut().zip(clips) {
+            let clip = item.clip_mut().unwrap();
+            (clip.asset, clip.src_in) = (asset.into(), src_in);
+        }
+        let before = p.clone();
+        let stills = |p: &Project| -> Vec<bool> {
+            let clips = p.main().items.iter().filter_map(Item::clip);
+            clips.map(|clip| clip.over_still).collect()
+        };
+        put(&mut p, Some(tr(TransitionKind::Crossfade, 0.5)));
+        assert_eq!(stills(&p), [false, false, true, true, false]);
+        put(&mut p, Some(tr(TransitionKind::ZoomIn, 0.5)));
+        assert_eq!(stills(&p), [false; 5], "it lends nothing");
+        put(&mut p, None);
+        assert_eq!(p, before);
     }
 
     #[test]

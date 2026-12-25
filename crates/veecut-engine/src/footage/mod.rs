@@ -360,6 +360,17 @@ pub fn search(query: &str, opts: &SearchOptions) -> Result<SearchResult> {
     Ok(out)
 }
 
+/// The first picture of each of these articles of the English Wikipedia, with its rights as Wikimedia
+/// Commons has them. Surer than a search where the article is known to be about the thing.
+pub fn of_articles(titles: &[String]) -> Result<Vec<(String, Candidate)>> {
+    let mut found = Vec::new();
+    for some in titles.chunks(50) {
+        let answer = commons::of_articles(some)?.into_iter();
+        found.extend(answer.map(|(title, c)| (title, c.tidy())));
+    }
+    Ok(found)
+}
+
 /// A downloaded file with its provenance.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fetched {
@@ -1029,7 +1040,8 @@ mod tests {
     #[test]
     fn found_files_are_asked_for_with_encryption() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/song.mp3", listener.local_addr().unwrap());
+        let address = listener.local_addr().unwrap();
+        let url = format!("http://{address}/song.mp3");
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0u8; 3];
@@ -1039,6 +1051,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let part = dir.path().join("song.part");
         assert!(download_found(&url, &part, IMAGE_CAP, MediaKind::Music).is_err());
+        // When nobody asked the server, as behind a proxy, this ends its wait and fails the test.
+        let _ = std::net::TcpStream::connect(address);
         assert_ne!(&server.join().unwrap(), b"GET");
         // Nor does a server get a request that a redirect or a caller left without it.
         let plain = download(&url, &part, IMAGE_CAP, MediaKind::Music, true, None, None);

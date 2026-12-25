@@ -4,19 +4,28 @@
 //! turns typed words into actions and [`run`] does one. An action works on a copy of the project
 //! through `ops`; the caller saves the result as one undo step.
 
+mod added;
 mod asks;
 mod background;
+mod cameras;
 mod captions;
+mod chosen;
 mod clips;
 mod colors;
 mod cuts;
+mod downloads;
 mod frame;
 mod inputs;
+mod limits;
 mod list;
 mod loudness;
+mod near;
+mod parts;
 mod picture;
+mod pictures;
 mod place;
 mod said;
+mod shorter;
 mod sound;
 mod spoken;
 mod suggest;
@@ -35,17 +44,20 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 
 use crate::generate::Stop;
-use crate::project::{Color, Project, VideoKind};
+use crate::project::{CaptionMode, Color, Item, Project, Track, TrackKind, VideoKind};
 use crate::recipes::CANCELLED;
 use crate::transcript::Transcript;
 use crate::workspace::Workspace;
 
 pub use captions::named_looks as caption_looks;
+pub use downloads::{Download, Model, agree, download_first};
 pub use inputs::{check, parse_seconds};
 pub use loudness::measure;
+pub use near::{Closest, closest};
+pub use pictures::without_pictures;
 pub use spoken::{Spoken, cut, regroup_captions, restyle_captions, spoken};
 pub use suggest::suggest;
-pub use understand::{nearest, understand, understand_with};
+pub use understand::{understand, understand_with};
 
 use inputs::Values;
 
@@ -240,6 +252,11 @@ pub fn find(id: &str) -> Option<&'static Action> {
     all().iter().find(|action| action.id == id)
 }
 
+/// Whether an action asks a site on the web for something. Every other one stays on this computer.
+pub fn goes_online(action: &str) -> bool {
+    action == "find_pictures"
+}
+
 /// A run in progress: the working copy and what to report about it.
 struct Edit<'a> {
     scene: &'a Scene<'a>,
@@ -290,6 +307,10 @@ fn run_after(
     progress: &mut dyn FnMut(&str),
     stop: &Stop,
 ) -> Result<Done> {
+    // "remove what=music" is what `remove_music` does.
+    if let Some((id, inputs)) = added::own_action(id, inputs) {
+        return run_after(transcripts, id, &inputs, scene, progress, stop);
+    }
     let action = find(id).with_context(|| unknown(id))?;
     let mut edit = Edit {
         scene,
@@ -302,7 +323,8 @@ fn run_after(
         progress,
         stop,
     };
-    if edit.p.main().items.is_empty() {
+    // A voice with captions is an edit too, also before there are pictures to it.
+    if edit.p.duration() <= 0.0 {
         bail!("Add a video first; this edit is still empty.");
     }
     edit.gate()?;
@@ -310,11 +332,13 @@ fn run_after(
         "cut_pauses" => cuts::pauses(&mut edit),
         "cut_retakes" => cuts::retakes(&mut edit),
         "cut_phrase" => cuts::phrase(&mut edit),
-        "make_shorter" => cuts::shorter(&mut edit),
+        "cut_part" => parts::cut(&mut edit),
+        "make_shorter" => shorter::shorter(&mut edit),
         "slow_motion" => cuts::slow_motion(&mut edit),
         "speed_up" => cuts::speed_up(&mut edit),
         "speed_silence" => cuts::speed_silence(&mut edit),
         "cut_to_beat" => clips::cut_to_beat(&mut edit),
+        "cut_faster" => clips::cut_faster(&mut edit),
         "beat_marks" => clips::beat_marks(&mut edit),
         "add_captions" => captions::add(&mut edit),
         "caption_style" => captions::style(&mut edit),
@@ -323,6 +347,7 @@ fn run_after(
         "remove_captions" => captions::remove(&mut edit),
         "add_hook" => text::hook(&mut edit),
         "add_title" => text::title(&mut edit),
+        "change_text" => added::change(&mut edit),
         "add_sticker" => picture::sticker(&mut edit),
         "name_tag" => text::name_tag(&mut edit),
         "end_card" => text::end_card(&mut edit),
@@ -338,6 +363,7 @@ fn run_after(
         "save_sound" => voice::save(&mut edit),
         "picture_here" => picture::here(&mut edit),
         "add_broll" => picture::broll(&mut edit),
+        "find_pictures" => pictures::find(&mut edit),
         "hide_this" => picture::hide(&mut edit),
         "blur_background" => background::blur(&mut edit),
         "remove_background" => background::remove(&mut edit),
@@ -347,6 +373,9 @@ fn run_after(
         "colors" => colors::change(&mut edit),
         "smooth_skin" => colors::smooth_skin(&mut edit),
         "effect" => colors::effect(&mut edit),
+        "resize" => chosen::resize(&mut edit),
+        "effect_strength" => chosen::effect_strength(&mut edit),
+        "keep_moving" => chosen::keep_moving(&mut edit),
         "mirror" => frame::mirror(&mut edit),
         "crop_to" => frame::crop(&mut edit),
         "corner_picture" => frame::corner(&mut edit),
@@ -358,13 +387,33 @@ fn run_after(
         "speed_ramp" => clips::ramp(&mut edit),
         "steady" => clips::steady(&mut edit),
         "follow_me" => clips::follow(&mut edit),
+        "switch_camera" => cameras::switch(&mut edit),
         "change_shape" => picture::change_shape(&mut edit),
         "fill_sides" => frame::fill_sides(&mut edit),
+        "remove" => added::remove(&mut edit),
+        "move" => added::shift(&mut edit),
         "start_over" => list::start_over(&mut edit),
         "check_video" => list::check_video(&mut edit),
         other => unreachable!("action {other} has no code"),
     }?;
     edit.gate()?;
+    // Whatever was asked for, nobody finds out from the video that a caption no longer shows.
+    fn shown(p: &Project) -> impl Iterator<Item = &Track> {
+        p.tracks
+            .iter()
+            .filter(|track| track.kind != TrackKind::Audio)
+    }
+    let was = scene.project;
+    let changed = edit.p.canvas != was.canvas
+        || edit.p.captions != was.captions
+        || !shown(&edit.p).eq(shown(was));
+    if changed && edit.p.captions.mode != CaptionMode::Off {
+        let mut graphics = edit.graphics();
+        let hidden = list::hidden_captions(&mut graphics, &edit.p);
+        if hidden.len() > list::hidden_captions(&mut graphics, was).len() {
+            edit.warnings.extend(list::no_room(&hidden));
+        }
+    }
     let Edit {
         mut p,
         mut changed,
@@ -394,33 +443,6 @@ fn run_after(
         transcripts,
         project: p,
     })
-}
-
-/// Bytes that running `steps` downloads before anything else: the speech model, when nobody has
-/// listened to all of this edit yet, or a recipe has to listen again, and the model is not here. A
-/// window asks before it starts that.
-pub fn download_first(steps: &[Match], scene: &Scene) -> Option<u64> {
-    if steps.iter().any(|step| step.action == "start_over")
-        && let Some(bytes) = list::start_over_downloads(scene)
-    {
-        return Some(bytes);
-    }
-    let needs_words = |step: &Match| match step.action {
-        "cut_pauses" | "cut_retakes" | "cut_phrase" | "make_shorter" | "speed_silence"
-        | "add_captions" | "punch_ins" | "add_broll" => true,
-        "add_hook" => !step.inputs.contains_key("text"),
-        _ => step.inputs.contains_key("phrase"),
-    };
-    let known = || {
-        matches!(
-            crate::recipes::unheard(scene.dir(), scene.project),
-            Ok(false)
-        )
-    };
-    if !steps.iter().any(needs_words) || known() {
-        return None;
-    }
-    crate::recipes::listen_downloads(scene.dir(), scene.project)
 }
 
 /// What an action reports: its title, and its detail when that is not the change in length.
@@ -514,8 +536,10 @@ fn unknown(id: &str) -> String {
     )
 }
 
+/// Where the picture ends. A voice with captions and no picture yet is as long as they are.
 fn length(p: &Project) -> f64 {
-    p.main().items.last().map_or(0.0, |item| item.end())
+    let picture = p.main().items.last().map(Item::end);
+    picture.unwrap_or_else(|| p.duration())
 }
 
 /// "1:09"
@@ -562,5 +586,5 @@ fn quote(text: &str, max: usize) -> String {
         }
         short.push_str(word);
     }
-    format!("“{short}…”")
+    format!("“{}…”", short.trim_end_matches(['.', ',']))
 }

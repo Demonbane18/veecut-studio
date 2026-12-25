@@ -8,16 +8,20 @@ Start with the first three. They are the dependable ones. The other seven are ex
 
 | Kind | For | What the recipe does |
 | --- | --- | --- |
-| `talking-head-short` | Reels, TikTok, Shorts | 9:16, cuts pauses and retakes, face crop, 1.15x punch-ins so no shot runs past 2.8 s, hook text, captions off the face, B-roll from `--broll`, music and sound effects from your style |
-| `talking-head-long` | YouTube, Facebook feed | 16:9, natural cuts, 1.10x punch-ins about every 7 s, captions off the face, B-roll from `--broll` |
-| `tutorial` | Screen recordings | 16:9, natural cuts, word-free silent stretches of 2 s or more played 2 to 8 times faster with a speed label (narration always at normal speed), subtitles low in the frame |
-| `podcast` (experimental) | Podcasts, interviews | One camera: gentle punch-ins. Two to four cameras: synced by sound, cuts to whoever speaks |
-| `clips` (experimental) | Long video to shorts | Finds the strongest 20 to 60 s moments and makes one vertical draft per moment. Optional `--broll` cutaways follow each clip's own sentences. |
-| `vlog` (experimental) | Trips, days, events | Footage cut to the music's beat, each shot used once, photos panned and zoomed |
-| `explainer` (experimental) | Faceless narration | Ordered images/video per sentence, hold/push/glide motion, heading cards, ducked music; big centered captions without visuals |
-| `promo` (experimental) | Launches, ads | Lines of copy slammed on the beat over footage, ending on a call to action |
+| `talking-head-short` | Reels, TikTok, Shorts | 9:16, cuts pauses and retakes, face crop, 1.15x zooms so no shot runs past 2.8 s, hook text, captions off the face, B-roll from `--broll`, music and sound effects from your style |
+| `talking-head-long` | YouTube, Facebook feed | Natural cuts, 1.10x zooms about every 7 s, captions off the face, B-roll from `--broll` |
+| `tutorial` | Screen recordings | Natural cuts, word-free silent stretches of 2 s or more played 2 to 8 times faster with a speed label (narration always at normal speed), subtitles low in the frame |
+| `podcast` (experimental) | Podcasts, interviews | One camera: gentle zooms. Two to four cameras: synced by sound, cuts to whoever speaks, by the microphones or, when they share one, by their mouths |
+| `clips` (experimental) | Long video to shorts | Finds the strongest 20 to 60 s moments that make sense by themselves, a question together with its answer, and makes one vertical draft per moment. When there are fewer than you asked for, it makes fewer. With two people in the picture the crop shows the one who speaks. Optional `--broll` cutaways follow each clip's own sentences. |
+| `vlog` (experimental) | Trips, days, events | Footage cut to the music's beat, each shot used once, photos panned and zoomed. Without a song VeeCut makes the music |
+| `explainer` (experimental) | Faceless narration | Ordered images/video per sentence, hold/push/glide motion, heading cards, ducked music; without visuals big captions on a moving background whose colors suit the subject |
+| `promo` (experimental) | Launches, ads | Lines of copy slammed on the beat over footage, ending on a call to action. Without a song VeeCut makes the music |
 | `music-video` (experimental) | Songs, lyric videos | Footage cut on the beat, lyrics from LRC or transcribed from the song |
-| `documentary` (experimental) | A talking head as a fast documentary | 16:9, found pictures on most lines, re-coloured, with your face between runs, cut effects, word-by-word captions, a click on every change and a music bed cut under the punchline |
+| `documentary` (experimental) | A talking head as a fast documentary | Found pictures on most lines, re-coloured, with your face between runs, cut effects, word-by-word captions, a click on every change and a music bed cut under the punchline |
+
+Shorts and clips are 9:16, and an explainer follows `format` in your style. Everything else keeps the shape most of your footage was filmed in. `--aspect 9:16`, `16:9`, `1:1` or `4:5` chooses another one. Then each shot is aimed at the person or the action in it, and VeeCut says when a lot is cut off.
+
+A video is named after your file or folder. A name that a camera made up, such as `IMG_0130`, becomes the kind and the day: "Short video, Dec 25". `--name` gives it another.
 
 Most rules come from Herk Edit Kit's editing playbook. The documentary edit follows NextPhase Editor V1's published measurements. [CREDITS.md](../CREDITS.md) says what came from whom.
 
@@ -36,6 +40,8 @@ veecut studio               # opens the desktop editor on the same projects
 Without `--kind`, VeeCut looks at the files and says in one line what it chose and why: a screen recording becomes a tutorial, a tall talk a short, a talk over three minutes a long video, two cameras of the same talk a podcast, pictures with a narration an explainer, and clips with a song a vlog. `veecut edit --kind tutorial` (or any kind above) decides it yourself.
 
 Name several files or a folder and each gets its part: `veecut edit inbox/trip --kind vlog` takes the clips, the song and the text in it. Several recordings follow each other in one edit. When something is missing, `veecut edit` lists all of it before it starts, with a command that works.
+
+Want clips about something? `veecut edit inbox/talk.mp4 --kind clips --about "navigation, descent"` takes only moments in which one of these words is said.
 
 To review before exporting, use `veecut edit --no-render`. It saves the timeline and prints a preview command for each project. For a numbered draft, run `veecut render -p SLUG`. All shapes and section tests share one version sequence. `veecut status -p SLUG` lists drafts, sections and named finals separately.
 
@@ -62,6 +68,8 @@ veecut edit --script inbox/script.txt --voice Ximena --broll inbox/chart.png inb
 ```
 
 The script is a text file or the words themselves. A voice needs one download, and VeeCut names the size first; add `--download` to agree. Numbers, dates and pesos are read out, and the captions show exactly what you wrote. The same `--script` makes a documentary with `--kind documentary`. To add a voice-over to an edit you already have, use `veecut say "…" --captions`.
+
+Without pictures the words stand large on a background that moves gently for the whole length, in colors that suit what you talk about: green for money, blue for phones and computers, and so on. Add `--find`, or say `veecut do "find pictures"` later (`"hanapan ng pictures"` works too), and VeeCut looks for free pictures of the things you name, in English or Taglish. Each one shows only while its thing is talked about, and the words carry the rest. Searching sends those words to the picture sites, so VeeCut only does it when you ask.
 
 Without `--voice`, an audio source supplies narration, or the first video supplies its sound when no audio source is given. `--voice` always takes precedence. Visuals repeat to cover narration; short B-roll repeats within its sentence without shifting later shots. Visual video audio stays muted. Music follows the style's sound setting.
 
@@ -90,7 +98,7 @@ veecut edit inbox/take.mp4 --kind documentary --broll inbox/office.mp4 inbox/cha
 
 `--broll` brings your own pictures, which go first. `--find` searches free footage for the rest of the lines. On the first screen of the app these are **Add pictures** and **Find free ones**.
 
-Each search pairs a line's own name or concrete word with the video's subject (the things you say more than once), so "the test" becomes "sls test" in a video about the SLS. Results only go in when their title matches the search, and titles about abuse, violence or sex are left out. **Found footage is still matched by words, so look at every picture before you publish.**
+VeeCut searches for the things a line names: keys, a phone, a place, a person's or a mission's name. Verbs, times and amounts are never searched for, and a name that keeps coming back is added to plain words, so "craters" becomes "moon craters" in a video about the moon. Results only go in when their title names the thing, each one stays with the line it was found for, and titles about abuse, violence or sex are left out. Where nothing fits, you stay on screen. **Found footage is still matched by words, so look at every picture before you publish.**
 
 ## Found footage and rights
 
@@ -98,7 +106,7 @@ Each search pairs a line's own name or concrete word with the video's subject (t
 
 `veecut find "calm piano" --music` and `veecut find "door slam" --sounds` search Openverse and Wikimedia Commons for songs and sound effects. They list only what a published video may use, with the page where you can listen. Share-alike music is left out: a video that plays it would have to go out under the same licence.
 
-`veecut fetch N` downloads number N into `footage/` (at most 150 MB for a video, 80 MB for music, 40 MB for a picture, preferring medium-size renditions), checks that it really is what it says it is, and adds it to the project with its source, licence and credit line. `--find` does the same for each run of pictures, up to 12 files per edit, and skips anything flagged. A fetched file keeps its licence record (`<file>.source.json`) wherever you use it later, for example as `--broll` in another edit.
+`veecut fetch N` downloads number N into `footage/` (at most 150 MB for a video, 80 MB for music, 40 MB for a picture, preferring medium-size renditions), checks that it really is what it says it is, and adds it to the project with its source, licence and credit line. `--find` does the same for each run of pictures, up to 24 files per edit, and skips anything flagged. A fetched file keeps its licence record (`<file>.source.json`) wherever you use it later, for example as `--broll` in another edit.
 
 Each file keeps its own licence, recorded in the project. `veecut sources` shows the rights table; `veecut sources --credits` prints credit lines for the video description.
 
@@ -162,7 +170,17 @@ The documentary edit places each hit 8 ms after its picture change at a fixed le
 
 ## Built-in music
 
-VeeCut plays three calm beds itself: `veecut music pads` (soft chords), `plucks` (a gentle string) and `beat` (light drums and electric piano). A bed is made for the length of your edit and ends with a last chord, so run the command again after you change the length. Nobody holds rights in this music. `veecut music pads --seconds 30 --out intro.wav` saves one as a file.
+VeeCut makes five kinds of music itself:
+
+| Name | Also | Good for |
+| --- | --- | --- |
+| Calm | `pads` | a voice, something calm or serious |
+| Gentle | `plucks` | a tutorial, a story |
+| Upbeat | `beat` | a vlog, a product |
+| Arcade | `arcade` | a game, a list |
+| Night forest | `forest` | a dark story: wind and crickets |
+
+`veecut music calm` puts one under the edit, and `veecut edit … --music calm` makes a first cut with it. A vlog or a promo without a song gets Upbeat: as long as its footage or its lines, up to a minute for a vlog, with every cut on a beat. Calm, Gentle and Upbeat end with a last chord, so run `veecut music` again after you change the length. Nobody holds rights in this music. `veecut music calm --seconds 30 --out intro.wav` saves one as a file.
 
 ## Voice-overs from your microphone
 

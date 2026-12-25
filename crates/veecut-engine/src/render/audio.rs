@@ -314,10 +314,14 @@ fn collect(project: &Project, dir: &Path, start: f64, end: f64) -> Result<Vec<Au
 
 /// How long the sound of a main-track clip blends with the clip before it and the one after it,
 /// and how many of its last seconds are not heard. Where the next clip begins with what this one
-/// still plays, the sound blends only until there: its first word would be heard twice.
+/// still plays, the sound blends only until there: its first word would be heard twice. What was cut
+/// out is not heard at all.
 pub(crate) fn overlaps(items: &[Item], i: usize) -> (f64, f64, f64) {
     let shared = |before: &Item, after: &Item| {
         let picture = (before.end() - after.start).max(0.0);
+        if after.clip().is_some_and(|clip| clip.over_still) {
+            return (picture, 0.0);
+        }
         let sound = (before.clip().zip(after.clip()))
             .filter(|(a, b)| a.asset == b.asset)
             .map(|(a, b)| (b.src_in - a.src_out(after.start - before.start)) / a.speed)
@@ -1330,6 +1334,37 @@ mod preview_tests {
             // The sped-up clip is alone here: it must not run dry before its end.
             assert!(peak(&mix[215_000..]) > 0.1, "{}", peak(&mix[215_000..]));
         }
+    }
+
+    /// The words that were cut out between two clips are not heard while the picture blends.
+    #[test]
+    fn a_crossfade_is_silent_about_what_was_cut_out() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = Project::new("slip", VideoKind::Vlog, Canvas::vertical());
+        project.audio.voice_cleanup = false;
+        // Something is said from 2 s to 3 s only.
+        let slip = "0.4*sin(2*PI*300*t)*between(t\\,2\\,3)";
+        sound(
+            &mut project,
+            dir.path(),
+            "talk",
+            slip,
+            6.0,
+            AssetRole::Source,
+        );
+        place(&mut project, "main", "a", "talk", 0.0, 0.0, 2.0);
+        place(&mut project, "main", "b", "talk", 2.0, 3.0, 3.0);
+        let fade = crate::project::Transition {
+            kind: crate::project::TransitionKind::Crossfade,
+            duration: 0.5,
+        };
+        let cut = crate::ops::every_cut(&project, Some(&fade));
+        crate::ops::apply_all(&mut project, &cut.ops).unwrap();
+        assert!(project.item("a").unwrap().end() > 2.4, "the picture blends");
+        assert!(peak(&left(&project, dir.path(), None)) < 0.01);
     }
 
     fn peak(samples: &[f32]) -> f32 {

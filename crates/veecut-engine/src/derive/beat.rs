@@ -14,11 +14,14 @@ use crate::analyze::{self, Beats};
 use crate::project::{AssetKind, Item, ItemBody, Marker, Project, TrackKind};
 use crate::transcript::Transcript;
 use crate::workspace::Workspace;
-use crate::{fsutil, media, recipes, voices};
+use crate::{fsutil, media, recipes, sfx, voices};
 
 /// The beats of a song or of a video's sound, in seconds of the file. They are worked out once
-/// and kept in the workspace.
+/// and kept in the workspace. Those of music VeeCut made are known.
 pub fn beats(ws: &Workspace, file: &Path) -> Result<Beats> {
+    if let Some(known) = sfx::bed_beats(file) {
+        return Ok(known);
+    }
     let cache = cache(ws, file)?;
     if let Some(known) = read(&cache) {
         return Ok(known);
@@ -36,7 +39,7 @@ pub fn beats(ws: &Workspace, file: &Path) -> Result<Beats> {
 
 /// [`beats`] without listening: None until somebody asked for them.
 pub fn known_beats(ws: &Workspace, file: &Path) -> Option<Beats> {
-    read(&cache(ws, file).ok()?)
+    sfx::bed_beats(file).or_else(|| read(&cache(ws, file).ok()?))
 }
 
 fn read(cache: &Path) -> Option<Beats> {

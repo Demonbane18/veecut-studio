@@ -75,6 +75,9 @@ const TRANSITIONS: Names = &[
     ("FADEWHITE", "fade_white"),
     ("FADE", "crossfade"),
     ("SLIDE", "slide_left"),
+    ("SLIDEUP", "slide_up"),
+    ("SLIDEDOWN", "slide_down"),
+    ("DETACH", "split"),
     ("SPIN", "spin"),
     ("WHIP", "whip"),
     ("WIPE", "wipe"),
@@ -102,7 +105,7 @@ const VOICES: Names = &[
 const CORNERS: [&str; 4] = ["top_left", "top_right", "bottom_left", "bottom_right"];
 
 /// Seconds as an input, in thousandths.
-fn time(t: f64) -> String {
+pub(super) fn time(t: f64) -> String {
     ((t * 1000.0).round() / 1000.0).to_string()
 }
 
@@ -268,6 +271,8 @@ pub(super) fn inputs(
             let only = ask.take("ONLY");
             ask.skip(&["file", "SAVE", "ALL", "DETACH"]);
             if let Some(format) = format {
+                // "Give me just the audio as mp3"
+                ask.take("ADD");
                 ask.set("format", format.into());
             }
             (save && sound) || format.is_some() && (save || sound || only)
@@ -275,7 +280,7 @@ pub(super) fn inputs(
         "filter" => filter(ask, this, selected),
         "colors" => colors(ask, this, selected),
         "smooth_skin" => smooth_skin(ask, this, selected),
-        "effect" => effect(ask, scene.at),
+        "effect" => effect(ask, scene.at, super::length(project)),
         "mirror" => {
             let over = ask.take("UPSIDEDOWN");
             let flip = ask.take("MIRROR") | over;
@@ -305,7 +310,10 @@ pub(super) fn inputs(
             // "Pause at 0:24" holds the picture; "cut the pause at 0:24" does not.
             let when = ask.slots.iter().any(|s| matches!(s, Slot::At(_)));
             let pause = when && !ask.has("REMOVE") && ask.take("PAUSE");
-            let holds = ask.take("FREEZE") | pause;
+            // "Stop the video at 0:20" may also end it there. "For 2 seconds" says it goes on.
+            let lasts = ask.slots.iter().any(|s| matches!(s, Slot::For(_)));
+            let stops = lasts && ask.take("STOPVIDEO");
+            let holds = ask.take("FREEZE") | pause | stops;
             ask.skip(&["ADD", "MAKE", "PICTURE", "clip"]);
             let end = super::length(project);
             if ask.take("LASTFRAME") | ask.take("ATEND") {
@@ -365,6 +373,58 @@ pub(super) fn inputs(
             ask.clips(this, selected);
             follow
         }
+        "switch_camera" => {
+            let which = ask.named(&[
+                ("OTHERCAM", "other"),
+                ("WHOSPEAKS", "speaker"),
+                ("CAMTURNS", "turns"),
+                ("CAM1", "1"),
+                ("CAM2", "2"),
+                ("CAM3", "3"),
+                ("CAM4", "4"),
+            ]);
+            // "Switch to" is how people ask for the beat as well.
+            let change = ask.take("MAKE") | ask.take("SYNC");
+            let camera = ["camera", "cameras", "cam", "cams", "angle", "angles"];
+            let camera = camera.into_iter().filter(|word| ask.take(word)).count() > 0;
+            ask.skip(&["ADD", "USE", "FOLLOW"]);
+            // "Every 10 seconds"
+            let every = ask.has("ALL") && !matches!(which, Some("other" | "speaker"));
+            let every = every.then(|| ask.lasts()).flatten();
+            ask.take("ALL");
+            if let Some(every) = every {
+                ask.set("every", time(every));
+            }
+            let which = match which {
+                Some(which) => Some(which),
+                None if every.is_some() => Some("turns"),
+                None => (change && camera).then_some("other"),
+            };
+            if let Some(which) = which {
+                ask.set("camera", which.into());
+            }
+            // One moment is where it starts.
+            match ask.pull(|s| matches!(s, Slot::Range(..) | Slot::At(_) | Slot::Here)) {
+                Some(Slot::Range(a, b)) => {
+                    ask.set("from", time(a));
+                    ask.set("to", time(b));
+                }
+                Some(Slot::At(t)) => {
+                    ask.set("from", time(t));
+                    if let Some(long) = ask.lasts() {
+                        ask.set("to", time(t + long));
+                    }
+                }
+                Some(_) => {
+                    if let Some(long) = ask.lasts() {
+                        ask.set("from", time(scene.at));
+                        ask.set("to", time(scene.at + long));
+                    }
+                }
+                None => {}
+            }
+            which.is_some() && (every.is_none() || camera || which == Some("turns"))
+        }
         "cut_to_beat" => {
             let on = ask.take("ONBEAT");
             let beat = ask.take("BEAT") | ask.take("WHEREBEAT") | on;
@@ -382,6 +442,11 @@ pub(super) fn inputs(
             ask.skip(&["MAKE", "ALL", "TO"]);
             whole || (song && sync && cuts)
         }
+        "cut_faster" => {
+            let more = ask.take("MORECUTS");
+            ask.skip(&["MAKE", "ALL", "TO"]);
+            more
+        }
         "beat_marks" => {
             let beat = ask.take("BEAT");
             let mark = ask.take("MARK");
@@ -392,9 +457,258 @@ pub(super) fn inputs(
             shown || beat && (mark || (timeline && show))
         }
         "fill_sides" => sides(ask, reader),
+        "remove" => remove(reader, ask),
+        "change_text" => change_text(reader, ask),
+        "move" => shift(reader, ask, this),
         _ => return None,
     };
     Some(if fits { ask.done() } else { None })
+}
+
+/// The words and pictures on the video, as people call them and as `remove`, `move` and
+/// `change_text` do.
+const TEXTS: Names = &[
+    ("TITLE", "title"),
+    ("HOOK", "hook"),
+    ("NAMETAG", "name_tag"),
+    ("ENDCARD", "end_card"),
+];
+const LAID: Names = &[
+    ("STICKER", "sticker"),
+    ("PICTURE", "picture"),
+    ("BROLL", "picture"),
+];
+
+/// Which of them is named.
+fn thing(ask: &mut Ask) -> Option<&'static str> {
+    if let Some(what) = ask.named(TEXTS) {
+        ask.take("TEXT");
+        return Some(what);
+    }
+    if ask.take("TEXT") {
+        return Some("text");
+    }
+    let what = ask.named(LAID)?;
+    ask.skip(&["PICTURE", "clip"]);
+    Some(what)
+}
+
+/// Which of several is meant, into `which` and `at`.
+fn which(reader: &Reader, ask: &mut Ask) {
+    if ask.take("ALL") {
+        ask.set("which", "all".into());
+    } else if ask.take("ONLYFIRST") | ask.take("ATSTART") | ask.take("START") {
+        ask.set("which", "first".into());
+    } else if ask.take("ONLYLAST") | ask.take("ATEND") | ask.take("END") {
+        ask.set("which", "last".into());
+    }
+    match ask.pull(|s| matches!(s, Slot::At(_) | Slot::Here)) {
+        Some(Slot::At(t)) => ask.set("at", time(t)),
+        Some(_) => ask.set("at", time(reader.scene.at)),
+        None => {}
+    }
+}
+
+/// When the text that says `words` comes on.
+fn when_shown(project: &Project, words: &str) -> Option<f64> {
+    let letters = |text: &str| -> String {
+        let letters = text.chars().filter(|c| c.is_alphanumeric());
+        letters.flat_map(char::to_lowercase).collect()
+    };
+    let mut texts = super::text::written(project);
+    let same = texts.find(|(_, text)| letters(&text.text) == letters(words));
+    same.map(|(item, _)| item.start)
+}
+
+fn remove(reader: &Reader, ask: &mut Ask) -> bool {
+    let project = reader.scene.project;
+    let one_zoom = |ask: &mut Ask| {
+        if let Some(Slot::At(t)) = ask.pull(|s| matches!(s, Slot::At(_))) {
+            ask.set("at", time(t));
+        }
+    };
+    if ask.take("NOZOOM") {
+        ask.skip(&["FACE", "ONFACE", "ALL", "EFFECT"]);
+        ask.set("what", "zooms".into());
+        one_zoom(ask);
+        return true;
+    }
+    // "Hide the title" takes it off. "Hide my name" covers a spot on the picture, and "hide his face
+    // with an emoji" wants one more.
+    let hides = ["TITLE", "HOOK", "ENDCARD", "STICKER"];
+    let sticker = ask.slots.iter().any(|s| matches!(s, Slot::Sticker(_)));
+    let hides = !ask.has("REMOVE") && !sticker && hides.iter().any(|m| ask.has(m));
+    if !(ask.take("REMOVE") || hides && ask.take("HIDE")) {
+        return false;
+    }
+    let bars = ask.has("BARS") && super::picture::has_bars(project);
+    let plain: Names = match bars {
+        true => &[("BARS", "bars")],
+        false => &[("ZOOM", "zooms"), ("SOUND", "sounds"), ("HIDE", "blur")],
+    };
+    if let Some(what) = ask.named(plain) {
+        ask.set("what", what.into());
+        ask.skip(&["ALL", "EFFECT", "SIDE", "ONFACE", "FACE"]);
+        if bars {
+            // "The black bars at the top and bottom"
+            while ask
+                .pull(|s| matches!(s, Slot::Area("top" | "bottom")))
+                .is_some()
+            {}
+        }
+        if what == "zooms" {
+            one_zoom(ask);
+        }
+        return true;
+    }
+    // "Remove earth.jpg", "remove the fire sticker", 'remove the title "Day 1"'
+    let named = ask.pull(|s| {
+        matches!(
+            s,
+            Slot::Sticker(_)
+                | Slot::File(_, AssetKind::Image | AssetKind::Video)
+                | Slot::Quote(_)
+                | Slot::Written(_)
+        )
+    });
+    let mut what = thing(ask);
+    let at = match named {
+        None => None,
+        Some(Slot::File(file, _)) => {
+            let pictures = super::added::named(project, "picture");
+            let shows = |i: &&&crate::project::Item| i.clip().is_some_and(|c| c.asset == file);
+            let Some(item) = pictures.iter().find(shows) else {
+                return false;
+            };
+            what = Some("picture");
+            Some(item.start)
+        }
+        Some(Slot::Sticker(_)) if what == Some("sticker") => {
+            // Which of several has that name is not written down for every kind.
+            if super::added::named(project, "sticker").len() > 1 {
+                return false;
+            }
+            None
+        }
+        Some(Slot::Quote(words) | Slot::Written(words)) if what.is_some() => {
+            let Some(at) = when_shown(project, &words) else {
+                return false;
+            };
+            Some(at)
+        }
+        Some(_) => return false,
+    };
+    let Some(what) = what else { return false };
+    which(reader, ask);
+    if let Some(at) = at {
+        ask.set("at", time(at));
+    }
+    // "Remove the text" could be the captions as well.
+    let which = ["which", "at"]
+        .iter()
+        .any(|id| ask.inputs.contains_key(*id));
+    if what == "text" && !which && super::captions::shown(project) {
+        return false;
+    }
+    ask.set("what", what.into());
+    true
+}
+
+fn change_text(reader: &Reader, ask: &mut Ask) -> bool {
+    if !ask.take("REWRITE") {
+        return false;
+    }
+    ask.skip(&["MAKE", "TO"]);
+    ask.skip(super::words::REWRITES);
+    let mut texts = Vec::new();
+    while let Some(Slot::Quote(text) | Slot::Written(text)) =
+        ask.pull(|s| matches!(s, Slot::Quote(_) | Slot::Written(_)))
+    {
+        texts.push(text);
+    }
+    let captions = ask.take("CAPTION") | ask.take("LYRIC");
+    // "The first line"
+    let line = ask.take("line").then_some("text");
+    let what = match captions {
+        true => Some("captions"),
+        false => thing(ask)
+            .filter(|what| !["sticker", "picture"].contains(what))
+            .or(line),
+    };
+    let (Some(what), Some(new)) = (what, texts.pop()) else {
+        return false;
+    };
+    which(reader, ask);
+    // Which of all the captions?
+    if captions && !ask.inputs.contains_key("at") {
+        return false;
+    }
+    if let Some(old) = texts.pop() {
+        let Some(at) = when_shown(reader.scene.project, &old) else {
+            return false;
+        };
+        ask.set("at", time(at));
+    }
+    ask.set("what", what.into());
+    ask.set("text", new);
+    texts.is_empty()
+}
+
+/// Where on the picture something should go, taken out of what was said with `take` and `slots`.
+pub(super) fn place(
+    take: &mut dyn FnMut(&str) -> bool,
+    slots: &mut Vec<Slot>,
+) -> Option<&'static str> {
+    let sides = ["top", "bottom", "center", "left", "right"];
+    let area = |s: &Slot| matches!(s, Slot::Area(area) if sides.contains(area));
+    if let Some(at) = slots.iter().position(area)
+        && let Slot::Area(area) = slots.remove(at)
+    {
+        // "Move it up to the top"
+        for word in ["HIGHER", "LOWERPLACE"] {
+            take(word);
+        }
+        return Some(if area == "center" { "middle" } else { area });
+    }
+    if take("MIDDLE") {
+        return Some("middle");
+    }
+    if take("OFFFACE") {
+        return Some("clear");
+    }
+    if take("HIGHER") {
+        return Some("higher");
+    }
+    take("LOWERPLACE").then_some("lower")
+}
+
+fn shift(reader: &Reader, ask: &mut Ask, this: bool) -> bool {
+    let Some(to) = place(&mut |word| ask.rest.remove(word), &mut ask.slots) else {
+        return false;
+    };
+    // "Put the title at the top" could be a new one.
+    let moves = ask.take("MOVE") || ["higher", "lower", "clear"].contains(&to);
+    ask.skip(&["MAKE", "KEEP", "screen"]);
+    let project = reader.scene.project;
+    let what = thing(ask).or_else(|| {
+        // "Move this up"
+        let id = reader.scene.selection.first().filter(|_| this)?;
+        let kinds = ["sticker", "picture", "text"];
+        let has = |what: &&&str| {
+            super::added::named(project, what)
+                .iter()
+                .any(|i| i.id == *id)
+        };
+        kinds.iter().find(has).copied()
+    });
+    let Some(what) = what.filter(|_| moves) else {
+        return false;
+    };
+    which(reader, ask);
+    ask.set("what", what.into());
+    ask.set("to", to.into());
+    // "The text" with captions there too is read before this.
+    what != "text" || this || !super::captions::shown(project)
 }
 
 fn voice_over(reader: &Reader, ask: &mut Ask, this: bool) -> bool {
@@ -529,12 +843,20 @@ fn volume(ask: &mut Ask, project: &Project) -> bool {
     }
     if playing(ask, project) {
         ask.rest.insert("MUSIC");
+        if ask.take("LOWER") {
+            ask.rest.insert("QUIETER");
+        }
     }
     // "Lower the volume of the music"; "make the music quiet".
-    let level = ask.take("VOLUME");
-    let level = level || ask.has("VOICE") || ask.has("MUSIC");
-    let louder = ask.take("LOUDER") | (level && ask.take("BIG"));
-    let quieter = ask.take("QUIETER") | (level && ask.take("SMALL"));
+    let raised = ask.take("VOLUME");
+    let louder = raised && ask.take("HIGHER");
+    let level = raised || ask.has("VOICE") || ask.has("MUSIC");
+    ask.take("bring");
+    // "Mahina yung boses ko" is a complaint, "gawing mahina ang music" a wish.
+    let faint = ask.take("FAINT");
+    let wished = faint && ask.has("MAKE");
+    let louder = louder | ask.take("LOUDER") | (level && ask.take("BIG")) | (faint && !wished);
+    let quieter = ask.take("QUIETER") | (level && ask.take("SMALL")) | wished;
     let of = ask.named(&[
         ("MUSIC", "music"),
         ("VOICE", "voice"),
@@ -631,7 +953,12 @@ fn colors(ask: &mut Ask, this: bool, selected: bool) -> bool {
     };
     let Some(change) = change else { return false };
     ask.set("change", change.into());
-    ask.skip(&["MAKE", "ADD", "MORE", "COLOR", "PICTURE"]);
+    if change == "brighter" {
+        // It opens up a dark face before anything else.
+        ask.skip(&["FACE", "ONFACE"]);
+    }
+    // "Give it a warm look"
+    ask.skip(&["MAKE", "ADD", "MORE", "COLOR", "PICTURE", "STYLE"]);
     ask.strength();
     ask.clips(this, selected);
     true
@@ -659,7 +986,7 @@ fn smooth_skin(ask: &mut Ask, this: bool, selected: bool) -> bool {
     fits
 }
 
-fn effect(ask: &mut Ask, here: f64) -> bool {
+fn effect(ask: &mut Ask, here: f64, end: f64) -> bool {
     if ask.has("TRANSITION") || ask.has("EACHCUT") {
         return false;
     }
@@ -691,6 +1018,12 @@ fn effect(ask: &mut Ask, here: f64) -> bool {
     ]);
     ask.strength();
     ask.phrase();
+    // "A glitch at the start" is a moment like any other.
+    if ask.take("ATSTART") {
+        ask.slots.push(Slot::At(0.0));
+    } else if ask.take("ATEND") {
+        ask.slots.push(Slot::At((end - 1.0).max(0.0)));
+    }
     ask.stretch(here, Some(1.0))
 }
 
@@ -708,7 +1041,18 @@ fn transition(ask: &mut Ask, this: bool) -> bool {
     }
     ask.take("SMOOTH");
     let fade = ask.has("FADE");
-    let kind = ask.named(TRANSITIONS);
+    let mut kind = ask.named(TRANSITIONS);
+    if kind == Some("slide_left")
+        && let Some(Slot::Area(to)) = ask.pull(|s| matches!(s, Slot::Area(_)))
+    {
+        kind = Some(match to {
+            "left" => "slide_left",
+            "right" => "slide_right",
+            "top" => "slide_up",
+            "bottom" => "slide_down",
+            _ => return false,
+        });
+    }
     if ask.take("REMOVE") {
         ask.set("kind", "none".into());
         return kind == Some("crossfade") && !fade;
@@ -733,14 +1077,15 @@ fn transition(ask: &mut Ask, this: bool) -> bool {
 fn crop(ask: &mut Ask, this: bool, selected: bool) -> bool {
     let show = ask.take("ONLYSHOW") | ask.take("ONLY");
     let alone = ask.take("JUSTFACE");
-    if !(ask.take("CROP") || show || alone || ask.has("CLOSER")) {
+    let crop = ask.take("CROP");
+    if !(crop || show || alone || ask.has("CLOSER")) {
         return false;
     }
     if alone || ask.has("CLOSER") {
         // "Zoom in so it's just my face" is no zoom that comes and goes.
         ask.take("ZOOM");
     }
-    let part = if ask.take("REMOVE") {
+    let part = if crop && ask.take("REMOVE") {
         Some("whole")
     } else if let Some(Slot::Half(half)) = ask.pull(|s| matches!(s, Slot::Half(_))) {
         Some(half)
@@ -791,22 +1136,34 @@ fn corner(ask: &mut Ask) -> bool {
 
 fn sides(ask: &mut Ask, reader: &Reader) -> bool {
     // "Behind the video" is also said of music.
-    let behind = ask.has("DUCK") && ask.file(|kind| kind == AssetKind::Image);
+    let behind = ask.has("UNDER") && ask.file(|kind| kind == AssetKind::Image);
     if behind {
-        ask.take("DUCK");
+        ask.take("UNDER");
     }
-    let sides = ask.take("SIDE") | ask.take("BARS");
-    if !(sides || behind) {
+    let bars = ask.take("BARS");
+    let sides = ask.take("SIDE") | bars;
+    // "Without cropping", "show the whole pictures"
+    let whole = !sides && !behind && ask.take("WHOLE");
+    if !(sides || behind || whole) {
         return false;
     }
     let fill = ask.take("FILL");
     // "The black bars at the top and bottom"
     let edge = |s: &Slot| matches!(s, Slot::Area("top" | "bottom" | "left" | "right"));
     while ask.pull(edge).is_some() {}
+    // "Remove the black bars" where the picture leaves them: something else has to go there.
+    if bars && ask.take("REMOVE") {
+        let project = reader.scene.project;
+        return !super::picture::has_bars(project) && super::frame::open_sides(project);
+    }
     // "For vertical", where it is vertical already.
     let shape = ask.pull(|s| matches!(s, Slot::Shape(_)));
     if shape.is_some_and(|shape| ask.has("MAKE") || !reader.has_shape(&shape)) {
         return false;
+    }
+    if whole {
+        ask.skip(&["PICTURE", "ADD", "MAKE", "ALL", "FILL", "CROPOUT"]);
+        return true;
     }
     // "The black on the sides, make it white"
     let colors = |ask: &Ask| {

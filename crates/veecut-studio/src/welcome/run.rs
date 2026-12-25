@@ -31,20 +31,16 @@ impl Start {
         self.options.find && (script || kind == VideoKind::Documentary)
     }
 
-    /// The shape somebody asked for, else what suits the kind.
+    /// The shape somebody asked for, else what suits the kind and the footage.
     pub(super) fn canvas(&self, kind: VideoKind) -> Canvas {
-        let wide = matches!(
-            kind,
-            VideoKind::TalkingHeadLong
-                | VideoKind::Tutorial
-                | VideoKind::Podcast
-                | VideoKind::Documentary
-        );
-        self.shape().unwrap_or_else(if wide {
-            Canvas::landscape
-        } else {
-            Canvas::vertical
-        })
+        let usual = || recipes::usual_canvas(kind, self.footage(), Canvas::vertical());
+        self.shape().unwrap_or_else(usual)
+    }
+
+    /// Width and height of what was given to look at.
+    fn footage(&self) -> impl Iterator<Item = (u32, u32)> {
+        let seen = self.seen().filter(|(what, _)| *what != InboxKind::Audio);
+        seen.map(|(_, info)| (info.width, info.height))
     }
 
     fn shape(&self) -> Option<Canvas> {
@@ -84,7 +80,7 @@ impl Start {
     }
 
     /// What to make, and the files that still need a part in it.
-    fn request(&self, kind: VideoKind, download: bool) -> (EditRequest, Vec<PathBuf>) {
+    pub(super) fn request(&self, kind: VideoKind, download: bool) -> (EditRequest, Vec<PathBuf>) {
         let mut request = EditRequest::new(kind);
         let options = &self.options;
         let words = self.words.trim();
@@ -100,11 +96,9 @@ impl Start {
             Means::Lines | Means::Lyrics => request.copy = Some(words.to_owned()),
             Means::Nothing | Means::Wish => {}
         }
-        if self.finds(kind) {
-            // The recipe that looks for pictures. A faceless video keeps its own shape.
-            request.canvas = Some(self.canvas(kind));
-            request.kind = VideoKind::Documentary;
-            request.find = true;
+        request.find = self.finds(kind);
+        if let Some(Song::Made(bed)) = self.song(Some(kind)) {
+            request.bed = Some(bed);
         }
         if request.kind == VideoKind::Explainer {
             request.motion = options.motion;
@@ -179,10 +173,6 @@ pub(super) fn step(line: &str) -> String {
 fn plain(error: &str) -> String {
     let words = [
         (
-            "found no footage",
-            "No free pictures fit this script. Add your own, or make it without.",
-        ),
-        (
             "nothing is left after cutting",
             "Nobody talks in this recording.",
         ),
@@ -205,13 +195,17 @@ fn result_line(project: &Project) -> String {
         .iter()
         .filter_map(|item| Some(item.clip()?.asset.as_str()))
         .collect();
-    let recorded: f64 = project
+    let lengths = project
         .assets
         .iter()
         .filter(|asset| asset.role == AssetRole::Source && asset.kind == AssetKind::Video)
         .filter(|asset| used.contains(asset.id.as_str()))
-        .map(|asset| asset.duration)
-        .sum();
+        .map(|asset| asset.duration);
+    // The cameras of a podcast recorded the same talk.
+    let recorded = match project.kind {
+        VideoKind::Podcast => lengths.fold(0.0, f64::max),
+        _ => lengths.sum(),
+    };
     let (before, after) = (short_duration(recorded), short_duration(after));
     if cut_by_speech(project.kind) && recorded > project.duration() && before != after {
         parts.push(format!("{before} → {after}"));
@@ -312,6 +306,7 @@ impl Studio {
         self.start.error = None;
         self.start.more = false;
         self.start.voices_open = false;
+        self.start.songs_open = false;
         self.browse.audio.player.stop();
         self.new_projects.clear();
         let job = Job::spawn_cancellable(move |progress, cancel| {
@@ -336,23 +331,19 @@ impl Studio {
     pub(super) fn edit_by_hand(&mut self) {
         let start = &self.start;
         let kind = start.kind_now().unwrap_or_default();
-        // The shape of the first video, unless somebody chose one.
-        let canvas = start.shape().unwrap_or_else(|| {
-            let mut seen = start.seen();
-            let first = seen.find(|(what, _)| *what != InboxKind::Audio);
-            match first {
-                Some((_, info)) if info.width > info.height => Canvas::landscape(),
-                Some(_) => Canvas::vertical(),
-                None => start.canvas(kind),
+        // Every kind keeps the shape of the footage here, unless somebody chose one.
+        let canvas = start
+            .shape()
+            .or_else(|| recipes::footage_canvas(start.footage()))
+            .unwrap_or_else(|| start.canvas(kind));
+        let name = match (start.options.name.trim(), &start.files.name) {
+            ("", Some(folder)) => folder.clone(),
+            ("", None) => {
+                let first = start.files.paths().next();
+                recipes::video_name(first.map(PathBuf::as_path), kind)
             }
-        });
-        let name = start.options.name.trim();
-        let name = if name.is_empty() {
-            start.files.name.as_deref().unwrap_or("My video")
-        } else {
-            name
+            (name, _) => name.to_owned(),
         };
-        let name = name.to_owned();
         let files: Vec<_> = start
             .usable()
             .map(|file| (file.path.clone(), file.what))
@@ -460,7 +451,7 @@ impl Studio {
     }
 
     /// Saves the receipt with the draft and opens it, or lists every clip the run made.
-    fn show_first_cut(&mut self, report: EditReport) {
+    pub(super) fn show_first_cut(&mut self, report: EditReport) {
         // The receipt goes with the first project, where review lines have always gone.
         if let Some(dir) = report.projects.first()
             && let Err(error) = store_report(&self.workspace, dir, &report.summary, &report.review)
@@ -469,9 +460,11 @@ impl Studio {
                 "Could not save what VeeCut did with the draft: {error:#}"
             ));
         }
-        // What a wish asks beyond a kind goes on in the prompt box.
+        // What a wish asks beyond a kind goes on in the prompt box, and so do words that nobody
+        // understood: they are not in the video.
         let kind = self.start.kind_now();
-        let wish = self.start.means(kind) == Means::Wish && self.start.read.more;
+        let read = &self.start.read;
+        let wish = self.start.means(kind) == Means::Wish && (read.more || !read.wish);
         let wish = wish.then(|| self.start.words.trim().to_owned());
         self.start.reset();
         self.new_projects = report.projects.iter().cloned().collect();
@@ -521,6 +514,35 @@ mod tests {
         }
         let at = greeting(&project);
         assert!(at > 4.0 && at < 6.0, "{at}");
+    }
+
+    #[test]
+    fn two_cameras_of_one_talk_count_once() {
+        let line = |kind| {
+            let mut project = Project::new("Talk", kind, Canvas::landscape());
+            for (n, id) in ["left", "right"].into_iter().enumerate() {
+                let start = n as f64 * 100.0;
+                let shot = Item::new(id, start, 100.0, ItemBody::Clip(Clip::new(id, start)));
+                project.main_mut().items.push(shot);
+                project.assets.push(Asset {
+                    id: id.into(),
+                    path: format!("{id}.mp4").into(),
+                    kind: AssetKind::Video,
+                    role: AssetRole::Source,
+                    duration: 600.0,
+                    width: 1920,
+                    height: 1080,
+                    fps: 30.0,
+                    has_audio: true,
+                });
+            }
+            result_line(&project)
+        };
+        let podcast = line(VideoKind::Podcast);
+        assert!(podcast.starts_with("10:00 →"), "{podcast}");
+        // Recordings that follow each other are all counted.
+        let talk = line(VideoKind::TalkingHeadLong);
+        assert!(talk.starts_with("20:00 →"), "{talk}");
     }
 
     #[test]

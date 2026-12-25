@@ -112,6 +112,27 @@ const CLIPS: Input = choice(
     "all",
 );
 
+/// Which of several things of a kind.
+const WHICH: Input = choice(
+    "which",
+    "Which",
+    &[
+        ("only", "The only one"),
+        ("first", "First"),
+        ("last", "Last"),
+        ("all", "All"),
+    ],
+    "only",
+);
+
+/// Which words on screen.
+const WORDS_OF: Input = choice(
+    "of",
+    "What",
+    &[("captions", "Captions"), ("titles", "Titles")],
+    "captions",
+);
+
 const COLOR: Input = Input {
     id: "color",
     label: "Color",
@@ -184,20 +205,22 @@ pub(super) static ACTIONS: &[Action] = &[
         icon: "text-strikethrough",
         group: Group::Cut,
         words: &["cut the part where I say", "tanggalin yung sinabi kong"],
-        inputs: &[
-            text("phrase", "Words", true),
-            choice(
-                "which",
-                "Which",
-                &[
-                    ("only", "The only one"),
-                    ("first", "First"),
-                    ("last", "Last"),
-                    ("all", "All"),
-                ],
-                "only",
-            ),
+        inputs: &[text("phrase", "Words", true), WHICH],
+        kinds: &[],
+    },
+    Action {
+        id: "cut_part",
+        name: "Cut a part",
+        about: "Takes a part out and closes the gap",
+        icon: "scissors",
+        group: Group::Cut,
+        words: &[
+            "cut the first 3 seconds",
+            "cut from 0:05 to 0:10",
+            "delete the last clip",
+            "tanggalin ang unang 3 seconds",
         ],
+        inputs: &[moment("from", "From"), moment("to", "To")],
         kinds: &[],
     },
     Action {
@@ -234,7 +257,7 @@ pub(super) static ACTIONS: &[Action] = &[
     },
     Action {
         id: "cut_to_beat",
-        name: "Cut to beat",
+        name: "Cut to the beat",
         about: "Moves the cuts onto the beat of the music",
         icon: "magnet",
         group: Group::Cut,
@@ -243,6 +266,16 @@ pub(super) static ACTIONS: &[Action] = &[
             "sync the cuts to the music",
             "isabay ang cuts sa beat",
         ],
+        inputs: &[],
+        kinds: &[],
+    },
+    Action {
+        id: "cut_faster",
+        name: "Faster cuts",
+        about: "Cuts twice as often, on the beat",
+        icon: "lightning",
+        group: Group::Cut,
+        words: &["make the cuts faster", "faster cuts", "bilisan ang cuts"],
         inputs: &[],
         kinds: &[],
     },
@@ -314,6 +347,13 @@ pub(super) static ACTIONS: &[Action] = &[
                 "big_yellow",
             ),
             COLOR,
+            Input {
+                id: "highlight",
+                label: "Spoken word",
+                kind: InputKind::Color { default: None },
+                required: false,
+            },
+            WORDS_OF,
         ],
         kinds: &[],
     },
@@ -329,12 +369,17 @@ pub(super) static ACTIONS: &[Action] = &[
             "add big captions",
             "lakihan ang captions",
         ],
-        inputs: &[choice(
-            "size",
-            "Size",
-            &[("bigger", "Bigger"), ("smaller", "Smaller")],
-            "bigger",
-        )],
+        inputs: &[
+            choice(
+                "size",
+                "Size",
+                &[("bigger", "Bigger"), ("smaller", "Smaller")],
+                "bigger",
+            ),
+            // A part of the height of the picture.
+            number("height", "Exact size", 0.02, 0.2, 0.045),
+            WORDS_OF,
+        ],
         kinds: &[],
     },
     Action {
@@ -389,9 +434,42 @@ pub(super) static ACTIONS: &[Action] = &[
         group: Group::Text,
         words: &["add a title", "title", "lagyan ng title"],
         inputs: &[
-            text("text", "Text", true),
+            text("text", "Text", false),
             moment("at", "From"),
             lasts(Some(3.0)),
+            choice(
+                "place",
+                "Place",
+                &[("top", "Top"), ("middle", "Middle"), ("bottom", "Bottom")],
+                "top",
+            ),
+        ],
+        kinds: &[],
+    },
+    Action {
+        id: "change_text",
+        name: "Change text",
+        about: "Gives a title or a caption other words",
+        icon: "pencil-simple",
+        group: Group::Text,
+        words: &["change the title to", "palitan ang title ng"],
+        inputs: &[
+            text("text", "New words", true),
+            choice(
+                "what",
+                "What",
+                &[
+                    ("text", "Any text"),
+                    ("title", "Title"),
+                    ("hook", "Hook"),
+                    ("name_tag", "Name tag"),
+                    ("end_card", "End card"),
+                    ("captions", "Caption"),
+                ],
+                "text",
+            ),
+            WHICH,
+            moment("at", "At"),
         ],
         kinds: &[],
     },
@@ -466,6 +544,8 @@ pub(super) static ACTIONS: &[Action] = &[
                     ("pads", "Calm"),
                     ("plucks", "Gentle"),
                     ("beat", "Upbeat"),
+                    ("arcade", "Arcade"),
+                    ("forest", "Night forest"),
                 ],
                 "auto",
             ),
@@ -738,6 +818,16 @@ pub(super) static ACTIONS: &[Action] = &[
         group: Group::Picture,
         words: &["add b-roll", "b-roll", "use my b-roll", "lagyan ng b-roll"],
         inputs: &[file(FileKind::Any, false)],
+        kinds: &[],
+    },
+    Action {
+        id: "find_pictures",
+        name: "Find pictures",
+        about: "Asks free picture sites for what you name",
+        icon: "globe",
+        group: Group::Picture,
+        words: &["find pictures", "find free pictures", "hanapan ng pictures"],
+        inputs: &[],
         kinds: &[],
     },
     Action {
@@ -1156,13 +1246,58 @@ pub(super) static ACTIONS: &[Action] = &[
         kinds: &[],
     },
     Action {
+        id: "resize",
+        name: "Bigger or smaller",
+        about: "The title, sticker or picture you selected",
+        icon: "arrows-out",
+        group: Group::Picture,
+        words: &[
+            "make this title bigger",
+            "make this title smaller",
+            "palakihin itong sticker",
+        ],
+        inputs: &[
+            choice(
+                "size",
+                "Size",
+                &[("bigger", "Bigger"), ("smaller", "Smaller")],
+                "bigger",
+            ),
+            moment("at", "At"),
+        ],
+        kinds: &[],
+    },
+    Action {
+        id: "effect_strength",
+        name: "Effect strength",
+        about: "Makes the effect you selected stronger or softer",
+        icon: "sliders-horizontal",
+        group: Group::Picture,
+        words: &["make this effect stronger", "make this effect softer"],
+        inputs: &[
+            choice(
+                "change",
+                "Change",
+                &[("stronger", "Stronger"), ("softer", "Softer")],
+                "stronger",
+            ),
+            moment("at", "At"),
+        ],
+        kinds: &[],
+    },
+    Action {
         id: "punch_ins",
-        name: "Punch-ins",
-        about: "Zooms in and out as you talk",
+        name: "Zooms",
+        about: "In and out as you talk, or once where you say",
         icon: "magnifying-glass-plus",
         group: Group::Motion,
-        words: &["add punch-ins", "punch-ins", "lagyan ng zoom"],
-        inputs: &[STRENGTH],
+        words: &["add zooms", "punch-ins", "lagyan ng zoom"],
+        inputs: &[
+            STRENGTH,
+            moment("at", "Only at"),
+            text("phrase", "Only while saying", false),
+            lasts(None),
+        ],
         kinds: &[TalkingHeadShort, TalkingHeadLong, Podcast, Clips],
     },
     Action {
@@ -1173,6 +1308,8 @@ pub(super) static ACTIONS: &[Action] = &[
         group: Group::Motion,
         words: &[
             "slow down",
+            "make it slower",
+            "play it slower",
             "make it slow motion",
             "play in slow motion",
             "bagalan",
@@ -1339,7 +1476,7 @@ pub(super) static ACTIONS: &[Action] = &[
         inputs: &[
             choice(
                 "shape",
-                "Shape",
+                "Curve",
                 &[
                     ("fast_in", "Fast in"),
                     ("fast_out", "Fast out"),
@@ -1395,14 +1532,79 @@ pub(super) static ACTIONS: &[Action] = &[
         kinds: &[],
     },
     Action {
+        id: "keep_moving",
+        name: "Keep it moving",
+        about: "The title or sticker you selected wiggles, floats or pulses",
+        icon: "vibrate",
+        group: Group::Motion,
+        words: &["make this title wiggle", "make this title float"],
+        inputs: &[
+            choice(
+                "move",
+                "Move",
+                &[
+                    ("wiggle", "Wiggle"),
+                    ("float", "Float"),
+                    ("pulse", "Pulse"),
+                    ("still", "Still"),
+                ],
+                "wiggle",
+            ),
+            moment("at", "At"),
+        ],
+        kinds: &[],
+    },
+    Action {
+        id: "switch_camera",
+        name: "Switch camera",
+        about: "Shows another camera of the talk, or whoever speaks",
+        icon: "user-focus",
+        group: Group::Picture,
+        words: &[
+            "show the other camera here",
+            "show whoever speaks",
+            "switch cameras every 10 seconds",
+            "ipakita yung kabilang camera",
+        ],
+        inputs: &[
+            choice(
+                "camera",
+                "Camera",
+                &[
+                    ("other", "The other one"),
+                    ("speaker", "Whoever speaks"),
+                    ("turns", "In turns"),
+                    ("1", "Camera 1"),
+                    ("2", "Camera 2"),
+                    ("3", "Camera 3"),
+                    ("4", "Camera 4"),
+                ],
+                "other",
+            ),
+            Input {
+                id: "every",
+                label: "Change every",
+                kind: InputKind::Seconds {
+                    min: 3.0,
+                    max: 120.0,
+                    default: Some(10.0),
+                },
+                required: false,
+            },
+            moment("from", "From"),
+            moment("to", "To"),
+        ],
+        kinds: &[Podcast, TalkingHeadLong, TalkingHeadShort, Clips],
+    },
+    Action {
         id: "change_shape",
-        name: "Change shape",
+        name: "Change ratio",
         about: "Vertical, wide, square or for the feed",
         icon: "frame-corners",
         group: Group::Shape,
         words: &["make it vertical", "gawing vertical"],
         inputs: &[
-            choice("shape", "Shape", &Canvas::SHAPES, "9:16"),
+            choice("shape", "Ratio", &Canvas::SHAPES, "9:16"),
             choice(
                 "fill",
                 "Fill",
@@ -1436,6 +1638,98 @@ pub(super) static ACTIONS: &[Action] = &[
             ),
             COLOR,
             file(FileKind::Picture, false),
+        ],
+        kinds: &[],
+    },
+    Action {
+        id: "remove",
+        name: "Remove",
+        about: "Takes off a title, picture, zoom and more",
+        icon: "trash",
+        group: Group::Make,
+        words: &[
+            "remove the title",
+            "remove the picture",
+            "remove the zooms",
+            "remove the sound effects",
+            "undo the blur",
+            "tanggalin yung title",
+        ],
+        inputs: &[
+            choice(
+                "what",
+                "What",
+                &[
+                    ("title", "Title"),
+                    ("hook", "Hook"),
+                    ("name_tag", "Name tag"),
+                    ("end_card", "End card"),
+                    ("text", "Text"),
+                    ("sticker", "Sticker"),
+                    ("picture", "Picture"),
+                    ("zooms", "Zooms"),
+                    ("sounds", "Sound effects"),
+                    ("blur", "Blur"),
+                    ("bars", "Black bars"),
+                    ("captions", "Captions"),
+                    ("music", "Music"),
+                    ("filter", "Filter"),
+                    ("effect", "Effect"),
+                    ("transitions", "Transitions"),
+                ],
+                "title",
+            ),
+            WHICH,
+            moment("at", "At"),
+        ],
+        kinds: &[],
+    },
+    Action {
+        id: "move",
+        name: "Move",
+        about: "Puts captions, a title or a picture somewhere else",
+        icon: "arrows-out",
+        group: Group::Make,
+        words: &[
+            "move the captions up",
+            "put the captions at the top",
+            "keep the captions off my face",
+            "move the title lower",
+            "ilipat ang captions sa taas",
+        ],
+        inputs: &[
+            choice(
+                "what",
+                "What",
+                &[
+                    ("captions", "Captions"),
+                    ("title", "Title"),
+                    ("hook", "Hook"),
+                    ("name_tag", "Name tag"),
+                    ("end_card", "End card"),
+                    ("text", "Text"),
+                    ("sticker", "Sticker"),
+                    ("picture", "Picture"),
+                ],
+                "captions",
+            ),
+            choice(
+                "to",
+                "To",
+                &[
+                    ("top", "Top"),
+                    ("middle", "Middle"),
+                    ("bottom", "Bottom"),
+                    ("left", "Left"),
+                    ("right", "Right"),
+                    ("higher", "Higher"),
+                    ("lower", "Lower"),
+                    ("clear", "Off the face"),
+                ],
+                "bottom",
+            ),
+            WHICH,
+            moment("at", "At"),
         ],
         kinds: &[],
     },
@@ -1499,7 +1793,7 @@ fn first_draft(scene: &Scene) -> Result<Draft> {
     // project starts without any.
     let mut older = false;
     for version in versions.filter_map(|file| Project::load(file).ok()) {
-        if made(&version) && !version.main().items.is_empty() {
+        if made(&version) && version.duration() > 0.0 {
             return Ok(match older {
                 true => Draft::Saved(version.into()),
                 false => Draft::Gone,
@@ -1530,6 +1824,7 @@ pub(super) fn start_over(edit: &mut Edit) -> Result<Report> {
         assets: now.assets.clone(),
         sources: now.sources.clone(),
         faces: now.faces.clone(),
+        cameras: now.cameras.clone(),
         ..draft.clone()
     };
     if same == *now {
@@ -1720,6 +2015,11 @@ fn renamed(p: &Project, ids: &BTreeMap<String, String>) -> Result<Project> {
         .into_iter()
         .map(|(id, faces)| (new(id), faces))
         .collect();
+    p.cameras = p
+        .cameras
+        .into_iter()
+        .map(|(id, camera)| (new(id), camera))
+        .collect();
     p.sources = p
         .sources
         .into_iter()
@@ -1762,22 +2062,7 @@ pub(super) fn problems(edit: &Edit) -> Vec<String> {
         ));
     }
     let mut graphics = edit.graphics();
-    let hidden: Vec<f64> = graphics
-        .caption_placements(p)
-        .iter()
-        .filter(|page| page.face == FaceFit::Hidden)
-        .map(|page| page.start)
-        .collect();
-    if let Some(first) = hidden.first() {
-        found.push(format!(
-            "{} no room beside the face or text, the first at {}.",
-            match hidden.len() {
-                1 => "1 caption has".to_string(),
-                n => format!("{n} captions have"),
-            },
-            clock(*first)
-        ));
-    }
+    found.extend(no_room(&hidden_captions(&mut graphics, p)));
     let size = (p.canvas.width, p.canvas.height);
     for track in p
         .tracks
@@ -1846,6 +2131,24 @@ fn clipped_words(dir: &Path, p: &Project) -> Vec<String> {
         .collect()
 }
 
+/// When the captions start that do not show, because every place would cover a face or a text.
+pub(super) fn hidden_captions(graphics: &mut crate::graphics::Graphics, p: &Project) -> Vec<f64> {
+    let pages = graphics.caption_placements(p);
+    let hidden = pages.iter().filter(|page| page.face == FaceFit::Hidden);
+    hidden.map(|page| page.start).collect()
+}
+
+pub(super) fn no_room(hidden: &[f64]) -> Option<String> {
+    let first = clock(*hidden.first()?);
+    let captions = match hidden.len() {
+        1 => "1 caption has".to_string(),
+        n => format!("{n} captions have"),
+    };
+    Some(format!(
+        "{captions} no room beside the face or text, the first at {first}."
+    ))
+}
+
 pub(super) fn check_video(edit: &mut Edit) -> Result<Report> {
     let mut found = problems(edit);
     let dir = edit.scene.dir();
@@ -1895,16 +2198,7 @@ pub(super) fn check_video(edit: &mut Edit) -> Result<Report> {
             Some(_) => {}
         }
     }
-    let open = recipes::open_notes(&edit.p).count();
-    if open > 0 {
-        found.push(format!(
-            "{} from the first draft still open.",
-            match open {
-                1 => "1 note is".to_string(),
-                n => format!("{n} notes are"),
-            }
-        ));
-    }
+    found.extend(recipes::open_notes(&edit.p).map(|(_, words)| words.to_owned()));
     let title = match found.len() {
         0 => "Nothing to fix".to_string(),
         n => count(n, "thing") + " to check",

@@ -63,8 +63,8 @@ enum Made {
     Done(Box<actions::Done>, Changes),
     /// The edit already is what was asked for, and why.
     Nothing(String),
-    /// It needs a speech model of so many bytes first.
-    Download(u64),
+    /// It needs these models first.
+    Download(Vec<actions::Download>),
 }
 
 impl Studio {
@@ -382,7 +382,23 @@ impl Studio {
 
     /// What helps with a note to check.
     pub(super) fn take_way_out(&mut self, fix: &Fix) {
+        let act = |id: &str| {
+            let action = actions::find(id)?;
+            Some(Step {
+                action: action.id.into(),
+                inputs: actions::Inputs::new(),
+                text: action.name.into(),
+            })
+        };
+        // VeeCut finds them for a voice without any. What it finds there can be changed by hand.
+        let faceless =
+            (self.document.as_ref()).is_some_and(|doc| actions::without_pictures(&doc.project));
         match fix {
+            Fix::Pictures if faceless => {
+                if let Some(step) = act("find_pictures") {
+                    self.run_step(step);
+                }
+            }
             Fix::OpeningTitle => self.add_opening_title(),
             Fix::Pictures => {
                 self.browse.tab = Tab::Media;
@@ -393,12 +409,8 @@ impl Studio {
                 self.browse.audio.go_to("music", String::new());
             }
             Fix::ShowWhole => {
-                if let Some(action) = actions::find("fill_sides") {
-                    self.run_step(Step {
-                        action: action.id.into(),
-                        inputs: actions::Inputs::new(),
-                        text: action.name.into(),
-                    });
+                if let Some(step) = act("fill_sides") {
+                    self.run_step(step);
                 }
             }
             _ => return,
@@ -409,6 +421,11 @@ impl Studio {
 
     /// Does a suggestion at once. What is being written in the box stays there.
     pub(super) fn run_suggestion(&mut self, suggestion: &actions::Suggestion) {
+        if suggestion.action == "add_title" {
+            // Its words are only an example: here they are typed on the picture.
+            self.add_opening_title();
+            return;
+        }
         self.run_step(Step {
             action: suggestion.action.into(),
             inputs: suggestion.inputs.clone(),
@@ -579,7 +596,7 @@ impl Studio {
 
     /// Does a request with the engine's simple edits, on a copy of the edit.
     fn start_run(&mut self, note: &Note) -> Result<()> {
-        let steps: Vec<Match> = note
+        let mut steps: Vec<Match> = note
             .steps
             .iter()
             .map(|step| step.matched())
@@ -588,6 +605,9 @@ impl Studio {
         let doc = self.document.as_ref().context("no project is open")?;
         let edit = (self.epoch, doc.revision);
         let allowed = self.ask.may_download == Some(note.id);
+        if allowed {
+            actions::agree(&mut steps);
+        }
         if note.state == NoteState::Queued {
             self.notes
                 .transition(doc.dir(), note.id, NoteState::Working, None, None)?;
@@ -608,8 +628,11 @@ impl Studio {
                 at: at.min(project.duration()),
                 selection: &selection,
             };
-            if !allowed && let Some(bytes) = actions::download_first(&steps, &scene) {
-                return Ok(Made::Download(bytes));
+            if !allowed {
+                let first = actions::download_first(&steps, &scene);
+                if !first.is_empty() {
+                    return Ok(Made::Download(first));
+                }
             }
             match actions::run_all(&steps, &scene, progress, stop) {
                 Ok(done) => {
@@ -651,12 +674,12 @@ impl Studio {
                     times: Vec::new(),
                     note: Some(id),
                 }))),
-                Ok(Made::Download(bytes)) => {
+                Ok(Made::Download(first)) => {
                     let asked = self.document.as_ref().map(|doc| {
                         let state = NoteState::Queued;
                         self.notes.transition(doc.dir(), id, state, None, None)
                     });
-                    self.ask.says = Some(Says::Model(id, bytes));
+                    self.ask.says = Some(Says::Model(id, first));
                     asked.unwrap_or(Ok(())).map(|()| Ok(None))
                 }
             }
@@ -699,8 +722,18 @@ impl Studio {
         }
         let note = self.notes.get(id).context(GONE)?;
         let first = note.steps.first();
+        let note_steps: Vec<String> = note.steps.iter().map(|s| s.action.clone()).collect();
         self.ask.last = first.and_then(|step| Some(actions::find(&step.action)?.group));
-        self.ask.findings.extend(done.warnings.iter().cloned());
+        // Done once more, it is only the last answer that counts.
+        let again = |note: u64| {
+            let steps = self.notes.get(note).map_or(&[][..], |old| &old.steps);
+            let mut steps = steps.iter();
+            done.skipped.is_empty() && steps.any(|old| note_steps.contains(&old.action))
+        };
+        self.ask.findings.retain(|finding| !again(finding.note));
+        let words = done.warnings.iter().cloned();
+        let found = words.map(|words| ask::Finding { words, note: id });
+        self.ask.findings.extend(found);
         let before = doc.project.clone();
         let (path_before, path_after) = (note.before(doc.dir()), note.after(doc.dir()));
         if done.project == before {
@@ -718,6 +751,8 @@ impl Studio {
         before.save(&path_before)?;
         doc.replace(&done.project)?;
         doc.project.save(&path_after)?;
+        // The marks are about this request, not the ones before it.
+        self.timeline.clear_marks();
         self.show_landing(&before);
         self.save()?;
         let doc = self.document.as_ref().context("no project is open")?;
@@ -727,7 +762,15 @@ impl Studio {
         }
         let lengths = [before.duration(), doc.project.duration()];
         let prints = [&before, &doc.project].map(notes::fingerprint);
+        let is_text = |id: &&String| {
+            let item = doc.project.item(id);
+            item.is_some_and(|item| matches!(item.body, ItemBody::Text(_)))
+        };
+        let text = done.changed.iter().find(is_text).cloned();
         let note = self.notes.get_mut(id).context(GONE)?;
+        // A new title without words is there to be typed over.
+        let empty = |step: &Step| step.action == "add_title" && !step.inputs.contains_key("text");
+        let text = text.filter(|_| matches!(note.steps.as_slice(), [step] if empty(step)));
         note.lengths = Some(lengths);
         note.prints = prints[0].zip(prints[1]).map(|(a, b)| [a, b]);
         // What was asked for, by its own names. The edits alone know only how they differ.
@@ -744,6 +787,10 @@ impl Studio {
             && let Some(at) = done.look_at
         {
             self.seek(at);
+        }
+        if let (Some(id), Some(doc)) = (text, &self.document) {
+            self.selection = HashSet::from([id.clone()]);
+            self.picture.type_in(&doc.project, &id);
         }
         Ok(Some(change))
     }

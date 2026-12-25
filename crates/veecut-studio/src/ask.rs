@@ -7,7 +7,7 @@
 //! field, `row.rs` says what is going on, `history.rs` has the earlier requests and `voice.rs` the
 //! microphone. `notes.rs` keeps the requests, `note_flow.rs` runs them and takes them back, and
 //! `agent_panel.rs` says which agent works and how.
-use veecut_engine::actions::Group;
+use veecut_engine::actions::{self, Group};
 
 use super::*;
 use crate::{
@@ -35,6 +35,13 @@ pub(super) use row::{Change, Says};
 const REST: f32 = 48.0;
 const GAP: f32 = 6.0;
 const WIDTH: f32 = 630.0;
+
+/// Something a request left to check.
+pub(super) struct Finding {
+    pub words: String,
+    /// The request.
+    pub note: u64,
+}
 
 #[derive(Default)]
 pub(super) struct Ask {
@@ -66,8 +73,9 @@ pub(super) struct Ask {
     pub(super) pointing: Option<note_flow::Pointing>,
     /// What kind of edit was done last: the next steps go on with it.
     pub(super) last: Option<Group>,
-    /// What VeeCut found to check in this session, besides the notes of the first cut.
-    pub(super) findings: Vec<String>,
+    /// What VeeCut found to check in this session, besides the notes of the first cut. Read them
+    /// with `open_findings`: some are settled since, or their request was taken back.
+    pub(super) findings: Vec<Finding>,
     /// Somebody chose to go on waiting for an agent that says nothing.
     pub(super) patient: Option<Instant>,
     /// The person said yes to the speech model this request needs.
@@ -424,14 +432,18 @@ impl Studio {
             words.size().x
         };
         let hint = long(self.hint(), egui::TextStyle::Body);
-        let mut room = ui.available_width() - hint - 20.0;
+        let mut room = ui.available_width() - hint - 8.0;
         let mut fits = Vec::new();
         for suggestion in self.ask.mind.suggestions(self.ask.last) {
-            room -= long(suggestion.text.clone(), egui::TextStyle::Button) + 48.0;
-            if room < 0.0 || fits.len() == 3 {
+            if fits.len() == 3 {
                 break;
             }
-            fits.push(suggestion.clone());
+            // Where a long one does not fit, the next may.
+            let wide = long(suggestion.text.clone(), egui::TextStyle::Button) + 50.0;
+            if wide <= room {
+                room -= wide;
+                fits.push(suggestion.clone());
+            }
         }
         for suggestion in fits.iter().rev() {
             let icon = list::action_icon(suggestion.action).tint(theme::ACCENT);
@@ -599,11 +611,15 @@ impl Studio {
         if self.services.agent_busy || self.ask.run.is_some() {
             return "Add another request. It runs next.".into();
         }
-        if doc.project.main().items.is_empty() {
+        if doc.project.duration() <= 0.0 {
             return "Add a recording first".into();
         }
         if self.has_section() {
             return "What should change in this part?".into();
+        }
+        if self.ask.narrow && !self.ask.open {
+            // What is selected can be seen; the next steps need the room.
+            return "What should change?".into();
         }
         let scope = self.scope_items();
         match (self.note_draft.things.as_slice(), scope.as_slice()) {
@@ -766,7 +782,13 @@ impl Studio {
         let Some(kind) = self.services.agent else {
             if self.reader() == Some(Reader::VeeCut) && !self.ask.narrow {
                 ui.add_space(7.0);
-                ui.small(egui::RichText::new("Free, on this computer").color(theme::TEXT_MUTED));
+                let steps = self.here().unwrap_or_default();
+                let words = if steps.iter().any(|step| actions::goes_online(&step.action)) {
+                    "Asks free picture sites"
+                } else {
+                    "Free, on this computer"
+                };
+                ui.small(egui::RichText::new(words).color(theme::TEXT_MUTED));
             }
             return;
         };

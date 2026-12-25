@@ -6,6 +6,7 @@ use std::fmt;
 use super::*;
 use crate::analyze::Shows;
 use crate::fix::{Fix, Stuck};
+use crate::speak::Speak;
 
 /// Seconds of a file that are listened to when it is not clear who talks in it.
 const LISTEN: f64 = 90.0;
@@ -40,20 +41,35 @@ fn file_name(path: &Path) -> String {
         .into_owned()
 }
 
-/// The videos, pictures, sounds and texts right in a folder, by name.
-fn folder(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
+/// The videos, pictures, sounds and texts in a folder, by name. With `deeper` also those in the
+/// folders right inside it, where people keep the pictures of a story.
+pub fn folder(dir: &Path, deeper: bool) -> Result<Vec<PathBuf>> {
+    let (mut files, mut folders) = (Vec::new(), Vec::new());
     for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
         let path = entry?.path();
-        let hidden = file_name(&path).starts_with('.');
-        if !hidden && path.is_file() && (is_text(&path) || media::kind_by_name(&path).is_some()) {
+        if file_name(&path).starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            folders.push(path);
+        } else if is_text(&path) || media::kind_by_name(&path).is_some() {
             files.push(path);
         }
     }
-    if files.is_empty() {
-        bail!("{} has no videos, pictures or sounds in it", dir.display());
-    }
     files.sort();
+    if deeper {
+        folders.sort();
+        for inside in folders {
+            // One without anything in it, or that is closed, says nothing about the others.
+            files.extend(folder(&inside, false).unwrap_or_default());
+        }
+    }
+    if files.is_empty() {
+        bail!(
+            "{} has no videos, pictures or sounds in it.",
+            file_name(dir)
+        );
+    }
     Ok(files)
 }
 
@@ -65,6 +81,23 @@ fn is_text(path: &Path) -> bool {
 fn is_lyrics(path: &Path) -> bool {
     path.extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("lrc"))
+}
+
+/// The text a voice is to read, when nobody talks yet: the only thing there is, or one that is
+/// called a script. Other texts beside footage are its lines.
+fn script(given: &[Given], texts: &[PathBuf]) -> Option<usize> {
+    let called = |text: &Path| {
+        let name = file_name(text).to_lowercase();
+        ["script", "iskrip", "narration", "voiceover", "voice-over"]
+            .iter()
+            .any(|word| name.contains(word))
+    };
+    if given.iter().any(|file| file.talks) {
+        return None;
+    }
+    let alone = given.is_empty() && texts.len() == 1;
+    let words = |text: &PathBuf| !is_lyrics(text) && (alone || called(text));
+    texts.iter().position(words)
 }
 
 /// Gives each of `files` its part in `req`, and chooses the kind of video from them when `kind`
@@ -80,17 +113,21 @@ pub fn choose(
     let mut all = Vec::new();
     for file in files {
         if file.is_dir() {
-            all.extend(folder(file)?);
+            // Each folder in the inbox is a video of its own.
+            let many = **file == *ws.inbox() || **file == *ws.root;
+            all.extend(folder(file, !many)?);
         } else {
             all.push(file.clone());
         }
     }
     if let [dir] = files
         && dir.is_dir()
+        && **dir != *ws.inbox()
+        && **dir != *ws.root
     {
-        req.name.get_or_insert_with(|| speech::stem(dir));
+        req.name = req.name.take().or_else(|| named::chosen_name(dir));
     }
-    let (texts, mut media): (Vec<_>, Vec<_>) = all.into_iter().partition(|file| is_text(file));
+    let (mut texts, mut media): (Vec<_>, Vec<_>) = all.into_iter().partition(|file| is_text(file));
     // Nobody named the ones in a folder, and one can be a link to anything.
     for text in &texts {
         ws.check_words(text)?;
@@ -122,6 +159,23 @@ pub fn choose(
         });
     }
     let mut lines = Vec::new();
+    let speaks = |kind| matches!(kind, VideoKind::Explainer | VideoKind::Documentary);
+    let mut kind = kind;
+    if kind.is_none_or(speaks)
+        && req.script.is_none()
+        && req.voice.is_none()
+        && let Some(at) = script(&given, &texts)
+    {
+        let text = texts.remove(at);
+        req.script = Some(Speak::new(crate::workspace::read_words(&text)?));
+        if kind.is_none() {
+            kind = Some(VideoKind::Explainer);
+            lines.push(format!(
+                "Chose explainer: a voice reads {}. `veecut voices` has more of them, for --script FILE --voice NAME",
+                file_name(&text)
+            ));
+        }
+    }
     req.kind = match kind {
         Some(kind) => kind,
         // Nothing to go by. The check before the edit asks for a recording.
@@ -306,11 +360,13 @@ fn assign(req: &mut EditRequest, given: Vec<Given>, texts: Vec<PathBuf>) -> Resu
             }
         }
         VideoKind::Explainer => {
-            req.voice = req
-                .voice
-                .take()
-                .or_else(|| take(true))
-                .or_else(|| take(false));
+            if req.script.is_none() {
+                req.voice = req
+                    .voice
+                    .take()
+                    .or_else(|| take(true))
+                    .or_else(|| take(false));
+            }
             req.music = req.music.take().or_else(|| take(false));
             req.sources.extend(seen.into_iter().map(|g| g.path));
         }
@@ -396,8 +452,10 @@ pub(super) fn check(ws: &Workspace, req: &EditRequest) -> Result<()> {
     let mut needs = Vec::new();
     match req.kind {
         VideoKind::Vlog | VideoKind::Promo | VideoKind::MusicVideo => {
-            let own = first_audio(&ws.root.join("my-sounds/music")).is_some();
-            if req.music.is_none() && !sound && !own {
+            // VeeCut makes the music of a vlog and a promo itself. A music video is about a song.
+            let own = || first_audio(&ws.root.join("my-sounds/music")).is_some();
+            let song = req.music.is_some() || req.bed.is_some() || sound;
+            if req.kind == VideoKind::MusicVideo && !song && !own() {
                 needs.push(need(ws, req, Wants::Song));
             }
             let made = req.kind == VideoKind::MusicVideo && req.picture_style.is_some();
@@ -512,6 +570,13 @@ enum Wants {
     Pictures,
 }
 
+/// The folder all of these files are in, when they are too many to name.
+fn same_folder<'a>(files: &[&'a PathBuf]) -> Option<&'a Path> {
+    let folder = files.first()?.parent()?;
+    let same = files.iter().all(|file| file.parent() == Some(folder));
+    (files.len() > 6 && same).then_some(folder)
+}
+
 /// How to give what is missing: with files that wait in the inbox when there are some.
 fn need(ws: &Workspace, req: &EditRequest, wants: Wants) -> Need {
     let used: Vec<&PathBuf> = (req.sources.iter().chain(&req.broll))
@@ -537,7 +602,7 @@ fn need(ws: &Workspace, req: &EditRequest, wants: Wants) -> Need {
         let inside = path.strip_prefix(&ws.root).unwrap_or(path);
         inside.to_string_lossy().replace('\\', "/")
     };
-    let seen = || free(AssetKind::Video).chain(free(AssetKind::Image)).take(6);
+    let seen = || free(AssetKind::Video).chain(free(AssetKind::Image));
     let (what, flag, files, made_up): (_, _, Vec<String>, &[&str]) = match wants {
         Wants::Recording => (
             "a recording of someone talking",
@@ -554,7 +619,11 @@ fn need(ws: &Workspace, req: &EditRequest, wants: Wants) -> Need {
         Wants::Footage => (
             "videos or pictures",
             None,
-            seen().map(shown).collect(),
+            match same_folder(&seen().collect::<Vec<_>>()).filter(|folder| **folder != *ws.inbox())
+            {
+                Some(folder) => vec![shown(&folder.to_path_buf())],
+                None => seen().map(shown).collect(),
+            },
             &["clip1.mp4", "clip2.mp4"],
         ),
         Wants::Copy => (
@@ -729,6 +798,31 @@ mod tests {
     }
 
     #[test]
+    fn a_text_is_read_aloud_when_nobody_talks() {
+        let text = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let (photo, walk) = (given("a.jpg", None, false), given("walk.mp4", None, false));
+        assert_eq!(script(&[], &text(&["coffee.txt"])), Some(0));
+        let story = [photo.clone(), walk.clone()];
+        assert_eq!(script(&story, &text(&["a.txt", "my_Script.txt"])), Some(1));
+        // Beside footage, words that are not called a script are its lines, and lyrics are sung.
+        assert_eq!(script(&story, &text(&["notes.txt"])), None);
+        assert_eq!(script(&[], &text(&["song.lrc"])), None);
+        assert_eq!(script(&[], &text(&["one.txt", "two.txt"])), None);
+        // Whoever recorded it said it already.
+        let talk = [given("me.mp4", None, true)];
+        assert_eq!(script(&talk, &text(&["script.txt"])), None);
+    }
+
+    #[test]
+    fn a_script_has_a_voice_and_the_song_beside_it_is_its_music() {
+        let mut req = EditRequest::new(VideoKind::Explainer);
+        req.script = Some(Speak::new("Hello there."));
+        let files = vec![given("song.mp3", None, false), given("a.jpg", None, false)];
+        assert!(assign(&mut req, files, Vec::new()).unwrap().is_empty());
+        assert_eq!((req.voice, req.music), (None, Some("song.mp3".into())));
+    }
+
+    #[test]
     fn every_file_gets_its_part() {
         let files = || {
             vec![
@@ -872,14 +966,19 @@ mod tests {
             error.downcast::<Missing>().unwrap()
         };
         let bare = missing(&EditRequest::new(VideoKind::Promo));
-        assert_eq!(bare.needs.len(), 2);
-        assert_eq!(bare.needs[0].give, ["--music", "inbox/song.wav"]);
-        assert!(bare.needs[0].found && !bare.needs[1].found);
-        let vlog = missing(&EditRequest::new(VideoKind::Vlog));
+        assert_eq!(bare.needs.len(), 1);
+        assert!(!bare.needs[0].found);
+        let clip = missing(&EditRequest::new(VideoKind::MusicVideo));
+        assert_eq!(clip.needs[0].give, ["--music", "inbox/song.wav"]);
         assert_eq!(
-            vlog.needs[1].give,
+            clip.needs[1].give,
             ["inbox/beach_trip/a.png", "inbox/beach_trip/b.png"]
         );
+        assert!(clip.needs[0].found && clip.needs[1].found);
+        // VeeCut makes the music of a vlog when nobody gave a song.
+        let vlog = missing(&EditRequest::new(VideoKind::Vlog));
+        assert_eq!(vlog.needs.len(), 1);
+        assert_eq!(vlog.needs[0].give, clip.needs[1].give);
         let film = missing(&EditRequest::new(VideoKind::Documentary));
         assert_eq!(film.needs.len(), 2, "{film}");
         assert!(film.needs[0].what.starts_with("a recording"));
@@ -901,5 +1000,13 @@ mod tests {
         let mut run = |req: &EditRequest| edit(&ws, req, &mut quiet, &mut |q| Ok(q.credits));
         assert!(run(&EditRequest::new(VideoKind::Vlog)).is_err());
         assert!(!ws.projects().exists() || ws.list_projects().unwrap().is_empty());
+
+        // Too many to name are given with their folder, and none is left out.
+        for n in 0..8 {
+            let more = trip.join(format!("more {n}.png"));
+            std::fs::copy(trip.join("a.png"), more).unwrap();
+        }
+        let vlog = missing(&EditRequest::new(VideoKind::Vlog));
+        assert_eq!(vlog.needs.last().unwrap().give, ["inbox/beach_trip"]);
     }
 }

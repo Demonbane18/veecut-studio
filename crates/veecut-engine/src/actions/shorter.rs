@@ -1150,12 +1150,12 @@ mod tests {
         assert_eq!(kept, [true, true, true, false, false]);
         // No room even for what has to stay.
         assert_eq!(choose(&units[..1], 2.0), None);
-        // A strong question comes with its answer, or not at all.
+        // A strong question comes with its answer or not at all, and the answer with the question.
         units[3].leads = true;
         let kept = choose(&units, 10.0).unwrap();
-        assert_eq!(kept, [true, false, false, false, true]);
+        assert_eq!(kept, [true, true, false, false, false]);
         let kept = choose(&units[2..], 10.0).unwrap();
-        assert_eq!(kept, [true, false, true]);
+        assert_eq!(kept, [false, true, true]);
     }
 
     #[test]

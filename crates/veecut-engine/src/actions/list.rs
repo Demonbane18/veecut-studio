@@ -1254,6 +1254,7 @@ pub(super) static ACTIONS: &[Action] = &[
         words: &[
             "make this title bigger",
             "make this title smaller",
+            "make the sticker bigger",
             "palakihin itong sticker",
         ],
         inputs: &[

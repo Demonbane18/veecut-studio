@@ -1,7 +1,9 @@
 //! A main clip that changes places takes along what belongs to it.
 
 use super::{EPS, NOTE, after_word, slice, split_where};
-use crate::project::{Asset, AssetRole, Clip, Item, Project, Track, TrackKind, VideoKind};
+use crate::project::{
+    Asset, AssetRole, Clip, Item, ItemBody, Project, Track, TrackKind, VideoKind,
+};
 use crate::voices::{heard_on, speaks};
 
 /// The main clips in order: id, start and end.
@@ -48,6 +50,8 @@ impl Ties {
         match (track.kind, item.clip()) {
             (TrackKind::Captions, _) => self.words,
             (TrackKind::Text, _) => self.titles,
+            // A title with an effect stands on a track over the video.
+            (_, None) if matches!(item.body, ItemBody::Text(_)) => self.titles,
             (TrackKind::Audio, Some(clip)) => match role(clip) {
                 Some(AssetRole::Sfx) => self.titles,
                 Some(AssetRole::Music) | None => false,

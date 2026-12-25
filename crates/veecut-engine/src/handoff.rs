@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 use crate::captions;
 use crate::fsutil;
 use crate::project::{
-    Asset, AssetKind, AssetRole, Clip, Fit, Item, Look, Point, Project, Track, TrackKind,
+    Asset, AssetKind, AssetRole, Clip, Fit, Item, ItemBody, Look, Point, Project, Track, TrackKind,
 };
 use crate::render::math::cover_crop;
 
@@ -191,7 +191,15 @@ pub fn fcpxml(project: &Project, project_dir: &Path) -> Result<Handoff> {
         };
         for item in &track.items {
             let Some(clip) = item.clip() else {
-                writer.leave("shape or adjustment layer", 1);
+                let title = matches!(item.body, ItemBody::Text(_));
+                writer.leave(
+                    if title {
+                        "title"
+                    } else {
+                        "shape or adjustment layer"
+                    },
+                    1,
+                );
                 continue;
             };
             let (from, to) = (rate.frame(item.start), rate.frame(item.end()).min(end));

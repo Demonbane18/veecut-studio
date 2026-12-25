@@ -147,7 +147,7 @@ fn text_starts(project: &Project) -> Vec<f64> {
     project
         .tracks
         .iter()
-        .filter(|t| t.kind == TrackKind::Text && !t.hidden)
+        .filter(|t| !t.hidden)
         .flat_map(|t| t.items.iter())
         .filter(|i| matches!(i.body, ItemBody::Text(_)))
         .map(|i| i.start)

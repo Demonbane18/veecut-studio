@@ -793,46 +793,57 @@ fn texts(p: &Project) -> Vec<(String, f64, f64)> {
 
 #[test]
 fn a_shorter_promo_tells_all_its_lines_in_order_up_to_the_last() {
-    let mut desk = montage(VideoKind::Promo);
     let lines = [
         "Meet it",
         "It rolls out at night",
         "Stage by stage",
         "Watch it live",
     ];
-    for (i, line) in lines.iter().enumerate() {
-        let preset = if i == 3 { "cta" } else { "title" };
-        apply(
-            &mut desk.p,
-            json!({ "op": "add_text", "text": line, "start": 6.0 * i as f64, "duration": 5.95,
-                "preset": preset }),
+    // A line with an effect stands on a track over the video, and is one of them all the same.
+    for glows in [false, true] {
+        let mut desk = montage(VideoKind::Promo);
+        if glows {
+            apply(
+                &mut desk.p,
+                json!({ "op": "add_track", "kind": "overlay", "name": "Glow" }),
+            );
+        }
+        for (i, line) in lines.iter().enumerate() {
+            let preset = if i == 3 { "cta" } else { "title" };
+            let mut op = json!({ "op": "add_text", "text": line, "start": 6.0 * i as f64,
+                "duration": 5.95, "preset": preset });
+            if glows && i == 1 {
+                let glow = desk.p.tracks.iter().find(|track| track.name == "Glow");
+                op["track"] = json!(glow.unwrap().id);
+            }
+            apply(&mut desk.p, op);
+        }
+        let done = desk.run("make_shorter length=15");
+        let end = length(&done.project);
+        assert!((13.5..=15.0).contains(&end), "{end}");
+        let told = texts(&done.project);
+        let words: Vec<&str> = told.iter().map(|line| line.0.as_str()).collect();
+        assert_eq!(words, lines);
+        for pair in told.windows(2) {
+            assert!(
+                pair[0].2 <= pair[1].1 && pair[0].2 - pair[0].1 > 1.0,
+                "{told:?}"
+            );
+        }
+        assert!((told[3].2 - end).abs() < 0.05, "{told:?}");
+        // So short that nobody could read them all: the first and the last one stay.
+        let done = desk.run("make_shorter length=5");
+        let told = texts(&done.project);
+        assert_eq!(
+            (told[0].0.as_str(), told.last().unwrap().0.as_str()),
+            (lines[0], lines[3])
         );
-    }
-    let done = desk.run("make_shorter length=15");
-    let end = length(&done.project);
-    assert!((13.5..=15.0).contains(&end), "{end}");
-    let told = texts(&done.project);
-    let words: Vec<&str> = told.iter().map(|line| line.0.as_str()).collect();
-    assert_eq!(words, lines);
-    for pair in told.windows(2) {
         assert!(
-            pair[0].2 <= pair[1].1 && pair[0].2 - pair[0].1 > 1.0,
-            "{told:?}"
+            done.warnings
+                .iter()
+                .any(|line| line.contains("Stage by stage"))
         );
     }
-    assert!((told[3].2 - end).abs() < 0.05, "{told:?}");
-    // So short that nobody could read them all: the first and the last one stay.
-    let done = desk.run("make_shorter length=5");
-    let told = texts(&done.project);
-    assert_eq!(
-        (told[0].0.as_str(), told.last().unwrap().0.as_str()),
-        (lines[0], lines[3])
-    );
-    assert!(
-        done.warnings
-            .iter()
-            .any(|line| line.contains("Stage by stage"))
-    );
 }
 
 #[test]

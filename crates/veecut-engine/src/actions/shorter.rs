@@ -198,21 +198,11 @@ fn shorter_talk(edit: &mut Edit, said: &Said, target: f64) -> Result<Vec<Span>> 
 
 /// The words of the title the video opens with, which must still be said in it.
 fn opening_title(p: &Project, said: &Said) -> Option<(f64, f64)> {
-    let titles = p
-        .tracks
-        .iter()
-        .filter(|track| track.kind == TrackKind::Text);
-    let mut titles = titles
-        .filter(|track| !track.hidden)
-        .flat_map(|track| &track.items);
-    titles.find_map(|item| match &item.body {
-        ItemBody::Text(text)
-            if item.start < 1.0 && matches!(text.preset, TextPreset::Hook | TextPreset::Title) =>
-        {
-            let words = said.find(&text.text.replace('*', ""));
-            words.first().map(|words| said.time(words))
-        }
-        _ => None,
+    super::text::written(p).find_map(|(item, text)| {
+        let opens = matches!(text.preset, TextPreset::Hook | TextPreset::Title);
+        let words = said.find(&text.text.replace('*', ""));
+        let words = words.first().filter(|_| opens && item.start < 1.0);
+        words.map(|words| said.time(words))
     })
 }
 
@@ -640,18 +630,25 @@ fn retell(edit: &mut Edit, before: &Project) -> Result<()> {
     const GAP: f64 = 0.05;
     let (was, end) = (super::length(before), edit.length());
     let mut cues: HashMap<String, Option<f64>> = HashMap::new();
-    for track in &before.tracks {
-        if track.kind != TrackKind::Text || track.hidden {
-            continue;
+    let on = |kind: TrackKind| {
+        let tracks = before.tracks.iter();
+        tracks.filter(move |track| track.kind == kind && !track.hidden)
+    };
+    let line = |item: &&Item| {
+        matches!(&item.body, ItemBody::Text(text)
+            if !matches!(text.preset, TextPreset::LowerThird | TextPreset::Mega))
+    };
+    let apart = |pair: &[&Item]| pair[0].end() <= pair[1].start + 0.02;
+    for track in on(TrackKind::Text) {
+        let mut lines: Vec<&Item> = track.items.iter().filter(line).collect();
+        // A line with an effect stands on a track over the video.
+        let over = on(TrackKind::Overlay).flat_map(|track| &track.items);
+        let mut every: Vec<&Item> = lines.iter().copied().chain(over.filter(line)).collect();
+        every.sort_by(|a, b| a.start.total_cmp(&b.start));
+        if every.windows(2).all(apart) {
+            lines = every;
         }
-        let mut lines: Vec<&Item> = (track.items.iter())
-            .filter(|item| {
-                matches!(&item.body, ItemBody::Text(text)
-                    if !matches!(text.preset, TextPreset::LowerThird | TextPreset::Mega))
-            })
-            .collect();
         let told: f64 = lines.iter().map(|line| line.duration).sum();
-        let apart = |pair: &[&Item]| pair[0].end() <= pair[1].start + 0.02;
         if lines.len() < 2 || told < was * 0.6 || !lines.windows(2).all(apart) {
             continue;
         }
@@ -685,13 +682,10 @@ fn retell(edit: &mut Edit, before: &Project) -> Result<()> {
             at += (read(line) + spare * line.duration / told).max(0.8);
         }
         starts.push(end + GAP);
-        let mut items: Vec<Item> = match edit.p.track(&track.id) {
-            Some(now) => (now.items.iter())
-                .filter(|item| all.iter().all(|line| line.id != item.id))
-                .cloned()
-                .collect(),
-            None => continue,
-        };
+        if edit.p.track(&track.id).is_none() {
+            continue;
+        }
+        let mut placed: Vec<Item> = Vec::with_capacity(lines.len());
         for (line, times) in lines.iter().zip(starts.windows(2)) {
             let mut line = (*line).clone();
             let length = (times[1] - GAP - times[0]).max(0.1);
@@ -699,10 +693,8 @@ fn retell(edit: &mut Edit, before: &Project) -> Result<()> {
                 key.t *= length / line.duration;
             }
             (line.start, line.duration) = (times[0], length);
-            items.push(line);
+            placed.push(line);
         }
-        items.sort_by(|a, b| a.start.total_cmp(&b.start));
-        let index = edit.p.track_index(&track.id).expect("just found");
         // A sound that came with a line still does.
         let sounds = before
             .tracks
@@ -717,12 +709,25 @@ fn retell(edit: &mut Edit, before: &Project) -> Result<()> {
                 .iter()
                 .find(|line| (line.start - sound.start).abs() < 0.12);
             if let Some(line) = with {
-                let now = items.iter().find(|item| item.id == line.id);
+                let now = placed.iter().find(|item| item.id == line.id);
                 let start = now.map(|now| (now.start + sound.start - line.start).max(0.0));
                 cues.insert(sound.id.clone(), start);
             }
         }
-        ops::apply(&mut edit.p, &set_items(index, &items)?)?;
+        for home in on(TrackKind::Text).chain(on(TrackKind::Overlay)) {
+            let of = |line: &Item| home.items.iter().any(|item| item.id == line.id);
+            let index = edit.p.track_index(&home.id);
+            let Some(index) = index.filter(|_| all.iter().any(|line| of(line))) else {
+                continue;
+            };
+            let mut items: Vec<Item> = (edit.p.tracks[index].items.iter())
+                .filter(|item| all.iter().all(|line| line.id != item.id))
+                .chain(placed.iter().filter(|line| of(line)))
+                .cloned()
+                .collect();
+            items.sort_by(|a, b| a.start.total_cmp(&b.start));
+            ops::apply(&mut edit.p, &set_items(index, &items)?)?;
+        }
     }
     if cues.is_empty() {
         return Ok(());

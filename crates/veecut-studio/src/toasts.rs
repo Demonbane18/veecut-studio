@@ -19,12 +19,20 @@ pub(super) enum StatusKind {
     Warning,
 }
 
+/// The button beside a status.
+#[derive(Clone, PartialEq)]
+enum Offer {
+    /// Opens Export on the finished file again.
+    Show,
+    /// Unlocks this track.
+    Unlock(String),
+}
+
 struct Status {
     message: String,
     kind: StatusKind,
     at: Instant,
-    /// "Video exported." offers Show, which opens Export on the finished file again.
-    exported: bool,
+    offers: Option<Offer>,
 }
 
 impl Status {
@@ -145,6 +153,7 @@ impl Notices {
 
 enum Act {
     ShowExport,
+    Unlock(String),
     LookIn,
     Choose(String),
     BringBack,
@@ -176,15 +185,28 @@ impl Studio {
             message: plain(&message.into()),
             kind,
             at: Instant::now(),
-            exported: false,
+            offers: None,
         });
+    }
+
+    /// Takes back what was said last: it stands where somebody looks already.
+    pub(super) fn hush(&mut self) {
+        self.notices.status = None;
+    }
+
+    /// Says that the track `id` is locked, with the way to unlock it.
+    pub(super) fn post_locked(&mut self, name: &str, id: String) {
+        self.post_status(StatusKind::Warning, format!("{name} is locked."));
+        if let Some(status) = &mut self.notices.status {
+            status.offers = Some(Offer::Unlock(id));
+        }
     }
 
     /// Show opens the receipt again, including the range of a section test.
     pub(super) fn post_exported(&mut self) {
         self.post_status(StatusKind::Success, self.export.said());
         if let Some(status) = &mut self.notices.status {
-            status.exported = true;
+            status.offers = Some(Offer::Show);
         }
     }
 
@@ -255,11 +277,21 @@ impl Studio {
                         StatusKind::Success => Tone::Good,
                         StatusKind::Warning => Tone::Warn,
                     };
-                    let show = status.exported && self.document.is_some();
-                    let close = kit::toast(ui, tone, &status.message, room, |ui| {
-                        if show && ui.add(kit::quiet((Icon::EYE, "Show"))).clicked() {
-                            act = Some(Act::ShowExport);
+                    let offer = status.offers.as_ref();
+                    let offer = offer.filter(|_| self.document.is_some());
+                    let close = kit::toast(ui, tone, &status.message, room, |ui| match offer {
+                        Some(Offer::Show) => {
+                            if ui.add(kit::quiet((Icon::EYE, "Show"))).clicked() {
+                                act = Some(Act::ShowExport);
+                            }
                         }
+                        Some(Offer::Unlock(id)) => {
+                            let icon = Icon::LOCK_SIMPLE_OPEN;
+                            if ui.add(kit::quiet((icon, "Unlock"))).clicked() {
+                                act = Some(Act::Unlock(id.clone()));
+                            }
+                        }
+                        None => {}
                     });
                     if !close {
                         self.notices.status = Some(status);
@@ -280,6 +312,10 @@ impl Studio {
         }
         match act {
             Some(Act::ShowExport) => self.show_exported(),
+            Some(Act::Unlock(id)) => {
+                self.notices.status = None;
+                self.unlock(&id);
+            }
             Some(Act::LookIn) => {
                 if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                     self.relink_from(folder);
@@ -515,7 +551,7 @@ mod tests {
                 message: "Saved".into(),
                 kind: StatusKind::Success,
                 at: now,
-                exported: false,
+                offers: None,
             }),
             ..Default::default()
         };

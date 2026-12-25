@@ -397,6 +397,8 @@ impl Studio {
                 (false, why.unwrap_or_else(|| "it failed".into()))
             }
             Some(Says::NeedsAgent) => (false, "it needs an agent".into()),
+            Some(Says::Ideas) => (false, "it offers the next steps".into()),
+            Some(Says::Which(_)) => (false, "it asks which one".into()),
             Some(Says::CannotRun(why)) => (false, why.clone()),
             Some(Says::Model(..) | Says::VoiceModel(_)) => (false, "it needs a download".into()),
             Some(Says::GoBack(..)) | None => (false, "nothing was said".into()),

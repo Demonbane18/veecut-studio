@@ -489,12 +489,17 @@ pub(super) fn seams(
 ) {
     let mut free = f32::NEG_INFINITY;
     let view = painter.clip_rect().x_range();
+    // Where most of the video went, "-93.7 s" at one place says little.
+    let short = seams.iter().map(|seam| seam.removed).sum::<f64>() < g.duration;
     for seam in seams {
         let x = g.x(seam.at);
         if !view.contains(x) {
             continue;
         }
         painter.vline(x, row.clone(), Stroke::new(3.0, OK));
+        if !short {
+            continue;
+        }
         let label = numbers(painter, &format!("-{:.1} s", seam.removed), 11.0, OK);
         let size = label.size() + Vec2::new(8.0, 2.0);
         let left = (x - size.x * 0.5).clamp(view.min, (view.max - size.x).max(view.min));

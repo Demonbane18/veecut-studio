@@ -4,11 +4,12 @@
 use std::sync::Arc;
 
 use veecut_engine::{
-    actions::{self, Action, Group, InputKind, Match, Paid, Scene, Suggestion},
+    actions::{self, Action, Group, InputKind, Match, Open, Paid, Scene, Suggestion},
     generate::Stop,
 };
 
 use super::super::*;
+use super::orders::{self, Order};
 use crate::notes::{Step, Thing, What};
 
 /// As many next steps as the open box can show.
@@ -39,6 +40,11 @@ pub(in crate::app) struct Answer {
     suggestions: Vec<Suggestion>,
     /// What the words ask for, all of it. Empty when an agent has to read them.
     pub matches: Vec<Match>,
+    /// What comes after that: the button the request ends with.
+    pub then: Option<Order>,
+    /// The request once for each place it could mean, latest first, when words in it are said more
+    /// than once.
+    pub places: Vec<(f64, Vec<Match>)>,
     /// What VeeCut could do of a longer request.
     pub part: Vec<Match>,
     /// What Higgsfield could make of them, for credits. Sending them opens its form.
@@ -52,8 +58,14 @@ pub(in crate::app) struct Answer {
 pub(in crate::app) struct Near {
     /// Why it does not do that, when it knows.
     pub why: Option<String>,
+    /// The words have to change first: an agent could not do it either.
+    pub mistake: bool,
+    /// How to say it then, with a time or a name to put in place.
+    pub like: Option<String>,
     /// Requests close to it that work, by what they do.
     pub say: Vec<Vec<Step>>,
+    /// Where it is picked by hand.
+    pub open: Option<Open>,
     pub actions: Vec<&'static Action>,
 }
 
@@ -66,13 +78,16 @@ impl Near {
         };
         Self {
             why: near.why,
+            mistake: near.mistake,
+            like: near.like.filter(|_| near.mistake),
             say: near.say.iter().map(steps).collect(),
+            open: near.open,
             actions: near.actions,
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.why.is_none() && self.say.is_empty() && self.actions.is_empty()
+        self.why.is_none() && self.say.is_empty() && self.open.is_none() && self.actions.is_empty()
     }
 }
 
@@ -135,10 +150,19 @@ impl Default for Mind {
                 };
                 if !words.is_empty() {
                     answer.paid = actions::paid(words, &scene);
-                    if answer.paid.is_none() {
+                    let free = answer.paid.is_none();
+                    if free {
                         answer.matches = actions::understand(words, &scene);
                     }
-                    if answer.matches.is_empty() && answer.paid.is_none() {
+                    if free
+                        && answer.matches.is_empty()
+                        && let Some((before, order)) = orders::tail(words)
+                    {
+                        answer.matches = actions::understand(before, &scene);
+                        answer.then = Some(order).filter(|_| !answer.matches.is_empty());
+                    }
+                    answer.places = actions::places(&answer.matches, &scene);
+                    if free && answer.matches.is_empty() {
                         answer.part = part(words, &scene);
                     }
                     // One word is the start of something.

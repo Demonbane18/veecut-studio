@@ -662,7 +662,8 @@ impl Timeline {
         } else {
             end + (10.0 * pps).max(12.0)
         };
-        self.rows.update(project, &self.expanded_looks);
+        let room = area.height() - RULER - TOP;
+        self.rows.update(project, &self.expanded_looks, room);
         let height = RULER + TOP + self.rows.height();
         if (area.height() - self.tall).abs() > 1.0 {
             // With less room than there are rows, the main video is what shows.
@@ -1050,7 +1051,7 @@ impl Timeline {
         g: &Geometry,
         top: f32,
     ) -> bool {
-        let height = rows::row_height(TrackKind::Main) - draw::ROW_GAP;
+        let height = self.rows.main_height() - draw::ROW_GAP;
         let place = Rect::from_min_size(
             Pos2::new(g.tracks.left(), top + draw::ROW_GAP / 2.0),
             Vec2::new(g.tracks.width() - 8.0, height),
@@ -1285,6 +1286,9 @@ fn caption_words_under(project: &Project, start: f64, end: f64) -> Option<String
 pub(crate) fn item_label(item: &Item, project: &Project, kind: TrackKind) -> String {
     if item.group.as_deref() == Some(SCENERY) {
         return "Background".into();
+    }
+    if item.id == veecut_engine::actions::CINEMA_BARS {
+        return "Black bars".into();
     }
     match &item.body {
         ItemBody::Text(text) => on_one_line(&strip_emphasis(&text.text)),

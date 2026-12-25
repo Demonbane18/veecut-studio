@@ -58,6 +58,7 @@ impl Captions {
     pub fn go_to(&mut self, place: &str, typed: String) {
         self.part = match place {
             "words" => Part::Words,
+            "styles" => Part::Styles,
             _ => Part::Lines,
         };
         self.words.find(typed);

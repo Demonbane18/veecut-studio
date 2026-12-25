@@ -67,7 +67,7 @@ pub(crate) use project::{adjust, strength};
 #[cfg(test)]
 pub(crate) use review::summary;
 pub(crate) use review::{
-    Checked, check_row, finding_row, needs_review, pending_reviews, receipt, time_in,
+    Checked, check_row, finding_row, moment, needs_review, pending_reviews, receipt, time_in,
 };
 pub(crate) use text::text_position;
 
@@ -150,6 +150,16 @@ impl Inspector {
     /// The Speed tool: goes to that tab.
     pub fn show_speed(&mut self) {
         self.tab = Tab::Speed;
+    }
+
+    /// Where a clip gets its fades.
+    pub fn show_motion(&mut self) {
+        self.tab = Tab::Motion;
+    }
+
+    /// Where a title, or the captions, get their font.
+    pub fn show_font(&mut self, captions: bool) {
+        self.tab = if captions { Tab::Style } else { Tab::Text };
     }
 
     /// All cards have their pictures.

@@ -205,8 +205,10 @@ pub(crate) fn paint_at(ui: &egui::Ui, rect: Rect, middle: Pos2, kind: VideoKind)
     let back = egui::epaint::RectShape::filled(rect, theme::RADIUS + 1, Color32::WHITE);
     let back = back.with_texture(wash(ui.ctx(), from, to).id(), whole);
     ui.painter().add(back);
+    // Rays and hills go on past its edge.
+    let painter = ui.painter_at(rect);
     let pen = Pen {
-        painter: ui.painter(),
+        painter: &painter,
         middle,
         h: rect.height(),
     };

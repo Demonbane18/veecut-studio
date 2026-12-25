@@ -2445,7 +2445,8 @@ children.
   draft, review, ask for a change, export). `guide::done` derives each from what Studio already
   knows; Review counts only after the draft has played three seconds. The next step has its button.
   It is a card of its own over the lower left and opens by itself for a project whose first cut was just made
-  while `[studio] guide` is on, which its cross turns off. Reaching the end of a short audition does
+  while `[studio] guide` is on, which its cross turns off. All six show only under the last file of the
+  Media tab, else the next one alone, and the card is never wider than the left one. Reaching the end of a short audition does
   not count as watching the whole edit. Progress belongs to the open project, not the previous one.
   Any undoable change completes the Ask step, and no step needs an agent.
 - **Prompt box.** `ask.rs`, under the picture. At rest one line; focused it grows upward over the
@@ -2457,17 +2458,20 @@ children.
     mean (`understand`). Only the newest question waits. Names of things ("clip 1") become words the
     engine knows before it reads them. Words that fit nothing get the closest it has (`Near`).
   - Enter waits for that answer, then `note_flow::decide` picks the way: every part understood and
-    no marked section goes to `actions::run_all`, anything else to the connected agent, and without
-    one the row offers the part VeeCut can do, or the closest edits as buttons beside "Connect an
-    agent". Nothing is asked of an agent, and nothing is downloaded, without that Enter or a yes in
-    the row.
+    no marked section goes to `actions::run_all`, and `Says::Which` asks first when the words mean
+    more than one place (`actions::places`). What a button of the window does (`ask/orders.rs`: undo,
+    export, split) is done as the button does it, also at the end of a request ("cut the pauses and
+    export it"). Anything else goes to the connected agent. Without one, a thing that has to be
+    picked opens its tab, "make it better" gets the three best next steps, and the rest gets the part
+    VeeCut can do, or the closest edits as buttons with "Connect an agent" after them. Nothing is
+    asked of an agent, and nothing is downloaded, without that Enter or a yes in the row.
   - `ask/list.rs` is the list over the field: the closest edits when nothing fits, next steps, all
     actions after "/", what to point at after "@", and the grey words Tab takes. It lies over the
     picture and has two to four rows, so that more than half of the picture stays in sight. The
     examples for an agent only fill the field. A test holds them to requests `understand` does not
     match.
-  - Words that nothing fits say so in the row 0.6 s after the last key (`note_flow::say_who`), when no
-    agent is connected. It never sends them.
+  - Nothing is refused before Enter: while somebody types, the list has the closest. Words that led
+    nowhere stay in the box, and those VeeCut could not do come back to it.
   - `ask/row.rs` is the row above the field: the run with Stop, then `Says` (a result, a failure or
     a question) until it is closed or something else is sent. A result names every part of the request;
     a failure repeats the agent's own last line (`AgentTranscript::last_words`). `ask/history.rs` is the drawer.
@@ -2570,7 +2574,8 @@ children.
   Replace in the menu of a clip. Speed opens the Speed tab of the inspector. `edit::with_room` moves a
   layer that gets slower to a track that has room for it, and a title that gets an effect to an overlay
   track, where text with effects is drawn.
-- **The main video always shows.** `Rows::hold_main` keeps its row at the foot of what is seen while
+- **The main video always shows.** It gets lower where a row over it would have no room, and
+  `Rows::hold_main` keeps its row at the foot of what is seen while
   the rows over it scroll, and at the top while the sounds do. The others go on behind it:
   `Rows::open` says where a row is not covered, and drawing, clicks and boxes all ask that.
 - **What is new is seen.** `Timeline::reveal_items` glides to the row and time of a selection that was
@@ -3022,7 +3027,8 @@ cancellation of a Studio agent run request a local rescan; requests during an ac
 job coalesce into one further scan. The optional catalog download is separate from the
 local list and cannot overwrite it.
 The Styles window (`skills_window.rs`) is a `kit::dialog` opened from Settings, the menu of Looks > Styles and a
-dropped skill. The add row stays at its top; what it, a card or a menu asks for is one `SkillJob` at a
+dropped skill. It opens on Yours with the keyboard on the chosen style. The add row is under Find more, and in
+Yours while it has something to say; what it, a card or a menu asks for is one `SkillJob` at a
 time on a worker, and its answer comes back to `skill_job_done`, which selects and reveals a new style,
 offers to show a new skill in Connections, or puts one plain sentence under the row. The engine's `--force` refusal becomes "Add anyway", the only
 way to a repository that is not graded SAFE. Yours draws installed looks with the Styles cards and their

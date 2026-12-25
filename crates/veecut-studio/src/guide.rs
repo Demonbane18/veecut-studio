@@ -7,6 +7,10 @@ use super::*;
 use crate::{icons::Icon, kit, notes::State};
 
 const WIDTH: f32 = 250.0;
+/// How tall the card is with all steps, as it opens.
+const TALL: f32 = 300.0;
+/// The room around the steps in it.
+const MARGIN: i8 = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
@@ -218,18 +222,23 @@ impl Studio {
             .panel()
             .map_or(window.bottom(), |panel| panel.top());
         let gap = f32::from(theme::GAP);
-        // All of them only over the few files a first cut has, not over cards someone looks at.
-        let short = bottom - window.top() < 480.0 || self.browse.tab != Tab::Media;
+        // All of them only under the last file, not over cards someone looks at.
+        let media = &self.browse.media;
+        let files = self.browse.tab == Tab::Media && media.part == browse::media::Part::Files;
+        let short = !files || media.foot > bottom - TALL;
+        // Never over the player and the prompt box, which are right of the files.
+        let panel = self.drops.files.map_or(WIDTH, |panel| panel.width());
+        let width = WIDTH.min(panel - 2.0 * f32::from(MARGIN));
         let act = egui::Area::new(egui::Id::unique("first_steps"))
             .kind(egui::UiKind::Popup)
             .order(egui::Order::Middle)
             .pivot(egui::Align2::LEFT_BOTTOM)
             .fixed_pos(egui::pos2(window.left() + gap + 6.0, bottom - gap - 6.0))
             .show(ctx, |ui| {
-                let frame = egui::Frame::popup(ui.style()).inner_margin(12);
+                let frame = egui::Frame::popup(ui.style()).inner_margin(MARGIN);
                 frame
                     .show(ui, |ui| {
-                        ui.set_width(WIDTH);
+                        ui.set_width(width);
                         let act = self::ui(ui, &self.guide_facts(), short);
                         if !short {
                             inspector::receipt(ui, &doc.project);

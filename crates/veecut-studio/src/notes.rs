@@ -318,11 +318,16 @@ impl Note {
             .map_or("VeeCut".into(), |agent| ran_with(agent, &self.model))
     }
 
+    /// VeeCut asks others for something to do it.
+    pub fn goes_online(&self) -> bool {
+        let online = |step: &Step| actions::goes_online(&step.action);
+        self.steps.iter().any(online)
+    }
+
     /// What it cost, as far as anybody knows.
     pub fn price(&self) -> String {
         let Some(agent) = self.agent else {
-            let online = |step: &Step| actions::goes_online(&step.action);
-            return if self.steps.iter().any(online) {
+            return if self.goes_online() {
                 "Free, from picture sites".into()
             } else {
                 "Free, on this computer".into()

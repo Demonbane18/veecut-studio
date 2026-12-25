@@ -56,6 +56,7 @@ pub use inputs::{check, parse_seconds};
 pub use loudness::measure;
 pub use near::{Closest, Open, closest, places};
 pub use paid::{Paid, paid};
+pub use picture::BARS as CINEMA_BARS;
 pub use pictures::without_pictures;
 pub(crate) use said::correct;
 pub use spoken::{Spoken, cut, regroup_captions, restyle_captions, spoken};

@@ -209,7 +209,7 @@ impl Timeline {
             }
             // The line shows where the clip will start, which is the next cut, not the pointer.
             let at = landing(main, raw);
-            let height = row_height(TrackKind::Main);
+            let height = self.rows.main_height();
             let block = box_of(at, at + card.seconds, row_top(0), height, g);
             draw::place(painter, block);
             draw::guide(painter, g.x(at), 2.0, ACCENT);

@@ -37,6 +37,8 @@ pub(in crate::app) struct Media {
     /// How often each file is in the edit, as of this revision.
     uses: (Option<u64>, HashMap<String, usize>),
     pub(in crate::app) scrub: Scrub,
+    /// Where the last row of files ends on the screen, for what lies over the empty part.
+    pub foot: f32,
 }
 
 /// A video's pictures side by side, read or ready to draw; none if it could not be read.
@@ -366,6 +368,7 @@ impl Studio {
             scrub,
             ..
         } = media;
+        let mut foot = 0.0;
         scroll(ui, ("files", epoch), |ui| {
             kit::card_grid(ui, count, 1.05, reveal_row, |ui, row| {
                 let asset = &project.assets[filter.matches[row]];
@@ -497,7 +500,9 @@ impl Studio {
                     ask(ui, Icon::TRASH, "Delete", files::Act::Delete);
                 });
             });
+            foot = ui.min_rect().bottom();
         });
+        media.foot = foot;
         if let Some(asset) = add {
             self.apply(vec![add_clip(asset, self.playhead)]);
         }

@@ -551,7 +551,8 @@ pub(crate) fn stills(project: &Project, dir: &Path, beside: &[String]) -> Vec<Op
                 let at = middle(way, still.from - made.from);
                 Some((Fit::Cover, Some(at), *crop))
             }
-            _ => None,
+            // Stabilized, backwards or ramped, it is the same whole picture.
+            _ => Some((clip.fit, clip.focus, clip.crop)),
         }
     };
     let mut ops = Vec::new();

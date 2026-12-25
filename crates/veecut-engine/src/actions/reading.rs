@@ -176,9 +176,12 @@ pub(super) fn say_instead(edit: &mut Edit) -> Result<Report> {
             continue;
         }
         if said == 0 {
-            // The captions and titles first: then each word knows where it is going.
+            // The captions and titles first: then each word knows where it is going. What the old
+            // voice said stays written down as it was, for whoever takes this back.
             let known = edit.warnings.len();
+            let heard = std::mem::take(&mut edit.transcripts);
             let shown = captions::fix_word(edit);
+            edit.transcripts = heard;
             edit.warnings.truncate(known);
             edit.gate()?;
             drop(shown);

@@ -598,6 +598,47 @@ fn a_voice_over_starts_where_it_was_asked_for_and_the_next_one_waits() {
 }
 
 #[test]
+fn a_sign_before_a_word_is_written_once() {
+    let word = |text: &str| {
+        let (text, start, end) = (text.to_owned(), 0.0, 1.0);
+        let emphasis = false;
+        (
+            0,
+            crate::project::Word {
+                text,
+                start,
+                end,
+                emphasis,
+            },
+        )
+    };
+    let mut words = vec![word("Isang"), word("₱45"), word("lang.")];
+    for (wrong, right, now) in [("₱45", "₱60", "₱60"), ("₱60", "75", "₱75")] {
+        super::super::captions::swap(&mut words, wrong, right);
+        assert_eq!(words[1].1.text, now);
+    }
+}
+
+#[test]
+fn an_end_card_on_a_script_comes_after_the_last_word() {
+    let mut desk = script();
+    desk.keep("add_captions");
+    crate::recipes::lay_scenery(&mut desk.p, &["money"], &[0.0], 28.0).unwrap();
+    // Words as large as in a first cut, in the middle, up to the end.
+    desk.p.captions.size = 0.11;
+    desk.p.captions.position = 0.4;
+    let (was, said) = (desk.p.duration(), shown_words(&desk.p).len());
+    let last = shown_words(&desk.p).last().unwrap().1;
+    assert!(last > was - 3.0, "{last} of {was}");
+    let done = desk.keep("end_card text=Salamat!");
+    let card = desk.p.item(&done.changed[0]).unwrap();
+    assert!((card.start - was).abs() < 0.05 && (card.duration - 3.0).abs() < 0.05);
+    assert_eq!(shown_words(&desk.p).len(), said);
+    let background = desk.p.track(crate::project::SCENERY).unwrap();
+    assert!(background.items.iter().all(|item| item.end() == card.end()));
+}
+
+#[test]
 fn without_a_camera_one_more_sentence_makes_the_video_longer() {
     let mut desk = script();
     crate::recipes::lay_scenery(&mut desk.p, &["money"], &[0.0, 9.0], 28.0).unwrap();

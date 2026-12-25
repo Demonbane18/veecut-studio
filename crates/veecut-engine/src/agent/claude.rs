@@ -126,6 +126,7 @@ fn argv(selection: &Selection) -> Vec<String> {
 /// A workspace can come from somebody else, so with one of those there Claude reads nothing the
 /// folder has for it, its skills and `CLAUDE.md` included. The note and VeeCut's tools still say how
 /// to edit.
+#[allow(clippy::ptr_arg)] // The type every adapter has.
 fn prepare(argv: &mut Vec<String>, root: &Path) {
     let own = root.join(".claude");
     let settings = ["settings.json", "settings.local.json"].iter();

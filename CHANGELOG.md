@@ -24,7 +24,7 @@ VeeCut is a full editor now, with a box where you say what should change and voi
 - Best moments makes clips that make sense by themselves, a question with its answer, and keeps the speaker in the picture. Each clip has its own list of what to check. `--about "navigation"` makes clips about one thing.
 - A vlog or a promo needs no song: VeeCut makes the music. Vlogs, promos and music videos show each clip at its liveliest moments, never the same seconds twice, and keep the shape they were filmed in. A song without a lyrics file gets one caption for each line that is sung.
 - Tutorials keep the whole screen in a tall video. Their captions go where nothing is written, or under the screen.
-- A faceless video has a moving background in colors that suit the subject. It can look for free pictures of what the script is about and the things you name, and leaves out what is not sure to fit. Footage begins past its title card.
+- A faceless video has a moving background in colors that suit the subject. It can look for free pictures of what the script is about and the things you name, and leaves out what is not sure to fit. A street in a story from the Philippines is not one in London. Footage begins past its title card.
 - "Make it shorter" keeps the first line, whole thoughts and answers, and stays under the time you say. A lesson still goes from its first step to its result.
 - An answer you gave twice is found, also in other words, and the second one stays. An opening title is a whole line that says something, in English or Tagalog, or there is none.
 - A long talk is ready sooner, and VeeCut listens to the same recording only once.

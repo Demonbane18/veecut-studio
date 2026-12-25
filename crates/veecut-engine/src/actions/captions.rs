@@ -595,7 +595,8 @@ fn put(edit: &mut Edit, place: &str) -> Result<bool> {
         return Ok(false);
     }
     // The part of the pages that covers something, how many those are, the height, and new pages.
-    let mut best: Option<(f32, (usize, usize), f32, Option<Vec<Item>>)> = None;
+    type Tried = (f32, (usize, usize), f32, Option<Vec<Item>>);
+    let mut best: Option<Tried> = None;
     // Pages of one line reach further to an edge than those of two or three.
     let edge = ["top", "bottom"].contains(&place);
     for lower in [false, true] {
@@ -1211,6 +1212,7 @@ fn respell_part(text: &str, wanted: &str, right: &str) -> Option<String> {
     }
     let part = parts.iter_mut().find(|part| letters(part) == wanted)?;
     let (before, after) = punctuation(part);
+    let right = right.strip_prefix(before).unwrap_or(right);
     *part = format!("{before}{right}{after}");
     Some(parts.concat()).filter(|new| new != text)
 }
@@ -1238,7 +1240,10 @@ fn respell(old: &[(usize, Word)], right: &str, opens: bool) -> Vec<(usize, Word)
             texts[0] = c.to_uppercase().chain(chars).collect();
         }
     }
-    texts[0] = format!("{before}{}", texts[0]);
+    // "₱45" becomes "₱60" for "60" and for "₱60".
+    if !texts[0].starts_with(before) {
+        texts[0].insert_str(0, before);
+    }
     let end = texts.len() - 1;
     if possessive(&last.text) && !possessive(&texts[end]) {
         texts[end].push_str("'s");

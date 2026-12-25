@@ -113,6 +113,42 @@ fn requests_mean_what_people_say() {
     }
 }
 
+#[test]
+fn another_voice_is_asked_for_where_a_voice_reads_a_script() {
+    let mut script = desk();
+    let talk = script.p.clone();
+    script.p.main_mut().items.clear();
+    let names = crate::speak::voices();
+    let named = names.iter().find(|voice| voice.name != "My voice");
+    let name = &named.expect("there are voices").name;
+    let named = format!("change_voice voice={name}");
+    let asked = format!("change the voice to {}", name.to_lowercase());
+    for (request, expected) in [
+        ("another voice", "change_voice"),
+        ("ibang boses naman", "change_voice"),
+        ("change the voice to a man", "change_voice voice=man"),
+        ("gawing babae yung boses", "change_voice voice=woman"),
+        ("use a male voice pls", "change_voice voice=man"),
+        (asked.as_str(), named.as_str()),
+    ] {
+        let found = written(&understand(request, &script.scene(0.0, &[])));
+        assert_eq!(found, expected, "{request}");
+    }
+    // These are about how it sounds.
+    for request in [
+        "make the voice louder",
+        "make the voice deeper",
+        "robot voice",
+    ] {
+        let found = written(&understand(request, &script.scene(0.0, &[])));
+        assert!(!found.starts_with("change_voice"), "{request}: {found}");
+    }
+    // Nobody swaps the voice of somebody on camera.
+    script.p = talk;
+    let found = understand("change the voice to a man", &script.scene(0.0, &[]));
+    assert_eq!(written(&found), "-");
+}
+
 /// Requests the dictionary was not written from. A miss costs an agent run; a wrong reading costs
 /// trust, so precision may not slip.
 #[test]

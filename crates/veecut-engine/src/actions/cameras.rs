@@ -224,7 +224,7 @@ impl Shot {
             let heard = sound.clip().filter(|clip| Some(&clip.asset) == voice)?;
             let into = item.start + middle - sound.start;
             let within = (0.0..sound.duration).contains(&into) && !heard.muted;
-            within.then(|| heard.src_in + into * heard.speed - middle * clip.speed)
+            within.then_some(heard.src_in + into * heard.speed - middle * clip.speed)
         });
         Some(Shot {
             camera,

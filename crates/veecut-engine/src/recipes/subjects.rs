@@ -233,7 +233,6 @@ const THINGS: &[(Topic, &[Thing])] = &[
         ("baby sanggol", "baby", "Infant"),
         ("mother mom nanay", "mother and child", "File:Mother and child. Gandola Monastery. Lahaul, India. 2004.jpg"),
         ("father dad tatay", "father and child", "Father"),
-        ("friends barkada kaibigan", "friends", "File:Bhutan, Friends - Flickr - babasteve.jpg"),
         ("crowd", "crowd of people", "File:July 4 crowd at Vienna Metro station.jpg"),
         ("wedding kasal", "wedding", "Wedding"),
         ("church simbahan", "church", "Church (building)"),
@@ -301,7 +300,8 @@ const TIMES: &str = "second seconds minute minutes hour hours day days week week
     kahapon ngayon mamaya kanina isa dalawa tatlo apat lima anim pito walo siyam sampu daan libo \
     milyon porsyento kalahati una pangalawa pangatlo";
 
-/// What people do, and words that say how or how much. They stand where a noun could.
+/// What people do, and words that say how or how much. They stand where a noun could. And friends:
+/// whoever is in a picture is a stranger.
 const DOINGS: &str = "save try put spend charge waste start stop open close push pull read write \
     watch listen click tap share follow subscribe comment like post check add remove change fix \
     build buy sell sold pay paid cost costs send sent leave left live lives lose lost learn learned \
@@ -311,7 +311,7 @@ const DOINGS: &str = "save try put spend charge waste start stop open close push
     lead leads led meet met join pass meant hear heard speak spoke ask answer notice remember \
     forget believe understand explain include includes happen create creates design improve \
     increase reduce avoid protect support serve control cause causes affect repeat focus focused \
-    study respond responds arrive arrived descent depends matter matters last lasts step steps \
+    friend friends barkada kaibigan kaibigang study respond responds arrive arrived descent depends matter matters last lasts step steps \
     face faces get gets got getting imagine welcome cannot save saved search orbit land lands \
     important only main actual entire full empty early late easy hard simple free real true false \
     new old big large tiny long short high low deep wide near far fast slow hot cold warm cool \
@@ -387,6 +387,11 @@ const EVERYWHERE: &str = "rain sun cloud water drop snow lightning fire ocean st
 /// What people ask of who watches.
 const CALLS: &str = "comment comments follow subscribe share save i-save i-share i-follow i-like \
     i-try i-comment tag tell link bio";
+
+/// Things that look different in every country. The encyclopedia shows a street in London.
+const LOCAL: &str = "road bus house car school church mountain forest river lake island building \
+    city bridge train market farm office hotel park mall apartment taxi ferry child mother father \
+    family wedding kitchen student teacher";
 
 /// Tagalog words nearly every Taglish sentence has.
 const TAGALOG: &str = "ang ng sa mga na mo ko ka ba lang yung 'yung hindi huwag wag para kasi pero \
@@ -681,6 +686,18 @@ impl Story {
             }
             i += 1;
         }
+        if self.at_home() {
+            let things = self.named.iter_mut();
+            let local = things.filter(|s| {
+                matches!(s.kind, Kind::Thing(_))
+                    && listed(LOCAL, &s.names[0])
+                    && !s.pictures.iter().any(|title| title.contains("Philippine"))
+            });
+            for thing in local {
+                thing.pictures.clear();
+                thing.tries = vec![format!("philippine {}", thing.tries[0])];
+            }
+        }
         let nouns = self.named.iter().filter(|s| s.kind == Kind::Plain);
         let nouns = nouns.filter(|noun| noun.word < first_sentences);
         let nouns = nouns.map(|noun| {
@@ -688,6 +705,13 @@ impl Story {
             Subject::named(noun.word, vec![title], noun.names.clone())
         });
         self.maybe.extend(nouns.collect::<Vec<_>>());
+    }
+
+    /// Whether it plays in the Philippines: a video in Tagalog does without saying so.
+    fn at_home(&self) -> bool {
+        const HOME: [&str; 5] = ["philippin", "filipin", "pilipin", "pinoy", "manila"];
+        let named = |word: &String| HOME.iter().any(|home| word.starts_with(home));
+        self.tagalog || self.said.iter().any(named)
     }
 
     /// What to look up to know which names are what: people, places, and what may be one. Those
@@ -1395,6 +1419,25 @@ mod tests {
     #[test]
     fn a_plain_word_of_nothing_in_particular_is_not_searched_for() {
         assert_eq!(said("I book a flight. Phone your mother."), ["mother"]);
+        assert!(said("My friend is always late. Share it with a friend.").is_empty());
+    }
+
+    #[test]
+    fn a_street_in_a_story_from_the_philippines_is_not_one_in_london() {
+        let road = |text: &str| {
+            let words: Vec<&str> = text.split(' ').collect();
+            let found = Story::of(&words).subjects.into_iter();
+            let mut found = found.filter(|subject| subject.names[0] == "road");
+            let road = found.next().expect("a road");
+            (road.pictures, road.tries)
+        };
+        let (pictures, tries) = road("The jeepney is the king of the road in the Philippines.");
+        assert!(pictures.is_empty());
+        assert_eq!(tries, ["philippine street"]);
+        let (pictures, _) = road("Ang jeep ang hari ng kalsada at lahat ay sumasakay dito.");
+        assert!(pictures.is_empty());
+        let (pictures, _) = road("The road to the airport is closed.");
+        assert_eq!(pictures, ["Street"]);
         assert_eq!(
             said("We had to correct the course. Here is the path."),
             [""; 0]

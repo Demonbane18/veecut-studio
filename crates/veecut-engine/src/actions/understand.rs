@@ -1299,7 +1299,7 @@ impl Reader<'_> {
         topic: Option<&'static str>,
         comma: bool,
     ) -> Option<(Vec<Match>, Option<&'static str>)> {
-        if let Some(fix) = self.respelled(words) {
+        if let Some(fix) = self.respelled(words).or_else(|| self.other_voice(words)) {
             return Some((vec![fix], None));
         }
         // "Make a square version too" wants two videos, and an edit is one.
@@ -3756,6 +3756,62 @@ impl Reader<'_> {
         ))
     }
 
+    /// "Another voice", "change the voice to a man", "ibang boses naman", "use Miles's voice": who
+    /// reads the script of a video without a camera.
+    fn other_voice(&self, words: &[Lexeme]) -> Option<Match> {
+        const VOICE: &[&str] = &["voice", "voices", "narrator", "boses"];
+        const MAN: &[&str] = &[
+            "man",
+            "man's",
+            "male",
+            "guy",
+            "lalaki",
+            "lalake",
+            "panlalaki",
+        ];
+        const WOMAN: &[&str] = &["woman", "woman's", "female", "lady", "babae", "pambabae"];
+        const OTHER: &[&str] = &[
+            "another",
+            "other",
+            "different",
+            "new",
+            "change",
+            "swap",
+            "switch",
+            "palitan",
+            "ibahin",
+            "ibang",
+            "iba",
+        ];
+        const ASKED: &[&str] = &["use", "make", "try", "gawing", "gawin", "gamitin", "read"];
+        if !self.scene.project.main().items.is_empty() || words.iter().any(|w| w.quoted) {
+            return None;
+        }
+        let has = |list: &[&str]| words.iter().any(|w| list.contains(&w.word.as_str()));
+        if !has(VOICE) {
+            return None;
+        }
+        let known = [VOICE, MAN, WOMAN, OTHER, ASKED, FILLING].concat();
+        let rest = words.iter().map(|w| w.word.as_str());
+        let rest: Vec<&str> = rest.filter(|w| !known.contains(w)).collect();
+        let rest = rest.join(" ");
+        let named = crate::speak::voices().into_iter().map(|voice| voice.name);
+        let named = named
+            .into_iter()
+            .find(|name| name.to_lowercase() == rest.trim_end_matches("'s"));
+        let who = match (has(MAN), has(WOMAN)) {
+            _ if !rest.is_empty() => Some(named?),
+            (true, false) => Some("man".into()),
+            (false, true) => Some("woman".into()),
+            _ => None,
+        };
+        if who.is_none() && !has(OTHER) {
+            return None;
+        }
+        let who = who.map(|who| ("voice".to_owned(), who));
+        Some(self.matched("change_voice", who.into_iter().collect()))
+    }
+
     /// "change Cold to GOLD", "Cold should be GOLD", "it's GOLD, not Cold", without quotes: only
     /// when the captions or titles show the wrong word, and it is no word for something else here.
     fn respelled(&self, words: &[Lexeme]) -> Option<Match> {
@@ -4111,7 +4167,7 @@ fn says_when(words: &[Lexeme]) -> bool {
         .map(as_speaker)
         .collect();
     let leads = |lead: &&str| words.starts_with(&lead.split(' ').collect::<Vec<_>>());
-    SPOKEN.iter().any(|lead| leads(&lead))
+    SPOKEN.iter().any(|lead| leads(lead))
 }
 
 /// "The title", "yung text": something on the video that is there already.

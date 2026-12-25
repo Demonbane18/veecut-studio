@@ -8,8 +8,8 @@ use super::{Edit, Report, Scene, cameras, captions, nothing, quote};
 use crate::graphics::{Graphics, safe_area};
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, Canvas, Item, ItemBody, Point, Project, Rect, Text, TextPreset, TextStyle, TrackKind,
-    VideoKind,
+    Anim, Canvas, Item, ItemBody, Point, Project, Rect, SCENERY, Text, TextPreset, TextStyle,
+    TrackKind, VideoKind,
 };
 use crate::{recipes, stickers};
 
@@ -427,6 +427,7 @@ pub(super) fn end_card(edit: &mut Edit) -> Result<Report> {
     let start = over
         .filter(|over| *over < start + 0.35 * lasts)
         .unwrap_or(start);
+    let asked = lasts;
     let lasts = end - start;
     let mut said = |p: &Project| -> Vec<Rect> {
         let pages = graphics.caption_placements(p).into_iter();
@@ -445,20 +446,48 @@ pub(super) fn end_card(edit: &mut Edit) -> Result<Report> {
         ..TextStyle::unboxed()
     };
     let safe = safe_area(&edit.p.canvas);
-    put(
+    let prefer = Point::new(safe.x + safe.w / 2.0, safe.y + safe.h * 0.3);
+    let card = put(
         edit,
         &text,
         (TextPreset::Cta, Some(style)),
         (start, lasts),
         (Anim::Pop, Anim::None),
-        Point::new(safe.x + safe.w / 2.0, safe.y + safe.h * 0.3),
+        prefer,
     )?;
     let mut detail = format!("last {}", super::seconds(lasts));
     if said(&edit.p) != before {
-        // There is no room for both, and the card has the last word.
-        let tail = crate::captions::TAIL;
-        crate::captions::rework(&mut edit.p, |_, to| (to > start - tail).then_some(None));
-        detail.push_str(", without captions");
+        if edit.p.main().items.is_empty() && edit.p.track(SCENERY).is_some() {
+            // Without a camera the voice is the video, and the card comes after its last word.
+            let (ws, dir) = (edit.scene.ws, edit.scene.dir());
+            let later = [
+                Op::Move {
+                    item: card.clone(),
+                    start: Some(end),
+                    track: None,
+                    index: None,
+                },
+                Op::Patch {
+                    item: card.clone(),
+                    patch: json!({ "duration": asked }),
+                },
+            ];
+            ops::apply_all(&mut edit.p, &later)?;
+            let voices = recipes::heard(dir, &edit.p)?;
+            recipes::go_on(ws, &mut edit.p, dir, end, &voices)?;
+            edit.place_text(&card, prefer, false)?;
+            edit.look_at = Some(end + asked / 2.0);
+            detail = "after the last word".into();
+        } else {
+            // There is no room for both, and the card has the last word.
+            let tail = crate::captions::TAIL;
+            crate::captions::rework(&mut edit.p, |_, to| (to > start - tail).then_some(None));
+            detail.push_str(", without captions");
+            edit.warnings.push(format!(
+                "The captions of the last {} are gone: there is no room for both.",
+                super::seconds(lasts)
+            ));
+        }
     }
     Ok((
         format!("Added the end card {}", quote(&text, 40)),

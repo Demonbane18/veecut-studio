@@ -447,10 +447,11 @@ fn lit_grade(grade: Treatment, light: f32) -> (Treatment, Option<Tune>) {
     (own, (light < NIGHT).then_some(open))
 }
 
-/// How a picture comes in: tiles for the very first frame and every third run, a double
+/// How a picture comes in: tiles for the first one and every third run, a double
 /// negative into a new chapter, a rack focus at other run starts, a datamosh on "broke" or
 /// "leaked", a one-frame white box on every third cut inside a run, and now and then a whip
-/// out of a long shot. Lengths are Editor V1's frame counts.
+/// out of a long shot. Lengths are Editor V1's frame counts. At 0:00 it is just there, because the
+/// first frame is the cover wherever the video is shown.
 fn transition_for(
     beat: &Beat,
     index_in_run: usize,
@@ -467,6 +468,9 @@ fn transition_for(
             duration: frames(n),
         })
     };
+    if beat.start < 1.0 / fps {
+        return None;
+    }
     if first_picture {
         return t(TransitionKind::Tiles, 9.0);
     }
@@ -2171,6 +2175,18 @@ mod tests {
             ]
         );
         assert!(beats[2].kind == Face && beats[0].first_in_run && beats[3].first_in_run);
+    }
+
+    #[test]
+    fn the_first_frame_is_a_clean_picture() {
+        let beat = Beat {
+            kind: BeatKind::Material,
+            start: 0.0,
+            end: 1.0,
+            run: 0,
+            first_in_run: true,
+        };
+        assert!(transition_for(&beat, 0, true, false, false, false, 30.0).is_none());
     }
 
     #[test]

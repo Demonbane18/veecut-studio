@@ -710,7 +710,7 @@ fn parse_npm_shim(dir: &Path, text: &str) -> Option<(PathBuf, Vec<String>)> {
     let prog = text
         .lines()
         .filter_map(|l| l.trim().strip_prefix("SET \"_prog="))
-        .last()?
+        .next_back()?
         .trim_end_matches('"');
     let bundled = dir.join(format!("{prog}.exe"));
     let program = if bundled.is_file() {

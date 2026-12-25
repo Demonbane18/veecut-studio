@@ -16,6 +16,7 @@ use clap::{Args, Subcommand};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use veecut_engine::actions::{self, Inputs, Scene};
 pub(crate) use veecut_engine::agent::in_agent_run;
 use veecut_engine::agent::{self, AgentKind};
 use veecut_engine::config::{self, Config};
@@ -2507,11 +2508,27 @@ impl Ctx {
             .to_string_lossy()
             .to_string();
         let mut suffix = String::new();
+        let mut warnings = Vec::new();
         if let Some(a) = &args.aspect {
             let c = aspect_of(a)?;
-            suffix = format!("-{}", c.aspect_name().replace(':', "x"));
-            p.canvas.width = c.width;
-            p.canvas.height = c.height;
+            let shape = c.aspect_name();
+            suffix = format!("-{}", shape.replace(':', "x"));
+            if (p.canvas.width, p.canvas.height) != (c.width, c.height) {
+                // A copy, changed like asking for that shape changes it: a screen stays whole, faces
+                // and captions keep their place.
+                let scene = Scene {
+                    ws: &self.ws,
+                    project: &p,
+                    file: &dir.join(PROJECT_FILE),
+                    at: 0.0,
+                    selection: &[],
+                };
+                let inputs = Inputs::from([("shape".to_string(), shape)]);
+                let stop = Default::default();
+                let done = actions::run("change_shape", &inputs, &scene, progress, &stop)?;
+                warnings = done.warnings;
+                p = done.project;
+            }
         }
         let quality = if args.final_ {
             Quality::Final
@@ -2599,7 +2616,7 @@ impl Ctx {
             "{path} ({:.1} s, {}x{}) in {:.1} s.",
             report.duration, report.width, report.height, report.seconds_taken
         );
-        for problem in &check.problems {
+        for problem in warnings.iter().chain(&check.problems) {
             let _ = write!(text, "\nCheck: {problem}");
         }
         Ok(Out::new(

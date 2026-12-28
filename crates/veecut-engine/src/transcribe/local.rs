@@ -97,6 +97,24 @@ pub(super) fn missing(wanted: Option<&str>) -> Option<u64> {
     (cfg!(feature = "whisper") && !m.pin.is_at(&model_path(m))).then_some(m.pin.bytes)
 }
 
+/// Why whisper.cpp would crash on this processor. Built with `GGML_NATIVE=OFF`, as the downloads
+/// are, it uses AVX2 and its companions without looking; any other build is for the computer that
+/// made it.
+fn unfit() -> Option<&'static str> {
+    #[cfg(target_arch = "x86_64")]
+    if option_env!("GGML_NATIVE") == Some("OFF")
+        && !(is_x86_feature_detected!("avx2")
+            && is_x86_feature_detected!("fma")
+            && is_x86_feature_detected!("f16c")
+            && is_x86_feature_detected!("bmi2"))
+    {
+        return Some(
+            "this computer's processor has no AVX2, which speech to text on this computer needs; set GROQ_API_KEY to use Groq",
+        );
+    }
+    None
+}
+
 /// Where the model `wanted`, or the usual one, is: downloaded first when it is not there yet.
 #[cfg(feature = "whisper")]
 fn fetch_file(
@@ -104,6 +122,9 @@ fn fetch_file(
     progress: &mut dyn FnMut(&str),
     cancel: &Stop,
 ) -> Result<(&'static Model, PathBuf)> {
+    if let Some(why) = unfit() {
+        bail!(why);
+    }
     let m = model(wanted.unwrap_or(DEFAULT_MODEL))?;
     let path = model_path(m);
     let url = format!(
@@ -130,6 +151,9 @@ pub(super) fn status() -> String {
     let path = model_path(m);
     if !cfg!(feature = "whisper") {
         return "local: this VeeCut was built without whisper.cpp (cargo feature `whisper`); use Groq or rebuild with it".into();
+    }
+    if let Some(why) = unfit() {
+        return format!("local: {why}");
     }
     if path.is_file() {
         format!("local: ready ({} at {})", m.name, path.display())

@@ -1404,7 +1404,8 @@ mod tests {
                 assert!(start.elapsed() < Duration::from_secs(20), "still busy");
                 std::thread::sleep(Duration::from_millis(5));
             }
-            for _ in 0..3 {
+            // The window takes up to five frames to find its size when the job ends in its first.
+            for _ in 0..6 {
                 self.frame(vec![]);
             }
         }

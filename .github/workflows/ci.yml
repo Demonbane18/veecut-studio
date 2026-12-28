@@ -16,6 +16,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Else whisper.cpp is built for the very processor of one runner, and the cached build ends with
+  # SIGILL on the next one that lacks an instruction.
+  GGML_NATIVE: "OFF"
 
 jobs:
   test:
@@ -48,6 +51,8 @@ jobs:
           toolchain: stable
           components: rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v1-any-cpu # leaves out the builds from before GGML_NATIVE
       - run: cargo fmt --all -- --check
       # Every crate's tests run even when an earlier binary fails.
       - run: cargo test --workspace --locked --no-fail-fast

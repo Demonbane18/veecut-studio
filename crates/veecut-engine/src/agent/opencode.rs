@@ -441,7 +441,7 @@ mod tests {
         let inside = |path| root.join(path).display().to_string();
         assert_eq!(
             config["skills"]["paths"],
-            serde_json::json!([inside(".agents/skills/veecut")])
+            serde_json::json!([root.join(".agents/skills").join("veecut")])
         );
         assert_eq!(get("XDG_CONFIG_HOME"), inside(".veecut/agent-config"));
         // 1.x says that a free allowance is used up only in this log.

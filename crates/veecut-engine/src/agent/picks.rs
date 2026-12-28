@@ -84,7 +84,11 @@ impl Picks {
             let found = dirs.iter().map(|dir| file(dir)).find(|file| file.is_file());
             let file = found.unwrap_or_else(|| file(&dirs[0]));
             let file = file.strip_prefix(&ws.root).unwrap_or(&file);
-            format!("{name} ({})", file.display())
+            // Agents read a path with "/" on every system.
+            let file = file
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            format!("{name} ({file})")
         };
         let list = |names: &[String]| names.iter().map(place).collect::<Vec<_>>().join(", ");
         let mut words = String::new();

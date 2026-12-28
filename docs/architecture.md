@@ -1653,7 +1653,7 @@ credentials are not changed. Custom command overrides bypass these restrictions.
 
 | Agent | Per-run settings | Limits |
 | --- | --- | --- |
-| Claude | `--permission-mode dontAsk` with an allow list, `--setting-sources project,local --strict-mcp-config`, explicit VeeCut-only `--mcp-config`, `--settings` with hooks and skill shell lines off, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` | May use VeeCut's MCP tools and the `veecut` command and read files, `.env` aside; anything else is refused. User settings, plugins, hooks, skills and `CLAUDE.md` are excluded. User-level `apiKeyHelper`, environment and provider settings are also excluded. OAuth login stays available; VeeCut does not use API-key-only `--bare`. |
+| Claude | `--permission-mode dontAsk` with an allow list, unpicked skills off, `--setting-sources project,local --strict-mcp-config`, explicit VeeCut-only `--mcp-config`, `--settings` with hooks and skill shell lines off, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` | May use VeeCut's MCP tools and the `veecut` command and read files, `.env` aside; anything else is refused. User settings, plugins, hooks, skills and `CLAUDE.md` are excluded. User-level `apiKeyHelper`, environment and provider settings are also excluded. OAuth login stays available; VeeCut does not use API-key-only `--bare`. |
 | OpenCode | Deny rules for all but VeeCut's tools, the `veecut` command and reading, and workspace `.agents/skills`, through `OPENCODE_CONFIG_CONTENT`; `OPENCODE_DISABLE_CLAUDE_CODE=1`, `OPENCODE_DISABLE_EXTERNAL_SKILLS=1`, `OPENCODE_DISABLE_PROJECT_CONFIG=1`, `OPENCODE_PURE=1`; `XDG_CONFIG_HOME=<workspace>/.veecut/agent-config` | Global and workspace config, plugins and MCP servers are excluded; VeeCut's MCP comes in `session/new`. Sign-in data stays in its original data directory; credentials are not copied. Providers defined only in global config are unavailable. |
 | Codex | `--sandbox read-only`, `--ignore-user-config`, `-c skills.include_instructions=false`, `-c 'mcp_servers.veecut={command="veecut",args=["mcp"],default_tools_approval_mode="approve"}'`, developer instructions, and web search, apps, plugins and other features off | VeeCut's MCP tools make every change. Authentication remains available. The global skill catalog is omitted; workspace `AGENTS.md` points to the VeeCut skill by path. User config defaults, including model, network access and service tier, do not apply; `~/.codex/AGENTS.md` still loads. |
 | Antigravity | `--mode accept-edits`, `--settings '{"permissions": ...}'` | Keeps global settings. A headless shell command without an allow rule ends the run. A per-run `permissions.allow` replaces the saved list, so VeeCut passes the saved `permissions` object with `command(veecut)` added, for that run only. `~/.gemini/antigravity-cli/settings.json` is read, never written. If it cannot be parsed, VeeCut passes no settings and readiness asks for the rule. No helper commands are added. |
@@ -1661,6 +1661,52 @@ credentials are not changed. Custom command overrides bypass these restrictions.
 | oh-my-pi | `omp acp`, with `--model` and `--thinking` for a chosen model and effort | VeeCut MCP comes in `session/new`. omp keeps its own settings, skills, sign-in and tools, and VeeCut's permission rule covers only the calls omp asks about. Readiness checks only that `omp` is installed. |
 | Other ACP agent | The `[agent] acp` command as written | Nothing is added but VeeCut MCP in `session/new`. Its sign-in is the agent's own business. |
 | Gemini | `-e none --allowed-mcp-server-names veecut`, and `--skip-trust` only when `.gemini/` holds nothing but VeeCut's own server and `.env` nothing but VeeCut's keys | Trust lets Gemini load a folder's settings, hooks, commands and `.env`. With anything else there, the person's own answer in Gemini decides, and an untrusted folder ends the run with Gemini's message. No flag disables user skills, `GEMINI.md` or user hooks. Signed-in execution has not been verified. |
+
+#### Styles and skills in a run (`agent/picks.rs`)
+
+A run knows of an installed style or skill only when the person picked it. `Picks::of` sorts the
+folders of `skill_dirs()`: *asked* (named in `Request::words`, what the person typed, see `names_it`,
+or given with `Request::skills`), *applied* (in the project's `style_parts`, by its whole id) and
+*hidden*. Asked ones are named
+before the prompt with their `SKILL.md`; applied ones only with a free hand, so that a small note on
+a styled edit does not load the whole style. Claude gets `skillOverrides: off` for the hidden ones in
+`--settings`, OpenCode only the folders of the others in `skills.paths`, and Codex lists no skills at
+all. The remaining agents list what they find; the prompt and the VeeCut skill tell them. The built-in
+looks and `veecut skills new` carry `disable-model-invocation: true` for agents a person starts.
+
+`skills::goes_with` suggests what helps with a picked one, by shared words in names and descriptions:
+installed skills, add-ons and SAFE catalog entries. It never installs or uses anything.
+
+#### Free hand (`agent/free_hand.rs`)
+
+`Request::free_hand` (`[agent] free_hand`, `veecut agent --free-hand`, the switch under the agent's
+name in the prompt box) lets a default command write files and run programs. Only a person sets it.
+Claude gets `Bash,Edit,Write` as allowed tools, Codex `--sandbox danger-full-access`, OpenCode `bash`
+and `edit`, and an ACP permission request is granted. What holds the run is one lock around the agent
+and all it starts: `sandbox-exec` with a profile that denies every write and opens the workspace,
+temporary folders, the agent's own state, the keychain, VeeCut's folder and `~/.cache/hyperframes`.
+Shut again inside those: `inbox/`, `my-sounds/`, files the projects use outside `projects/`, other
+projects when the request names one, and what starts programs or changes settings later (`LOCKED`,
+`own_files`, VeeCut's `config.toml`, `tools/` and `programs/`). Folders above a locked file cannot move. Keys, mail, messages
+and Safari cannot be read. Apple events and the programs that launch others outside the lock are
+denied. Paths go in as `-D` parameters, never into the rules.
+
+- The keychain has to stay writable: an agent that renews its sign-in and cannot save it is signed
+  out for good.
+- macOS allows no sandbox inside a sandbox. So Codex runs without its own, and Chrome without its
+  own (`HYPERFRAMES_CHROME_SANDBOX=0`).
+- npm, uv, bun and pip caches point to `~/.veecut/free-hand/`, so nothing a run fetched is what the
+  person runs later. OpenCode's config folder is there too, and
+  its cache, which holds its list of models and programs it starts, is read-only. Two places stay shared:
+  `~/.cache/hyperframes`, which has its browser, and Claude's `~/.claude.json`, which it cannot work
+  without.
+- Other systems, other agents and custom commands refuse before anything starts, and the fallback
+  chain leaves out agents that cannot be locked.
+- This is not a boundary against a hostile program: reading other files and the network stay open.
+
+`skill/reference/free-hand.md` is what the agent is told. It goes into the prompt whole, because an
+older workspace does not have it. The HyperFrames version in it is pinned; change it after a real
+render under the lock.
 
 #### Agent modules (`agent/`)
 

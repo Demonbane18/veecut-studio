@@ -562,6 +562,75 @@ fn everything_an_agent_saves_for_one_request_is_one_step() {
 }
 
 #[test]
+fn a_free_hand_is_the_persons_to_turn_on_and_a_picked_skill_brings_suggestions() {
+    let name = "a_free_hand_is_the_persons_to_turn_on_and_a_picked_skill_brings_suggestions";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    let path = rig.studio.document.as_ref().unwrap().path.clone();
+    agent(&mut rig, &[], SAID);
+    // A skill of the person's own, and the list of others.
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let skill = home.join("videos/.agents/skills/minecraft-animation");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: minecraft-animation\ndescription: Blocky stories\n---\n",
+    )
+    .unwrap();
+    let entry = |repo: &str, description: &str, security: &str| {
+        serde_json::json!({
+            "repo": repo, "url": "", "stars": 5, "description": description,
+            "security": security, "categories": [], "tested": false,
+        })
+    };
+    let catalog = serde_json::json!({
+        "source_commit": "x", "fetched_at": "2026-12-28T00:00:00Z", "categories": [],
+        "entries": [
+            entry("one/block-worlds", "Minecraft shorts in three.js", "SAFE"),
+            entry("two/shady", "Minecraft too", "CAUTION"),
+            entry("three/podcasts", "Podcast cutter", "SAFE"),
+        ],
+    });
+    std::fs::write(home.join("catalog.json"), catalog.to_string()).unwrap();
+    let mut rig = Rig::on(path);
+    until(&mut rig, "the list", |studio| {
+        studio
+            .services
+            .goes_with("use the minecraft-animation skill")
+            .is_some()
+    });
+
+    write(&mut rig, "make it feel alive");
+    assert!(!rig.sees("one/block-worlds"));
+    if cfg!(target_os = "macos") {
+        let on = || {
+            let config = veecut_engine::config::Config::load().unwrap();
+            config.agent.free_hand
+        };
+        assert!(!on());
+        // The menu under the agent's name in the box. The top bar has a button of that name too.
+        rig.studio.ask.who = true;
+        rig.frame(vec![]);
+        rig.click("Free hand", false);
+        assert!(on());
+        rig.studio.ask.who = false;
+    }
+    rig.studio.services.prompt.clear();
+    write(
+        &mut rig,
+        "Use the minecraft-animation skill: build a castle",
+    );
+    rig.frame(vec![]);
+    assert!(rig.sees("one/block-worlds"));
+    assert!(!rig.sees("two/shady") && !rig.sees("three/podcasts"));
+    // It is only shown, never added.
+    rig.click("one/block-worlds", false);
+    assert!(rig.studio.services.skills_open());
+}
+
+#[test]
 fn an_agent_that_gives_up_says_why_in_its_own_words() {
     let name = "an_agent_that_gives_up_says_why_in_its_own_words";
     if !isolated(module_path!(), name) {

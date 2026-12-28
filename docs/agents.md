@@ -42,7 +42,29 @@ An agent that VeeCut starts, or that works through VeeCut's MCP tools, also cann
 - write files outside the workspace through VeeCut, or over your recordings and your own sounds
 - approve the rights of found footage
 
+The styles and skills of a workspace are add-ons. Claude, Codex and OpenCode, when VeeCut starts them, are given only the ones you name in the request and the ones already on the edit, so what is installed never decides how your video looks. They can still list the others with `veecut skills list --installed`, to suggest one. When you name one, the prompt box lists what goes with it. `veecut skills recommend --for NAME` does the same in a terminal, and `veecut agent "..." --skill NAME` picks one for a run. Other agents, and one you start yourself, are asked to do the same, but VeeCut cannot enforce it there.
+
 **These limits stop a mistaken or misled agent, not a hostile one.** If you start an agent yourself and it runs `veecut` in its own shell, VeeCut cannot tell its commands from yours, and that agent's own permission settings decide.
+
+## Free hand
+
+By default an agent designs with what VeeCut has: its texts, shapes, effects and transitions. With **Free hand** it can make its own. It writes a graphic as a web page and turns it into a transparent clip with [HyperFrames](https://github.com/heygen-com/hyperframes), prepares media with ffmpeg or studies a song with a Python script. The result comes in as a normal clip that you can move, trim and undo. Recipes and styles become suggestions.
+
+It is off until you turn it on: click the agent's name in the prompt box, or set `free_hand = true` under `[agent]` in `~/.veecut/config.toml`. `veecut agent "..." --free-hand` turns it on for one run.
+
+- It works with Claude, Codex and OpenCode, on a Mac. Only there can VeeCut lock your files so far.
+- It needs Node 22.19 or newer for HyperFrames, and `uv` for Python scripts. HyperFrames downloads itself and a browser on first use, about 200 MB, into VeeCut's folder and `~/.cache/hyperframes`.
+- What it makes, with its source, stays in the edit's `free-hand/` folder.
+- A strong model makes the difference here. A designed graphic also takes many more steps than an edit, so it uses more of your plan.
+
+With a free hand the agent runs real programs on your Mac. macOS holds it and everything it starts to the workspace, temporary folders, its own sign-in and VeeCut's downloads. It cannot change:
+
+- `inbox/`, `my-sounds/` and any file an edit uses
+- your other edits, when the request is about one
+- settings that later start programs: git, agent and editor files of the workspace, your shell files, VeeCut's `config.toml`
+- the rest of your home folder
+
+It cannot read `.env`, SSH and cloud keys, mail, messages or Safari, so it does not have your Pexels or Groq key either. It can still read other files on your Mac and use the internet. **Turn it on only with footage and skills you trust**, and turn it off when you are done.
 
 ## Use VeeCut from your own agent
 

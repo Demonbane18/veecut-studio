@@ -428,6 +428,8 @@ pub(crate) struct Services {
     refresh_due: bool,
     /// All installed skills; only styles also have a card.
     my_skills: Vec<skills::InstalledSkill>,
+    /// What goes with the skill of this name, worked out once: the box asks on every frame.
+    goes_with: std::cell::RefCell<Option<(String, Vec<skills::Match>)>>,
     style_cards: HashMap<String, StyleCard>,
     part_check: Option<PartCheck>,
     library_previews: LibraryPreviews,
@@ -507,6 +509,7 @@ impl Services {
             skills_busy: true,
             refresh_due: false,
             my_skills: Vec::new(),
+            goes_with: Default::default(),
             style_cards: HashMap::new(),
             part_check: None,
             library_previews: LibraryPreviews::default(),
@@ -538,7 +541,10 @@ impl Services {
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 Event::Catalog(result) => match result {
-                    Ok(catalog) => self.catalog = catalog,
+                    Ok(catalog) => {
+                        self.catalog = catalog;
+                        self.goes_with.take();
+                    }
                     Err(error) => self.notice = Some((error, true)),
                 },
                 Event::Agent(ticket, status) => self.agent_checked(ticket, status),
@@ -603,6 +609,7 @@ impl Services {
                     self.installed = installed;
                     if self.my_skills != list || self.style_cards != cards {
                         self.my_skills = list;
+                        self.goes_with.take();
                         self.replace_cards(cards);
                         self.style_rows = None;
                         self.skills_window.forget_checks();
@@ -809,15 +816,18 @@ impl Services {
         items.sort_by_key(|item| note.marker.items.iter().position(|id| id == item.id));
         let frame_path = note.attachment();
         let context = note.anchored.then_some((note.marker.at, note.fps));
+        let free_hand = self.config.agent.free_hand;
         let annotation = agent::NoteAnnotation {
             section: note.section,
             region: note.marker.region,
             frame_path,
             things: &things,
             before,
+            free_hand,
         };
         let prompt =
             agent::studio_prompt(path, &note.marker.note, context, &items, Some(annotation));
+        let words = note.marker.note.clone();
         let selection = note.model.clone();
         self.transcript = AgentTranscript {
             note: note.marker.note.clone(),
@@ -848,7 +858,10 @@ impl Services {
                 kind,
                 agent::Request {
                     prompt: &prompt,
+                    words: &words,
                     project: Some(&path),
+                    free_hand,
+                    skills: &[],
                 },
                 &selection,
                 &fallback,

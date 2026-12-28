@@ -36,6 +36,8 @@ pub(in crate::agent) struct Setup {
     pub(in crate::agent) effort: Option<String>,
     /// The project the run is about, which the MCP server is told.
     pub(in crate::agent) project: Option<PathBuf>,
+    /// The agent may also run programs and write files; [`crate::agent::free_hand`] holds it.
+    pub(in crate::agent) free_hand: bool,
 }
 
 /// What an ACP run keeps.
@@ -353,7 +355,7 @@ impl State {
                 .find(|option| option["kind"] == kind && option["optionId"].is_string())
                 .map(|option| option["optionId"].clone())
         };
-        let allow = if tool.allowed() {
+        let allow = if self.setup.free_hand || tool.allowed() {
             offered("allow_once")
         } else {
             None
@@ -1136,6 +1138,7 @@ mod tests {
             free,
             effort: effort.map(str::to_owned),
             project: None,
+            free_hand: false,
         }
     }
 

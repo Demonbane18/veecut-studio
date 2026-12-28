@@ -554,6 +554,9 @@ pub enum SkillsCommand {
     Recommend {
         #[arg(long)]
         kind: Option<String>,
+        /// What goes with this style or skill of the workspace.
+        #[arg(long = "for", value_name = "NAME", conflicts_with = "kind")]
+        goes_with: Option<String>,
     },
 }
 
@@ -662,6 +665,17 @@ pub struct AgentArgs {
     /// Run only this agent, even when config.toml lists agents to try next (`[agent] fallback`).
     #[arg(long)]
     pub no_fallback: bool,
+    /// Let the agent design by itself: write files in the project's free-hand/ folder and run
+    /// HyperFrames, ffmpeg and scripts, while macOS keeps your recordings, other edits and keys
+    /// locked. Claude, Codex and OpenCode, on a Mac. `[agent] free_hand = true` keeps it on.
+    #[arg(long)]
+    #[serde(default)]
+    pub free_hand: bool,
+    /// A style or skill of this workspace the agent should follow; repeat for more. It sees no
+    /// other one, unless the edit already has it.
+    #[arg(long = "skill", value_name = "NAME")]
+    #[serde(default)]
+    pub skills: Vec<String>,
     /// Also print everything the agent writes: its protocol lines and its error output.
     #[arg(long)]
     pub log: bool,
@@ -3050,9 +3064,15 @@ impl Ctx {
             None => None,
         };
         let scoped = project.as_ref().map(|dir| project_prompt(dir, prompt));
+        for name in &args.skills {
+            skills::installed_skill(&self.ws, name)?;
+        }
         let request = agent::Request {
             prompt: scoped.as_deref().unwrap_or(prompt),
+            words: prompt,
             project: project.as_deref(),
+            free_hand: args.free_hand || config.agent.free_hand,
+            skills: &args.skills,
         };
         let saved = config.agent_selection(kind);
         let selection = agent::Selection {
@@ -3445,6 +3465,14 @@ fn skill_line(s: &skills::InstalledSkill, look: &str) -> String {
         "{}  [{look}; {origin}{licence}]\n    {}",
         s.name, s.description
     )
+}
+
+fn match_line(found: &skills::Match) -> String {
+    let next = match &found.add {
+        Some(source) => format!("add it: veecut skills {source}"),
+        None => "here already; pick it by name".into(),
+    };
+    format!("{}  ({next})\n    {}", found.name, found.description)
 }
 
 fn entry_line(e: &skills::Entry, installed: bool) -> String {
@@ -3912,7 +3940,26 @@ pub fn skills(
                 json!({ "removed": repo }),
             ))
         }
-        SkillsCommand::Recommend { kind } => {
+        SkillsCommand::Recommend {
+            goes_with: Some(name),
+            ..
+        } => {
+            let ws = need_ws()?;
+            let mine = skills::installed_skills(ws)?;
+            skills::installed_skill(ws, &name)?;
+            let found = skills::goes_with(&mine, &catalog()?, &name, 5);
+            let lines: Vec<String> = found.iter().map(match_line).collect();
+            let text = if lines.is_empty() {
+                format!("Nothing in the catalog goes with {name} by its name or tags.")
+            } else {
+                format!(
+                    "Goes with {name}. Nothing is added or used until you choose it:\n{}",
+                    lines.join("\n")
+                )
+            };
+            Ok(Out::new(text, json!({ "for": name, "matches": found })))
+        }
+        SkillsCommand::Recommend { kind, .. } => {
             let kind = match kind {
                 Some(k) => kind_of(&k)?,
                 None => ctx

@@ -410,6 +410,155 @@ pub fn recommended(catalog: &Catalog, kind: VideoKind, n: usize) -> Vec<&Entry> 
     found
 }
 
+/// Something that goes with a style or skill the person picked. It is only ever suggested.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Match {
+    pub name: String,
+    pub description: String,
+    /// What `veecut skills` takes to add it, such as `install owner/repo`; none when it is here.
+    pub add: Option<String>,
+}
+
+/// Words that say nothing about what a style or skill looks like.
+const COMMON_WORDS: &[&str] = &[
+    "agent",
+    "agents",
+    "animate",
+    "animated",
+    "animation",
+    "animations",
+    "apply",
+    "audio",
+    "claude",
+    "clip",
+    "clips",
+    "code",
+    "codex",
+    "create",
+    "creates",
+    "creating",
+    "default",
+    "edit",
+    "editing",
+    "footage",
+    "free",
+    "from",
+    "generate",
+    "graphics",
+    "into",
+    "local",
+    "look",
+    "make",
+    "makes",
+    "making",
+    "motion",
+    "open",
+    "render",
+    "short",
+    "shorts",
+    "skill",
+    "skills",
+    "source",
+    "style",
+    "styles",
+    "that",
+    "this",
+    "tool",
+    "turn",
+    "turns",
+    "using",
+    "veecut",
+    "vertical",
+    "video",
+    "videos",
+    "when",
+    "with",
+    "word",
+    "words",
+    "your",
+];
+
+fn telling_words(text: &str) -> std::collections::BTreeSet<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .map(str::to_lowercase)
+        .filter(|word| word.chars().count() > 3 && !COMMON_WORDS.contains(&word.as_str()))
+        .collect()
+}
+
+/// What would help with the installed style or skill `name`, best first: other skills that are
+/// here, VeeCut's add-ons and SAFE entries of the catalog that share a word of its name, or two of
+/// its description.
+// ponytail: plain word overlap; the upgrade is tags in the catalog, which the list does not have.
+pub fn goes_with(
+    skills: &[InstalledSkill],
+    catalog: &Catalog,
+    name: &str,
+    most: usize,
+) -> Vec<Match> {
+    let Some(picked) = skills.iter().find(|skill| skill.name == name) else {
+        return Vec::new();
+    };
+    let named = telling_words(&picked.name);
+    let about = telling_words(&picked.description);
+    let score = |text: &str| {
+        let words = telling_words(text);
+        let (named, about) = (
+            words.intersection(&named).count(),
+            words.intersection(&about).count(),
+        );
+        (named > 0 || about > 1).then_some(named * 10 + about)
+    };
+    let have = |repo: &str| {
+        let of = |origin: &Origin| matches!(origin, Origin::Catalog(from) if from.eq_ignore_ascii_case(repo));
+        skills.iter().any(|skill| of(&skill.origin))
+    };
+    let here = skills
+        .iter()
+        .filter(|skill| skill.name != name && skill.name != "veecut")
+        .map(|skill| {
+            let text = format!("{} {}", skill.name, skill.description);
+            let found = Match {
+                name: skill.name.clone(),
+                description: skill.description.clone(),
+                add: None,
+            };
+            (text, 0, found)
+        });
+    let add_ons = style_catalog()
+        .iter()
+        .filter(|style| skills.iter().all(|skill| skill.name != style.name))
+        .map(|style| {
+            let text = format!("{} {} {}", style.title, style.genre, style.tags.join(" "));
+            let found = Match {
+                name: style.title.clone(),
+                description: format!("VeeCut add-on: {}", style.tags.join(", ")),
+                add: Some(format!("add veecut:{}", style.name)),
+            };
+            (text, 0, found)
+        });
+    let others = catalog
+        .entries
+        .iter()
+        .filter(|entry| entry.is_safe() && !have(&entry.repo))
+        .map(|entry| {
+            let text = format!("{} {}", entry.repo, entry.description);
+            let found = Match {
+                name: entry.repo.clone(),
+                description: entry.description.clone(),
+                add: Some(format!("install {}", entry.repo)),
+            };
+            (text, entry.stars, found)
+        });
+    let mut found: Vec<(usize, u32, Match)> = here
+        .chain(add_ons)
+        .chain(others)
+        .filter_map(|(text, stars, found)| Some((score(&text)?, stars, found)))
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    found.truncate(most);
+    found.into_iter().map(|(.., found)| found).collect()
+}
+
 /// The workspace's `skills.lock.json`.
 pub fn installed(ws: &Workspace) -> Result<Lock> {
     Lock::load(&ws.root.join(LOCK_FILE))
@@ -1499,6 +1648,31 @@ mod tests {
             ["vibe-motion/skills", "vincentsch/explainroo"],
             "SAFE only, tested first, then stars"
         );
+
+        // Only what shares something telling with the picked one, and nothing without a SAFE grade.
+        let skill = |name: &str, description: &str| InstalledSkill {
+            name: name.into(),
+            description: description.into(),
+            dir: PathBuf::new(),
+            origin: Origin::Own,
+            has_look: false,
+            notes: Vec::new(),
+        };
+        let mine = [
+            skill("doom-animation", "Make animated videos in code"),
+            skill("moonlit-horror", "Glowing eyes in the woods"),
+            skill("director-notes", "Directs a scene like a movie director"),
+        ];
+        let goes = |name: &str| -> Vec<Option<String>> {
+            let found = goes_with(&mine, &catalog, name, 5);
+            found.into_iter().map(|found| found.add).collect()
+        };
+        assert!(
+            goes("doom-animation").is_empty(),
+            "code and video say nothing"
+        );
+        assert_eq!(goes("moonlit-horror"), [Some("add veecut:eyeshine".into())]);
+        assert!(goes("not-here").is_empty());
         let found: Vec<&str> = search(&catalog, "director", Some("frameworks"))
             .iter()
             .map(|e| e.repo.as_str())

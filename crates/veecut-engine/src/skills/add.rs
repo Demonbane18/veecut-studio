@@ -46,6 +46,13 @@ pub struct InstalledSkill {
     pub notes: Vec<String>,
 }
 
+impl InstalledSkill {
+    /// The id a project keeps for a style of this skill.
+    pub(crate) fn id(&self) -> String {
+        self.origin.registry_id(&self.name)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CheckReport {
     pub name: String,
@@ -856,7 +863,7 @@ fn is_script(rel: &Path) -> bool {
         })
 }
 
-const SCRIPT_NOTE: &str = "> VeeCut note: this skill's scripts and setup steps are not run in a VeeCut workspace. Do not run them or install their dependencies. Edit with the veecut skill and commands; for a similar style use an installed VeeCut look (veecut skills list --installed).";
+const SCRIPT_NOTE: &str = "> VeeCut note: this skill's scripts and setup steps are not run in a VeeCut workspace unless the person turned on Free hand. Without it, do not run them or install their dependencies. Edit with the veecut skill and commands; for a similar style use an installed VeeCut look (veecut skills list --installed).";
 
 /// Puts `SCRIPT_NOTE` right after the frontmatter of a staged skill folder that ships scripts, so an
 /// agent that loads the skill does not run them. Other skills, and folders already marked (for
@@ -1039,7 +1046,7 @@ pub fn new_skill(
     fs::write(
         staging.path().join("SKILL.md"),
         format!(
-            "---\nname: {name}\ndescription: {}\n---\n\n# {name}\n\n{instructions}\n\nUse veecut.toml for the native look. Keep scripts as reference only: VeeCut never runs them.\n",
+            "---\nname: {name}\ndescription: {}\ndisable-model-invocation: true\n---\n\n# {name}\n\n{instructions}\n\nUse veecut.toml for the native look. Keep scripts as reference only: VeeCut never runs them.\n",
             serde_json::to_string(description)?
         ),
     )?;

@@ -71,6 +71,8 @@ pub(super) enum Pick {
     Export,
     /// Every action VeeCut has.
     Everything,
+    /// Skills of others that match this, to look at before adding one.
+    Skills(String),
 }
 
 pub(super) struct Choice {
@@ -431,6 +433,21 @@ impl Studio {
             });
         }
         choices.add("", here);
+        if self.services.agent.is_some()
+            && let Some((title, found)) = self.services.goes_with(words)
+        {
+            let rows = found.into_iter().map(|found| Choice {
+                icon: Icon::PUZZLE_PIECE,
+                words: found.name.clone(),
+                note: found.description,
+                pick: match found.add {
+                    Some(_) => Pick::Skills(found.name),
+                    None => Pick::Fill(format!("{words} Also use the {} skill.", found.name)),
+                },
+                suggested: None,
+            });
+            choices.add(format!("Goes with {title}"), rows.collect());
+        }
         choices
     }
 
@@ -787,6 +804,12 @@ impl Studio {
             }
             Pick::Everything => {
                 self.open_actions(ctx);
+                return;
+            }
+            // What was typed stays, for when the skill is added.
+            Pick::Skills(query) => {
+                self.ask.close(ctx);
+                self.services.find_skills(query);
                 return;
             }
             Pick::Name(_) | Pick::Attach(_) | Pick::Point => {}

@@ -48,7 +48,7 @@ CI builds VeeCut and runs every test on macOS, Ubuntu and Windows (x64).
 
 `veecut.exe` is not signed, so SmartScreen may warn the first time. `.\veecut.exe doctor` shows what is ready and what is missing.
 
-CI runs every test on Windows, but nobody has tried v0.4.0 by hand on a Windows PC yet. The last version tried by hand was v0.1.0 on Windows 10: playback, a trim with Undo and Redo, and a 720p export worked. Agents, speech to text, AI voices and recording are untried there.
+CI runs every test on Windows, but nobody has tried v0.4.0 by hand on a Windows PC yet. The last version tried by hand was v0.1.0 on Windows 10: playback, a trim with Undo and Redo, and a 720p export worked. Agents, speech to text, AI voices and recording are untried there. Speech to text on the PC itself needs a processor with AVX2, which most PCs since about 2013 have; without it, use Groq.
 
 <details>
 <summary>Development builds and building on Windows</summary>

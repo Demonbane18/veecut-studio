@@ -2,6 +2,7 @@
 name: veecut-arcade
 description: Apply VeeCut's portrait arcade look with pixel type, a story-progress meter, pixel-resolve cuts and synthesized game sounds. Suits explainers, promos and short talking heads.
 license: MIT
+disable-model-invocation: true
 ---
 
 # Arcade look

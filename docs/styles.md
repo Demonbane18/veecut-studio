@@ -2,6 +2,8 @@
 
 A style changes how an edit looks and sounds: captions, colours, text, transitions, music. Applying one changes the project in one undo step.
 
+Styles and skills are presets you choose, never defaults. Until you pick one, Claude, Codex and OpenCode are not given it when VeeCut starts them ([what an agent gets](agents.md#what-an-agent-gets-and-may-do)).
+
 A skill is a folder with a `SKILL.md` that tells agents how to edit. A skill that also has a `veecut.toml` look pack appears in Studio as a style. VeeCut draws every style with its own renderer and never runs the scripts inside a skill.
 
 ## Try and apply a style

@@ -118,6 +118,10 @@ pub struct AgentConfig {
     /// break the config).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fallback: Vec<String>,
+    /// `[agent] free_hand = true`: requests go out with a free hand (see
+    /// [`crate::agent::Request::free_hand`]). Off by default.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub free_hand: bool,
     /// `[agent.selection.<name>]` tables with `model` and `effort`, keyed by [`AgentKind::name`].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub selection: BTreeMap<String, Selection>,

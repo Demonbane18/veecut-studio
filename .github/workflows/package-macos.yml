@@ -10,6 +10,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Else whisper.cpp is built for the processor of the runner, and may stop on an older Mac.
+  GGML_NATIVE: "OFF"
 
 jobs:
   package:
@@ -21,6 +23,8 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v1-any-cpu # leaves out the builds from before GGML_NATIVE
       - run: cargo build --release --locked -p veecut --bin veecut
       - run: bash scripts/package-macos.sh target/release/veecut target/dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

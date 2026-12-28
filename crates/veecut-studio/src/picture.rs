@@ -1614,10 +1614,10 @@ mod tests {
         let at = editor.spot("title");
         assert!(editor.rig.studio.picture.boxes.is_some());
         let picture = editor.picture();
-        editor.rig.key(Key::Space);
+        let shapes = editor.rig.key(Key::Space);
         assert!(editor.rig.studio.playhead < 1.0);
-        // What it waits for shows over the picture, and is no obstacle to the click below.
-        let shapes = editor.rig.frame(vec![]);
+        // What it waits for shows over the picture, and is no obstacle to the click below. On a
+        // slow computer it can be over in the next frame.
         let wait = shapes.iter().find(|shape| {
             matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == "Starting playback…")
         });

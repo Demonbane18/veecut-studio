@@ -1468,7 +1468,8 @@ mod tests {
             }
         }
 
-        pub(super) fn key(&mut self, key: egui::Key) {
+        /// Gives what that frame drew.
+        pub(super) fn key(&mut self, key: egui::Key) -> Vec<egui::epaint::ClippedShape> {
             let event = |pressed| egui::Event::Key {
                 key,
                 physical_key: None,
@@ -1476,7 +1477,7 @@ mod tests {
                 repeat: false,
                 modifiers: egui::Modifiers::NONE,
             };
-            self.frame(vec![event(true), event(false)]);
+            self.frame(vec![event(true), event(false)])
         }
 
         pub(super) fn pointer(&mut self, pos: egui::Pos2, pressed: Option<bool>) {

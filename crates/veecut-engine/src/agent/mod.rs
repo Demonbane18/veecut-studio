@@ -7,11 +7,13 @@ mod claude;
 mod codex;
 mod decode;
 mod everywhere;
+mod free_hand;
 mod gemini;
 mod hermes;
 mod models;
 mod oh_my_pi;
 mod opencode;
+mod picks;
 mod process;
 mod prompt;
 mod protocol;
@@ -34,6 +36,8 @@ use crate::workspace::Workspace;
 pub use decode::{Output, PlanItem, PlanState, StepKind};
 pub use everywhere::{Commands, EntryState, Everywhere};
 pub use models::{EffortChoice, ModelChoice, ModelCost, efforts, known_models, models};
+use picks::Picks;
+pub use picks::names_it;
 pub(crate) use process::{Group, find_program, spawn_group};
 use process::{Leash, Spawn, agent_command, launch};
 pub use process::{Stop, end_with_the_run};
@@ -41,6 +45,7 @@ pub use prompt::{NoteAnnotation, NoteSection, SelectedItem, format_timecode, stu
 use protocol::{Decoder, Protocol, acp::Setup};
 pub use readiness::{AgentStatus, Readiness, detect, installed};
 pub use spec::About;
+use spec::Scope;
 
 /// A coding agent VeeCut can drive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -300,8 +305,8 @@ impl AgentKind {
     }
 
     /// Per-run environment for the agent's default command. Sign-in remains untouched.
-    fn lean_env(self, root: &Path) -> Vec<(&'static str, String)> {
-        (self.spec().env)(root)
+    fn lean_env(self, scope: &Scope) -> Vec<(&'static str, String)> {
+        (self.spec().env)(scope)
     }
 }
 
@@ -485,15 +490,26 @@ pub fn run_project() -> Option<PathBuf> {
 #[derive(Clone, Copy, Debug)]
 pub struct Request<'a> {
     pub prompt: &'a str,
+    /// What the person typed, which `prompt` may put more around. Only this can pick a style.
+    pub words: &'a str,
     /// The project it is about, its folder or its file. None when that is for the agent to find.
     pub project: Option<&'a Path>,
+    /// The agent may write files in the edit's `free-hand/` folder and run programs such as
+    /// HyperFrames, held by a lock around the whole run (macOS). Only a person turns this on.
+    pub free_hand: bool,
+    /// Styles and skills picked beside the words. One that the words name counts too, and the rest
+    /// of what is installed stays out of the agent's sight.
+    pub skills: &'a [String],
 }
 
 impl<'a> From<&'a str> for Request<'a> {
     fn from(prompt: &'a str) -> Self {
         Self {
             prompt,
+            words: prompt,
             project: None,
+            free_hand: false,
+            skills: &[],
         }
     }
 }
@@ -529,7 +545,8 @@ pub fn started_by_veecut() -> bool {
 /// Default commands limit unrelated context where supported by their agent's spec and leave
 /// sign-in untouched. A custom command gets none of that and runs as written. Per-run
 /// preparation may add inline settings without editing the user's saved configuration.
-/// Every agent gets [`AGENT_RUN_ENV`] (see [`run_env`]).
+/// Every agent gets [`AGENT_RUN_ENV`] (see [`run_env`]). With `request.free_hand` a default command
+/// may do more, inside a lock (see [`free_hand`]); an agent that cannot be locked does not start.
 ///
 /// A failure the CLI reports in its own error events or fields is the error instead of a bare
 /// exit status: the next step first, then the CLI's words. It is [`Unavailable`] when the kind
@@ -559,12 +576,35 @@ pub fn run(
             kind.install_hint()
         );
     }
+    if request.free_hand {
+        free_hand::check(kind, custom.is_some())?;
+    }
     let project = request.folder();
-    let (mut argv, format) = build_command(kind, custom, selection, request.prompt);
+    // Without a named project the agent works on the one that was changed last.
+    let latest = match project {
+        Some(_) => None,
+        None => ws.resolve_project(None).ok(),
+    };
+    let about = project.as_deref().or(latest.as_deref());
+    let picks = Picks::of(ws, request.words, about, request.skills);
+    let mut prompt = picks.briefing(ws, request.free_hand);
+    if request.free_hand {
+        prompt.push_str(&free_hand::briefing(project.as_deref()));
+    }
+    if !prompt.is_empty() {
+        prompt.push('\n');
+    }
+    prompt.push_str(request.prompt);
+    let scope = Scope {
+        root: &ws.root,
+        picks: &picks,
+        free_hand: request.free_hand,
+    };
+    let (mut argv, format) = build_command(kind, custom, selection, &prompt);
     let name = agent_program(&config, kind);
-    let program = find_program(name).ok_or_else(|| Unavailable::not_installed(kind, name))?;
+    let mut program = find_program(name).ok_or_else(|| Unavailable::not_installed(kind, name))?;
     if custom.is_none() {
-        (kind.spec().prepare)(&mut argv, &ws.root);
+        (kind.spec().prepare)(&mut argv, &scope);
         if let Some(project) = &project {
             tell_server(&mut argv, project);
         }
@@ -581,15 +621,20 @@ pub fn run(
     };
     let leash = Leash::new();
     let mark = leash.as_ref().map_or_else(|| "1".into(), Leash::mark);
-    let mut env = run_env(kind, custom.is_some(), &ws.root, mark);
+    let mut env = run_env(kind, custom.is_some(), &scope, mark);
     env.extend(
         project
             .iter()
             .map(|dir| (AGENT_PROJECT_ENV, dir.to_string_lossy().into_owned())),
     );
+    let mut args = argv.split_off(1);
+    if request.free_hand {
+        env.extend(free_hand::env());
+        (program, args) = free_hand::lock(ws, kind, project.as_deref(), &program, args)?;
+    }
     let spawn = Spawn {
         program: &program,
-        args: &argv[1..],
+        args: &args,
         root: &ws.root,
         env: &env,
     };
@@ -606,7 +651,8 @@ pub fn run(
             _ => Setup::default(),
         };
         setup.project = project;
-        decoder.start_acp(&root, &veecut, setup, request.prompt);
+        setup.free_hand = request.free_hand;
+        decoder.start_acp(&root, &veecut, setup, &prompt);
         drive_decoder(&spawn, stop, decoder, on_output)
     } else {
         drive(&spawn, stop, format, model, Some(kind), on_output)
@@ -641,13 +687,13 @@ fn real_path(path: &Path) -> io::Result<PathBuf> {
 fn run_env(
     kind: AgentKind,
     custom: bool,
-    root: &Path,
+    scope: &Scope,
     mark: String,
 ) -> Vec<(&'static str, String)> {
     let mut env = if custom {
         Vec::new()
     } else {
-        kind.lean_env(root)
+        kind.lean_env(scope)
     };
     env.push((AGENT_RUN_ENV, mark));
     env
@@ -707,7 +753,14 @@ pub fn run_with_fallback(
     on_output: &mut dyn FnMut(Output),
 ) -> Result<Outcome> {
     let config = Config::load()?;
-    let installed = |agent: AgentKind| readiness::installed(agent, &config);
+    let installed = |agent: AgentKind| {
+        let custom = config
+            .agent
+            .command(agent)
+            .is_some_and(|command| !command.is_empty());
+        let may = !request.free_hand || free_hand::check(agent, custom).is_ok();
+        may && readiness::installed(agent, &config)
+    };
     fallback_loop(
         ws,
         kind,
@@ -1323,7 +1376,7 @@ mod output_tests {
         }
 
         let root = Path::new("/work/space");
-        let env = |kind: AgentKind| kind.lean_env(root);
+        let env = |kind: AgentKind| kind.lean_env(&Scope::plain(root));
         let opencode = env(AgentKind::OpenCode);
         assert!(opencode.contains(&("OPENCODE_DISABLE_CLAUDE_CODE", "1".to_string())));
         assert!(opencode.contains(&("OPENCODE_DISABLE_EXTERNAL_SKILLS", "1".to_string())));
@@ -1424,7 +1477,7 @@ mod output_tests {
         );
         // OpenCode: the workspace's opencode.json carries the server and the person's global
         // config folder is replaced by one inside the workspace.
-        let env = AgentKind::OpenCode.lean_env(Path::new("/work/space"));
+        let env = AgentKind::OpenCode.lean_env(&Scope::plain(Path::new("/work/space")));
         let (_, config_home) = env
             .iter()
             .find(|(key, _)| *key == "XDG_CONFIG_HOME")
@@ -1793,15 +1846,15 @@ mod output_tests {
 
     #[test]
     fn every_agent_a_run_starts_carries_the_run_marker() {
-        let root = Path::new("/work/space");
+        let scope = &Scope::plain(Path::new("/work/space"));
         let marker = (AGENT_RUN_ENV, "1".to_string());
         for kind in AgentKind::ALL {
-            let default = run_env(kind, false, root, marker.1.clone());
-            let custom = run_env(kind, true, root, marker.1.clone());
+            let default = run_env(kind, false, scope, marker.1.clone());
+            let custom = run_env(kind, true, scope, marker.1.clone());
             assert!(default.contains(&marker), "{kind:?}");
             assert!(custom.contains(&marker), "{kind:?}");
             // Only a default command adds the lean context.
-            assert_eq!(default.len(), kind.lean_env(root).len() + 1, "{kind:?}");
+            assert_eq!(default.len(), kind.lean_env(scope).len() + 1, "{kind:?}");
             assert_eq!(custom, std::slice::from_ref(&marker), "{kind:?}");
         }
     }

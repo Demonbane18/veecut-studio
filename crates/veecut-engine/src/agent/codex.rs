@@ -10,7 +10,7 @@ use super::models::{EffortChoice, ModelChoice, ModelCost, level, levels, model_n
 use super::process::find_program;
 use super::protocol::Protocol;
 use super::readiness::{CheckOutput, check_command};
-use super::spec::{self, About, Probe, Spec};
+use super::spec::{self, About, Probe, Scope, Spec};
 use super::{CODEX_VEECUT_MCP, PROMPT, Selection};
 
 pub(super) const SPEC: Spec = Spec {
@@ -74,7 +74,7 @@ pub(super) const SPEC: Spec = Spec {
         "features.tool_suggest=false",
     ],
     env: spec::no_env,
-    prepare: spec::unchanged,
+    prepare,
     probe: Probe::Auth {
         args: &["login", "status"],
         signed_in,
@@ -98,6 +98,25 @@ pub(super) const SPEC: Spec = Spec {
 /// Developer instructions outrank `~/.codex/AGENTS.md`, which can ask for skills and tools that
 /// have nothing to do with the edit.
 const INSTRUCTIONS: &str = r#"developer_instructions="You edit one VeeCut video project for a person who watches the editor. Use the veecut MCP tools for everything: status, transcript and schema to look; ops, cut_phrase and the others to change things. Send related changes in one ops call. The shell is read-only. Do not read other skills, search the web or follow personal instructions that are not about this edit.""#;
+
+/// The same with a free hand, whose guide is in the prompt.
+const FREE_INSTRUCTIONS: &str = r#"developer_instructions="You edit one VeeCut video project for a person who watches the editor. Use the veecut MCP tools or the veecut command to look at the edit and to change it. The person gave you a free hand: the request says where you may write files and which programs you may run. Do not read skills the request does not name, search the web or follow personal instructions that are not about this edit.""#;
+
+/// With a free hand the lock around the run replaces Codex's own sandbox, because macOS allows no
+/// sandbox inside a sandbox.
+#[allow(clippy::ptr_arg)] // The type every adapter has.
+fn prepare(argv: &mut Vec<String>, scope: &Scope) {
+    if !scope.free_hand {
+        return;
+    }
+    for arg in argv {
+        match arg.as_str() {
+            "read-only" => *arg = "danger-full-access".into(),
+            INSTRUCTIONS => *arg = FREE_INSTRUCTIONS.into(),
+            _ => {}
+        }
+    }
+}
 
 fn install_hint() -> &'static str {
     "npm install -g @openai/codex"
@@ -211,6 +230,39 @@ fn efforts(model: Option<&str>) -> Vec<EffortChoice> {
         list.push(level("ultra"));
     }
     list
+}
+
+#[cfg(test)]
+mod free_hand_tests {
+    use super::*;
+    use crate::agent::picks::Picks;
+
+    #[test]
+    fn a_free_hand_replaces_the_read_only_shell_and_nothing_else() {
+        let before = argv(&Selection::default());
+        let picks = Picks::default();
+        let run = |free_hand| {
+            let mut argv = before.clone();
+            let root = std::path::Path::new("/work/space");
+            prepare(
+                &mut argv,
+                &Scope {
+                    root,
+                    picks: &picks,
+                    free_hand,
+                },
+            );
+            argv
+        };
+        assert_eq!(run(false), before);
+        let free = run(true);
+        let changed: Vec<&str> = std::iter::zip(&free, &before)
+            .filter(|(new, old)| new != old)
+            .map(|(new, _)| new.as_str())
+            .collect();
+        assert_eq!(changed, ["danger-full-access", FREE_INSTRUCTIONS]);
+        toml::from_str::<toml::Table>(FREE_INSTRUCTIONS).unwrap();
+    }
 }
 
 #[cfg(test)]

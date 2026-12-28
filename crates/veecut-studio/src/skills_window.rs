@@ -349,6 +349,30 @@ impl Services {
         self.refresh_due = true;
     }
 
+    /// Opens the window on the skills of others that match `query`.
+    pub(crate) fn find_skills(&mut self, query: String) {
+        self.open_skills();
+        self.skills_window.tab = Tab::Find;
+        self.skills_window.category = None;
+        self.skills_window.query = query;
+    }
+
+    /// The style or skill that `words` pick, and what goes with it. Nothing is added or used by
+    /// itself.
+    pub(crate) fn goes_with(&self, words: &str) -> Option<(String, Vec<skills::Match>)> {
+        let words = words.to_lowercase();
+        let mut mine = self.my_skills.iter().filter(|skill| skill.name != "veecut");
+        let picked = mine.find(|skill| veecut_engine::agent::names_it(&words, &skill.name))?;
+        let title = self.skill_title(picked);
+        let mut known = self.goes_with.borrow_mut();
+        if known.as_ref().is_none_or(|(name, _)| *name != picked.name) {
+            let catalog = self.catalog.as_ref()?;
+            let found = skills::goes_with(&self.my_skills, catalog, &picked.name, 2);
+            *known = Some((picked.name.clone(), found));
+        }
+        known.as_ref().map(|(_, found)| (title, found.clone()))
+    }
+
     /// Whether a dropped folder or file is for the Skills window.
     pub(crate) fn skills_open(&self) -> bool {
         self.skills_window.open

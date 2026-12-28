@@ -2,6 +2,7 @@
 name: veecut-skylight
 description: Apply VeeCut's premium podcast-clip look with lowercase DM Sans captions, one pale keyword, focus-in cuts and slow B-roll drift on a 9:16 canvas. Suits podcast clips and short interview moments.
 license: MIT
+disable-model-invocation: true
 ---
 
 # Skylight look

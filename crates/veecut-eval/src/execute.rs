@@ -543,11 +543,14 @@ pub fn run(spec: RunSpec<'_>) -> Result<Row> {
             agent,
             agent::Request {
                 prompt: &prompt,
+                words: &task.prompt,
                 // As Studio gives the project that is open.
                 project: paths
                     .first()
                     .filter(|_| task.level > 1)
                     .map(PathBuf::as_path),
+                free_hand: false,
+                skills: &[],
             },
             selection,
             &stop,

@@ -14,7 +14,7 @@ use super::models::{EffortChoice, ModelChoice, ModelCost, levels, model_name};
 use super::process::find_program;
 use super::protocol::Protocol;
 use super::readiness::{AgentStatus, CheckOutput, Readiness, check_command};
-use super::spec::{self, About, Probe, Spec};
+use super::spec::{self, About, Probe, Scope, Spec};
 use super::{
     ANTIGRAVITY_ALLOW_FIX, ANTIGRAVITY_DEFAULT_MODEL, ANTIGRAVITY_HYDROGEN, ANTIGRAVITY_SETTINGS,
     ANTIGRAVITY_SIGN_IN, AgentKind, PROMPT, Selection,
@@ -94,7 +94,7 @@ fn argv(selection: &Selection) -> Vec<String> {
 }
 
 /// Adds `--settings` with the saved permissions plus `command(veecut)` (see [`run_settings`]).
-fn prepare(argv: &mut Vec<String>, _: &Path) {
+fn prepare(argv: &mut Vec<String>, _: &Scope) {
     let saved = dirs::home_dir().map(|home| home.join(ANTIGRAVITY_SETTINGS));
     if let Some(settings) = run_settings(saved.as_deref()) {
         argv.extend(["--settings".into(), settings]);

@@ -470,7 +470,7 @@ impl Services {
                 )
             } else {
                 "Change this project through VeeCut. You can undo it. It cannot edit other files \
-                 or run other programs."
+                 or run other programs unless you turn on Free hand."
                     .into()
             };
             let terms = [

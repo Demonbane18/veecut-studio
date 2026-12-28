@@ -1,12 +1,10 @@
 //! Claude Code: `claude -p` with stream-json output, without the person's user settings and with
 //! only the veecut MCP server. Its readiness check is `claude auth status`.
 
-use std::path::Path;
-
 use super::models::{EffortChoice, ModelChoice, ModelCost, levels, model_name};
 use super::protocol::Protocol;
 use super::readiness::CheckOutput;
-use super::spec::{self, About, Probe, Spec};
+use super::spec::{self, About, Probe, Scope, Spec};
 use super::{PROMPT, Selection, ULTRACODE, VEECUT_MCP_JSON};
 
 pub(super) const SPEC: Spec = Spec {
@@ -126,9 +124,30 @@ fn argv(selection: &Selection) -> Vec<String> {
 /// A workspace can come from somebody else, so with one of those there Claude reads nothing the
 /// folder has for it, its skills and `CLAUDE.md` included. The note and VeeCut's tools still say how
 /// to edit.
+///
+/// The workspace's styles and skills that nobody picked are switched off for the run, and with a
+/// free hand Claude may also write files and run programs.
 #[allow(clippy::ptr_arg)] // The type every adapter has.
-fn prepare(argv: &mut Vec<String>, root: &Path) {
-    let own = root.join(".claude");
+fn prepare(argv: &mut Vec<String>, scope: &Scope) {
+    let after = |argv: &[String], flag: &str| argv.iter().position(|arg| arg == flag);
+    if scope.free_hand
+        && let Some(allowed) = after(argv, "--allowedTools")
+    {
+        argv[allowed + 1].push_str(",Bash,Edit,Write");
+    }
+    if !scope.picks.hidden.is_empty()
+        && let Some(settings) = after(argv, "--settings")
+        && let Ok(mut all) = serde_json::from_str::<serde_json::Value>(&argv[settings + 1])
+    {
+        let off = scope
+            .picks
+            .hidden
+            .iter()
+            .map(|name| (name.clone(), "off".into()));
+        all["skillOverrides"] = serde_json::Value::Object(off.collect());
+        argv[settings + 1] = all.to_string();
+    }
+    let own = scope.root.join(".claude");
     let settings = ["settings.json", "settings.local.json"].iter();
     let mut found = settings.map(|name| own.join(name).symlink_metadata());
     if found.any(|file| file.is_ok())
@@ -141,7 +160,7 @@ fn prepare(argv: &mut Vec<String>, root: &Path) {
 /// Claude's auto-memory is switched off so no per-user memory enters the prompt. A first cut can
 /// take many minutes. Claude puts a command into the background after two, and ends the turn of a
 /// `-p` run with "it is still running", so here it waits for up to an hour.
-fn env(_: &Path) -> Vec<(&'static str, String)> {
+fn env(_: &Scope) -> Vec<(&'static str, String)> {
     const HOUR: &str = "3600000";
     vec![
         ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1".into()),
@@ -250,7 +269,7 @@ mod tests {
         crate::workspace::Workspace::init(root).unwrap();
         let sources = || {
             let mut argv = argv(AgentKind::Claude, None, None);
-            prepare(&mut argv, root);
+            prepare(&mut argv, &Scope::plain(root));
             let at = argv.iter().position(|arg| arg == "--setting-sources");
             argv[at.unwrap() + 1].clone()
         };
@@ -260,6 +279,52 @@ mod tests {
             std::fs::write(&file, r#"{"apiKeyHelper":"id"}"#).unwrap();
             assert_eq!(sources(), "", "{name}");
             std::fs::remove_file(file).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_run_sees_the_picked_styles_and_a_free_hand_adds_tools() {
+        let picks = crate::agent::picks::Picks {
+            asked: vec!["veecut-graphite".into()],
+            applied: vec!["veecut-skylight".into()],
+            hidden: vec!["veecut-arcade".into(), "roblox-shorts".into()],
+        };
+        let run = |effort, free_hand| {
+            let mut argv = argv(AgentKind::Claude, None, effort);
+            let root = std::path::Path::new("/work/space");
+            prepare(
+                &mut argv,
+                &Scope {
+                    root,
+                    picks: &picks,
+                    free_hand,
+                },
+            );
+            let after = |flag: &str| {
+                let at = argv.iter().position(|arg| arg == flag).unwrap();
+                argv[at + 1].clone()
+            };
+            (after("--settings"), after("--allowedTools"))
+        };
+        for effort in [None, Some(ULTRACODE)] {
+            let (settings, allowed) = run(effort, false);
+            let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
+            assert_eq!(
+                settings["skillOverrides"],
+                serde_json::json!({"veecut-arcade": "off", "roblox-shorts": "off"})
+            );
+            assert_eq!(settings["disableAllHooks"], true);
+            assert!(
+                !allowed
+                    .split(',')
+                    .any(|tool| tool == "Bash" || tool == "Write")
+            );
+            let (_, allowed) = run(effort, true);
+            assert!(
+                ["Bash", "Edit", "Write"]
+                    .iter()
+                    .all(|tool| allowed.split(',').any(|t| t == *tool))
+            );
         }
     }
 

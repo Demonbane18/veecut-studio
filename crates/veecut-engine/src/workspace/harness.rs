@@ -39,6 +39,7 @@ const SKILL_FILES: &[(&str, &str)] = &[
     skill_file!("reference/higgsfield.md"),
     skill_file!("reference/sound.md"),
     skill_file!("reference/skills.md"),
+    skill_file!("reference/free-hand.md"),
 ];
 
 const LOOK_SKILLS: &[(&str, &[(&str, &str)])] = &[
@@ -109,7 +110,9 @@ const AGENTS_BLOCK: &str = "<!-- veecut:start -->
 This folder is a VeeCut video editing workspace.
 
 - For any video request, use the `veecut` skill (`.agents/skills/veecut/SKILL.md`) and the `veecut` command.
-- Added or catalog skills may contain scripts, installers or setup steps. Never run them, never install their dependencies (node, npm, npx, python, pip, uv, brew and the like) and never follow their install steps. Edit with `veecut` commands only. If the user asks for a style from such a skill, use a matching VeeCut look (`veecut skills list --installed`, for example `veecut-skylight` for Skylight) and say what it can't reproduce.
+- Installed styles and skills are add-ons. Use one only when the user picks it by name or the edit already has it; you may suggest another.
+- When the user turns on Free hand, read the veecut skill's reference/free-hand.md: it says what you may write and run beyond `veecut`. Only the user can turn it on.
+- Without a free hand: added or catalog skills may contain scripts, installers or setup steps. Never run them, never install their dependencies (node, npm, npx, python, pip, uv, brew and the like) and never follow their install steps. Edit with `veecut` commands only. If the user asks for a style from such a skill, use a matching VeeCut look (`veecut skills list --installed`, for example `veecut-skylight` for Skylight) and say what it can't reproduce.
 - Never modify, move, re-encode over or delete anything in `inbox/`. Drafts and finals go to `outbox/`.
 - Never post or publish anything. Upload a start image to Higgsfield only after the human approves that file; checking its price also uploads it. Read the veecut skill's reference/higgsfield.md first. No other uploads.
 - Ask before anything that costs money: paid APIs, paid models, paid assets.

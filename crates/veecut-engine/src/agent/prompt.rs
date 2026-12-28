@@ -44,6 +44,8 @@ pub struct NoteAnnotation<'a> {
     pub things: &'a [String],
     /// The request before this one and what it changed, for a note such as "a bit bigger".
     pub before: Option<(&'a str, &'a str)>,
+    /// The agent may design outside VeeCut's commands; [`super::run`] adds how.
+    pub free_hand: bool,
 }
 
 /// The prompt for a note typed in Studio. The editor previews every change as it lands, so the
@@ -69,6 +71,11 @@ pub fn studio_prompt(
     let region = annotation.as_ref().and_then(|a| a.region);
     let things = annotation.as_ref().map_or(&[][..], |a| a.things);
     let before = annotation.as_ref().and_then(|a| a.before);
+    let limits = if annotation.as_ref().is_some_and(|a| a.free_hand) {
+        "When the note asks for a design these cannot make, or a better one, use your free hand and bring the result in with veecut add and add_clip."
+    } else {
+        "Run each veecut command by itself, without cd, echo or python: nothing else is allowed."
+    };
     // Without a name a command changes the project that was changed last, which can be another one.
     let folder = match project.file_name() {
         Some(name) if name == PROJECT_FILE => project.parent().unwrap_or(project),
@@ -88,7 +95,7 @@ pub fn studio_prompt(
          2. To remove spoken words, run veecut cut-phrase \"exact words\" -p {name} (add --occurrence N when the words repeat; veecut transcript-search \"exact words\" lists the matches).\n\
          3. New clips of a long recording are projects of their own: veecut edit inbox/FILE --kind clips --about \"words said in them\" --clips N --no-render makes them.\n\
          4. For anything else use veecut ops. veecut status --json has the ids and values, veecut schema every op with its fields on one page.\n\
-         Run each veecut command by itself, without cd, echo or python: nothing else is allowed.\n\
+         {limits}\n\
          To check the result you may run veecut frame, which saves a PNG in the project's .cache folder.\n\
          Do not run veecut render and do not open any file unless the note asks for a video.\n\
          Answer in one or two lines, then stop.\n\

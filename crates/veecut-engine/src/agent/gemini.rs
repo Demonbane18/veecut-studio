@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::models::{EffortChoice, ModelChoice, ModelCost, model_name};
 use super::protocol::Protocol;
-use super::spec::{self, About, Probe, Spec};
+use super::spec::{self, About, Probe, Scope, Spec};
 use super::{PROMPT, Selection};
 use crate::config;
 
@@ -53,8 +53,8 @@ fn install_hint() -> &'static str {
 /// Adds `--skip-trust`, without which Gemini refuses to run in a folder the person has not trusted
 /// in it. Trust lets it load the folder's settings, hooks, commands and `.env`, so VeeCut vouches
 /// only for its own; with anything else there, the person's answer in Gemini decides.
-fn prepare(argv: &mut Vec<String>, root: &Path) {
-    if holds_only_veecut(root) {
+fn prepare(argv: &mut Vec<String>, scope: &Scope) {
+    if holds_only_veecut(scope.root) {
         argv.insert(1, "--skip-trust".into());
     }
 }
@@ -134,7 +134,7 @@ mod tests {
         Workspace::init(root).unwrap();
         let skips = || {
             let mut argv = vec!["gemini".into(), "-p".into(), "go".into()];
-            prepare(&mut argv, root);
+            prepare(&mut argv, &Scope::plain(root));
             argv[1] == "--skip-trust"
         };
         assert!(skips());

@@ -2,6 +2,7 @@
 name: veecut-graphite
 description: Apply a 9:16 talking-head look with white phrase captions, red handwritten accents and grey graph-paper cutaways timed to speech.
 license: MIT
+disable-model-invocation: true
 ---
 
 # Graphite look

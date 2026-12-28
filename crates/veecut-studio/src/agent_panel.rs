@@ -702,10 +702,34 @@ impl Services {
         }
         self.status_ui(ui, kind);
         self.pick_ui(ui, kind);
+        self.free_hand_ui(ui, kind);
         self.fallback_ui(ui, kind);
         ui.separator();
         if ui.button((Icon::PLUGS_CONNECTED, "Connections")).clicked() {
             self.open_connections(None);
+        }
+    }
+
+    /// Whether the agent may design outside VeeCut's commands. Off until the person says so, and
+    /// not there on a computer where VeeCut cannot lock the recordings.
+    fn free_hand_ui(&mut self, ui: &mut egui::Ui, kind: AgentKind) {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let mut on = self.config.agent.free_hand;
+        let row = |ui: &mut egui::Ui| crate::kit::toggle_row(ui, "Free hand", &mut on).changed();
+        let switched = ui.add_enabled_ui(!self.agent_busy, row).inner;
+        ui.small(if !on {
+            "Off: it edits with VeeCut's own tools."
+        } else if kind.free_hand() {
+            "It can design its own graphics, write files and run programs for them, and download \
+             tools. Your recordings, other edits and keys stay locked. Use it with footage and \
+             skills you trust."
+        } else {
+            "Works with Claude, Codex and OpenCode. Choose one, or turn this off."
+        });
+        if switched {
+            self.update_config("Free hand", |config| config.agent.free_hand = on);
         }
     }
 

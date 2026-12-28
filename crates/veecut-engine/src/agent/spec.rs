@@ -10,6 +10,7 @@ use crate::config::Config;
 
 use super::Selection;
 use super::models::{EffortChoice, ModelChoice};
+use super::picks::Picks;
 use super::protocol::Protocol;
 use super::readiness::{AgentStatus, CheckOutput};
 
@@ -38,11 +39,10 @@ pub(super) struct Spec {
     /// owner's global skills, plugins and MCP servers into every request. Each is a documented
     /// CLI option; none writes settings, and sign-in is never touched.
     pub(super) lean_args: &'static [&'static str],
-    /// Environment that goes with `lean_args` for a run in the given workspace root.
-    pub(super) env: fn(&Path) -> Vec<(&'static str, String)>,
-    /// Last additions to a default command for a run in the given workspace root, once the prompt
-    /// is in place.
-    pub(super) prepare: fn(&mut Vec<String>, &Path),
+    /// Environment that goes with `lean_args` for a run.
+    pub(super) env: fn(&Scope) -> Vec<(&'static str, String)>,
+    /// Last additions to a default command for a run, once the prompt is in place.
+    pub(super) prepare: fn(&mut Vec<String>, &Scope),
     /// How readiness is checked once the CLI is found.
     pub(super) probe: Probe,
     /// Built-in models, best starting point first: an id and the text `model_choice` makes the
@@ -63,6 +63,32 @@ pub(super) struct Spec {
     pub(super) check_covers: &'static str,
     /// Answer events are successive chunks instead of complete replies.
     pub(super) streams_answer: bool,
+}
+
+/// Where a default command runs and what it may do and see there.
+pub(super) struct Scope<'a> {
+    /// The workspace root.
+    pub(super) root: &'a Path,
+    pub(super) picks: &'a Picks,
+    /// It may write files and run programs; [`super::free_hand`] holds the run.
+    pub(super) free_hand: bool,
+}
+
+#[cfg(test)]
+impl<'a> Scope<'a> {
+    /// A run in `root` without a free hand and with nothing picked or installed.
+    pub(super) fn plain(root: &'a Path) -> Self {
+        static NONE: Picks = Picks {
+            asked: Vec::new(),
+            applied: Vec::new(),
+            hidden: Vec::new(),
+        };
+        Self {
+            root,
+            picks: &NONE,
+            free_hand: false,
+        }
+    }
 }
 
 /// What a person learns about an agent before they connect it, in plain words.
@@ -91,10 +117,10 @@ pub(super) enum Probe {
 }
 
 /// `prepare` for a command that needs nothing more.
-pub(super) fn unchanged(_: &mut Vec<String>, _: &Path) {}
+pub(super) fn unchanged(_: &mut Vec<String>, _: &Scope) {}
 
 /// `env` for an agent that needs no variables.
-pub(super) fn no_env(_: &Path) -> Vec<(&'static str, String)> {
+pub(super) fn no_env(_: &Scope) -> Vec<(&'static str, String)> {
     Vec::new()
 }
 

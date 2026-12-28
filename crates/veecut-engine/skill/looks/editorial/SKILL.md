@@ -2,6 +2,7 @@
 name: veecut-editorial
 description: Apply VeeCut's paper-and-ink editorial look with lifted-black monochrome footage, reveal captions, terracotta highlights and soft cut accents. Suits explainers, documentaries and long talking heads.
 license: MIT
+disable-model-invocation: true
 ---
 
 # Editorial look

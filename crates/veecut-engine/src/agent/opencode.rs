@@ -13,7 +13,7 @@ use super::models::{EffortChoice, ModelChoice, ModelCost, known_models, levels, 
 use super::process::find_program;
 use super::protocol::{Protocol, acp::Setup};
 use super::readiness::{AgentStatus, Readiness, check_command};
-use super::spec::{self, About, Probe, Spec};
+use super::spec::{self, About, Probe, Scope, Spec};
 use super::{AgentKind, Selection};
 
 /// The free models VeeCut may pick by itself, best first. OpenCode says their providers keep no
@@ -114,6 +114,7 @@ pub(super) fn setup(selection: &Selection) -> Setup {
         free: &FREE,
         effort: effort.map(str::to_owned),
         project: None,
+        free_hand: false,
     }
 }
 
@@ -127,7 +128,7 @@ pub(super) fn setup(selection: &Selection) -> Setup {
 /// OpenCode reads skills from `~/.agents/skills` and `~/.claude/skills` (472 on the owner's
 /// machine) plus `.agents/skills` and `.claude/skills` in the project.
 /// `OPENCODE_DISABLE_EXTERNAL_SKILLS` turns all of those off, project folders included, so the
-/// workspace's own `.agents/skills` is added back through the inline config's `skills.paths`;
+/// workspace's own skills are added back through the inline config's `skills.paths`;
 /// `OPENCODE_DISABLE_CLAUDE_CODE` also drops `~/.claude/CLAUDE.md`. OpenCode's global config
 /// folder (`$XDG_CONFIG_HOME/opencode`: plugins, MCP servers, providers, AGENTS.md) is pointed
 /// at the workspace's own `.veecut/agent-config`, which OpenCode creates empty; its data folder,
@@ -137,9 +138,20 @@ pub(super) fn setup(selection: &Selection) -> Setup {
 /// VeeCut's own server comes over ACP. Errors go to stderr, where the run catches a used-up free
 /// allowance that 1.x reports nowhere else.
 /// ponytail: custom providers defined only in the person's global config are not seen.
-fn env(root: &Path) -> Vec<(&'static str, String)> {
-    let config = serde_json::json!({
-        "skills": { "paths": [root.join(".agents/skills").to_string_lossy()] },
+///
+/// Of the workspace's skills it finds only VeeCut's own and the ones picked for the run. With a free
+/// hand it may also write files and run any command, and its config folder is one that no other run
+/// reads.
+fn env(scope: &Scope) -> Vec<(&'static str, String)> {
+    let root = scope.root;
+    let skill = |name: &str| {
+        let dir = root.join(".agents/skills").join(name);
+        dir.to_string_lossy().into_owned()
+    };
+    let picked = scope.picks.seen().map(|name| skill(name));
+    let skills: Vec<String> = std::iter::once(skill("veecut")).chain(picked).collect();
+    let mut config = serde_json::json!({
+        "skills": { "paths": skills },
         "permission": {
             "*": "deny",
             "read": { "*": "allow", "*.env": "deny", "*.env.*": "deny" },
@@ -153,7 +165,14 @@ fn env(root: &Path) -> Vec<(&'static str, String)> {
             "bash": { "*": "deny", "veecut": "allow", "veecut *": "allow" }
         }
     });
-    let own_config = root.join(".veecut/agent-config");
+    let own_config = if scope.free_hand {
+        let rules = &mut config["permission"];
+        rules["bash"] = "allow".into();
+        rules["edit"] = "allow".into();
+        crate::config::home().join("free-hand/opencode")
+    } else {
+        root.join(".veecut/agent-config")
+    };
     vec![
         ("OPENCODE_DISABLE_CLAUDE_CODE", "1".into()),
         ("OPENCODE_DISABLE_EXTERNAL_SKILLS", "1".into()),
@@ -392,6 +411,7 @@ mod tests {
                 free: &FREE,
                 effort: Some("max".into()),
                 project: None,
+                free_hand: false,
             }
         );
         assert_eq!(chosen(Some(" "), None).model, None);
@@ -400,7 +420,7 @@ mod tests {
     #[test]
     fn an_opencode_run_may_only_use_veecut_and_read_the_workspace() {
         let root = Path::new("/work/space");
-        let env = env(root);
+        let env = env(&Scope::plain(root));
         let get = |name: &str| {
             let (_, value) = env.iter().find(|(key, _)| *key == name).unwrap();
             value.as_str()
@@ -419,13 +439,50 @@ mod tests {
             assert!(rules[tool].is_null(), "{tool} falls under the refusal");
         }
         let inside = |path| root.join(path).display().to_string();
-        assert_eq!(config["skills"]["paths"][0], inside(".agents/skills"));
+        assert_eq!(
+            config["skills"]["paths"],
+            serde_json::json!([inside(".agents/skills/veecut")])
+        );
         assert_eq!(get("XDG_CONFIG_HOME"), inside(".veecut/agent-config"));
         // 1.x says that a free allowance is used up only in this log.
         assert_eq!(
             (get("OPENCODE_PRINT_LOGS"), get("OPENCODE_LOG_LEVEL")),
             ("1", "ERROR")
         );
+    }
+
+    #[test]
+    fn a_free_hand_opens_the_shell_but_no_folder_another_run_reads() {
+        let root = Path::new("/work/space");
+        let picks = crate::agent::picks::Picks {
+            asked: vec!["roblox-shorts".into()],
+            hidden: vec!["veecut-arcade".into()],
+            ..Default::default()
+        };
+        let scope = Scope {
+            root,
+            picks: &picks,
+            free_hand: true,
+        };
+        let env = env(&scope);
+        let get = |name: &str| env.iter().find(|(key, _)| *key == name).unwrap().1.as_str();
+        let config: serde_json::Value =
+            serde_json::from_str(get("OPENCODE_CONFIG_CONTENT")).unwrap();
+        let skills = root.join(".agents/skills");
+        assert_eq!(
+            config["skills"]["paths"],
+            serde_json::json!([skills.join("veecut"), skills.join("roblox-shorts")])
+        );
+        let rules = &config["permission"];
+        assert_eq!(
+            (&rules["bash"], &rules["edit"]),
+            (&"allow".into(), &"allow".into())
+        );
+        assert_eq!(
+            (&rules["*"], &rules["read"]["*.env"]),
+            (&"deny".into(), &"deny".into())
+        );
+        assert!(!Path::new(get("XDG_CONFIG_HOME")).starts_with(root));
     }
 
     #[test]

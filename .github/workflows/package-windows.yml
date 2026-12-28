@@ -13,6 +13,13 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Target baseline x64, not the runner. With native detection off, ggml
+  # still enables these extensions by default on a native Windows build.
+  GGML_NATIVE: "OFF"
+  GGML_SSE42: "OFF"
+  GGML_AVX: "OFF"
+  GGML_AVX2: "OFF"
+  GGML_BMI2: "OFF"
 
 jobs:
   package:
@@ -25,6 +32,8 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v1-windows-x64-baseline
       - run: cargo build --release --locked -p veecut --bin veecut
       - run: python scripts/third-party-notices.py target/THIRD_PARTY_NOTICES
       - name: Zip veecut.exe, licences and install notes, with a checksum

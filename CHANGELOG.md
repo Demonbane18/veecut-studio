@@ -8,6 +8,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Styles and skills are used only when you pick them. Claude, Codex and OpenCode are no longer given the ones that are just installed, so they cannot shape a video you did not want them in.
 - Name a style or skill in the prompt box and VeeCut lists what goes with it, such as Minecraft animation skills for a Minecraft style. Nothing is added until you add it. In a terminal: `veecut skills recommend --for NAME`.
 - The install notes inside the Mac and Windows downloads no longer ask you to install FFmpeg first. VeeCut offers to get it when it is missing.
+- The Windows download no longer builds Whisper for the processor on the build machine. This prevents local transcription from crashing on PCs that lack those instructions.
 
 ## [0.4.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.4.0) - 2026-12-25
 

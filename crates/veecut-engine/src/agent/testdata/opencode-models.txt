@@ -1,0 +1,162 @@
+openai/gpt-6.3-astra
+{
+  "id": "gpt-6.3-astra",
+  "name": "GPT-6.3 Astra",
+  "family": "gpt-astra",
+  "status": "active",
+  "cost": {
+    "input": 8,
+    "output": 40
+  },
+  "release_date": "2026-12-11",
+  "capabilities": {
+    "toolcall": true,
+    "input": {
+      "image": true
+    }
+  }
+}
+openai/gpt-6.3-astra-fast
+{
+  "id": "gpt-6.3-astra-fast",
+  "name": "GPT-6.3 Astra Fast",
+  "family": "gpt-astra",
+  "status": "active",
+  "cost": {
+    "input": 16,
+    "output": 80
+  },
+  "release_date": "2026-12-11",
+  "capabilities": {
+    "toolcall": true,
+    "input": {
+      "image": true
+    }
+  }
+}
+openai/gpt-6.1-terra-healthcare
+{
+  "id": "gpt-6.1-terra-healthcare",
+  "name": "GPT-6.1 Terra Healthcare",
+  "family": "gpt-terra",
+  "status": "active",
+  "cost": {
+    "input": 1,
+    "output": 5
+  },
+  "release_date": "2026-12-11",
+  "capabilities": {
+    "toolcall": true,
+    "input": {
+      "image": true
+    }
+  }
+}
+openai/gpt-6.1-terra
+{
+  "id": "gpt-6.1-terra",
+  "name": "GPT-6.1 Terra",
+  "family": "gpt-terra",
+  "status": "active",
+  "cost": {
+    "input": 1,
+    "output": 5
+  },
+  "release_date": "2026-10-26",
+  "capabilities": {
+    "toolcall": true,
+    "input": {
+      "image": true
+    }
+  }
+}
+openai/gpt-6.2-sol
+{
+  "id": "gpt-6.2-sol",
+  "name": "GPT-6.2 Sol",
+  "family": "gpt-sol",
+  "status": "active",
+  "cost": {
+    "input": 2,
+    "output": 10
+  },
+  "release_date": "2026-11-17",
+  "capabilities": {
+    "toolcall": true,
+    "input": {
+      "image": true
+    }
+  }
+}
+openai/text-embedding-3-small
+{
+  "id": "text-embedding-3-small",
+  "name": "text-embedding-3-small",
+  "family": "text-embedding",
+  "status": "active",
+  "cost": {
+    "input": 0.02,
+    "output": 0
+  },
+  "release_date": "2024-01-25",
+  "capabilities": {
+    "toolcall": false,
+    "input": {
+      "image": false
+    }
+  }
+}
+deepseek/deepseek-flash
+{
+  "id": "deepseek-flash",
+  "name": "DeepSeek V4.1 Flash 1214",
+  "family": "deepseek-flash",
+  "status": "active",
+  "cost": {
+    "input": 0.15,
+    "output": 0.6
+  },
+  "release_date": "2026-12-14",
+  "capabilities": {
+    "toolcall": true,
+    "input": {
+      "image": true
+    }
+  }
+}
+deepseek/deepseek-v4-pro
+{
+  "id": "deepseek-v4-pro",
+  "name": "DeepSeek V4 Pro",
+  "family": "deepseek-pro",
+  "status": "active",
+  "cost": {
+    "input": 0.66,
+    "output": 1.98
+  },
+  "release_date": "2026-08-13",
+  "capabilities": {
+    "toolcall": true,
+    "input": {
+      "image": false
+    }
+  }
+}
+opencode/hy4-flash-free
+{
+  "id": "hy4-flash-free",
+  "name": "Hy4.1 flash Free",
+  "family": "hy-flash-free",
+  "status": "active",
+  "cost": {
+    "input": 0,
+    "output": 0
+  },
+  "release_date": "2026-11-16",
+  "capabilities": {
+    "toolcall": true,
+    "input": {
+      "image": true
+    }
+  }
+}

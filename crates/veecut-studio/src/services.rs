@@ -62,8 +62,8 @@ enum Event {
     Agent(u64, AgentStatus),
     Output(Instant, agent::Output),
     Models(AgentKind, Result<Vec<ModelChoice>, String>),
-    /// Whether the service accepted this key, or why it could not be asked.
-    Key(KeyService, String, Result<bool, String>),
+    /// Whether the service or provider of this card accepted the key, or why it could not be asked.
+    Key(Card, String, Result<bool, String>),
     /// What the agent's own settings hold now, and why a change to them failed.
     Anywhere(AgentKind, Result<Everywhere, String>, Option<String>),
     /// The run ended: `Ok`, or the error and, when the agent itself could not work, why.
@@ -183,7 +183,7 @@ impl AgentTranscript {
         let mut parts: Vec<String> = self
             .switches
             .iter()
-            .map(|(from, why, _)| format!("{} {}.", from.label(), reason(*why)))
+            .map(|(from, why, _)| format!("{} {}.", from.label(), reason(*from, *why)))
             .collect();
         if !parts.is_empty() && self.unavailable.is_none() {
             parts.push(format!("Ran with {}.", agent.label()));
@@ -208,13 +208,19 @@ impl AgentTranscript {
     }
 }
 
-/// Why an agent could not work, to follow its name in a sentence.
-fn reason(kind: FailureKind) -> &'static str {
+/// Why `agent` could not work, to follow its name in a sentence.
+fn reason(agent: AgentKind, kind: FailureKind) -> &'static str {
+    let billed = agent.provider().is_some();
     match kind {
+        FailureKind::NotInstalled if billed => "needs OpenCode",
+        FailureKind::SignedOut if billed => "did not accept your key",
+        FailureKind::Limit if billed => "hit a limit or has no money left",
         FailureKind::NotInstalled => "is not installed",
         FailureKind::SignedOut => "is not signed in",
         FailureKind::Limit => "hit its limit",
         FailureKind::ModelUnavailable => "cannot use its model",
+        FailureKind::Refused if billed => "refused the request",
+        FailureKind::Refused => "got an error from its model",
     }
 }
 
@@ -357,19 +363,14 @@ fn guarded_project(ws: &Workspace, project_file: &Path) -> bool {
     file.ends_with(PROJECT_FILE) && file.parent().and_then(Path::parent) == Some(projects.as_path())
 }
 
-/// The agents to try when `kind` cannot work: those in `[agent] fallback` that are connected, or
-/// none for a project the replay guard does not watch.
-fn fallback_chain(
-    config: &Config,
-    connected: &[AgentKind],
-    kind: AgentKind,
-    guarded: bool,
-) -> Vec<AgentKind> {
+/// The agents to try when `kind` cannot work: the other connected ones, with Free hand on those
+/// that can have it. None for a project the replay guard does not watch.
+fn fallback_chain(config: &Config, kind: AgentKind, guarded: bool) -> Vec<AgentKind> {
     if !guarded {
         return Vec::new();
     }
     let mut chain = config.agent.fallback_for(kind);
-    chain.retain(|kind| connected.contains(kind));
+    chain.retain(|kind| !config.agent.free_hand || kind.free_hand());
     chain
 }
 
@@ -390,7 +391,7 @@ pub(crate) struct NoteOutcome {
 pub(crate) struct Services {
     pub prompt: String,
     /// The agents the person connected, the only ones Studio checks, offers or starts, and the
-    /// one that gets the notes. Both come from `config`.
+    /// one that gets a request first. Both come from `config`.
     connected: Vec<AgentKind>,
     pub agent: Option<AgentKind>,
     picks: Picks,
@@ -482,7 +483,7 @@ impl Services {
         Self {
             prompt: String::new(),
             connected,
-            agent: config.default_agent(),
+            agent: config.first_agent(config.agent.free_hand),
             picks: Picks::from_config(&config),
             config,
             project_guarded: false,
@@ -548,8 +549,8 @@ impl Services {
                     Err(error) => self.notice = Some((error, true)),
                 },
                 Event::Agent(ticket, status) => self.agent_checked(ticket, status),
-                Event::Key(service, key, accepted) => {
-                    self.key_checked(&ws.root, service, &key, accepted);
+                Event::Key(card, key, accepted) => {
+                    self.key_checked(&ws.root, card, &key, accepted);
                 }
                 Event::Anywhere(kind, plan, problem) => {
                     self.connections.anywhere_read(kind, plan, problem);
@@ -700,7 +701,7 @@ impl Services {
     /// it too, so an agent that is new here gets its first check.
     fn adopt(&mut self, config: Config) {
         self.connected = config.agent.connected();
-        self.agent = config.default_agent();
+        self.agent = config.first_agent(config.agent.free_hand);
         self.config = config;
         self.agents.retain(|status| {
             self.connected.contains(&status.kind) || self.connections.asks(status.kind)
@@ -715,13 +716,11 @@ impl Services {
     }
 
     fn request_models(&mut self, kind: AgentKind) {
-        if matches!(
-            kind,
-            AgentKind::Codex | AgentKind::OpenCode | AgentKind::Antigravity
-        ) && !self
-            .agents
-            .iter()
-            .any(|status| status.kind == kind && status.command_override)
+        if agent::lists_models(kind)
+            && !self
+                .agents
+                .iter()
+                .any(|status| status.kind == kind && status.command_override)
             && self
                 .model_requests
                 .request(kind, self.agent_checks.checking(kind))
@@ -740,7 +739,7 @@ impl Services {
 
     /// The agents to try when `kind` cannot work on the open project.
     fn fallback(&self, kind: AgentKind) -> Vec<AgentKind> {
-        fallback_chain(&self.config, &self.connected, kind, self.project_guarded)
+        fallback_chain(&self.config, kind, self.project_guarded)
     }
 
     /// Remembers whether the last run of `kind` ended signed out, for Sign in's `--login`.
@@ -851,7 +850,7 @@ impl Services {
             // watched files.
             let guarded = guarded_project(&ws, &path);
             let fallback = Config::load()
-                .map(|config| fallback_chain(&config, &config.agent.connected(), kind, guarded))
+                .map(|config| fallback_chain(&config, kind, guarded))
                 .unwrap_or_default();
             let done = match agent::run_with_fallback(
                 &ws,
@@ -2211,14 +2210,17 @@ mod tests {
         ));
 
         let mut config = Config::default();
-        config.agent.fallback = vec!["codex".into(), "hermes".into()];
-        // Hermes is written there by hand and was never connected, so it never takes a note.
-        let connected = [AgentKind::Claude, AgentKind::Codex];
-        let chain = |file: &Path| {
-            let guarded = guarded_project(&ws, file);
-            fallback_chain(&config, &connected, AgentKind::Claude, guarded)
+        for kind in [AgentKind::Hermes, AgentKind::Claude, AgentKind::Codex] {
+            config.connect_agent(kind);
+        }
+        let chain = |config: &Config, file: &Path| {
+            fallback_chain(config, AgentKind::Claude, guarded_project(&ws, file))
         };
-        assert_eq!(chain(&inside), [AgentKind::Codex]);
-        assert!(chain(&outside).is_empty());
+        let others = [AgentKind::Hermes, AgentKind::Codex];
+        assert_eq!(chain(&config, &inside), others);
+        assert!(chain(&config, &outside).is_empty());
+        // Nobody who cannot have a free hand stands in for one that has it.
+        config.agent.free_hand = true;
+        assert!(!chain(&config, &inside).contains(&AgentKind::Hermes));
     }
 }

@@ -19,7 +19,7 @@ use veecut_engine::{
 
 use super::{
     AgentKind, AgentStatus, Event, Services, agent,
-    agent_panel::{readiness_word, sign_in_flag},
+    agent_panel::{readiness_word, refused_word, sign_in_flag},
     egui, skills_window,
 };
 use crate::{
@@ -33,12 +33,15 @@ const ROW: f32 = 56.0;
 /// The mark at its left.
 const MARK: f32 = 28.0;
 /// The agents most people have or can have, before the ones behind More.
-const FIRST: [AgentKind; 4] = [
+const FIRST: [AgentKind; 5] = [
     AgentKind::OpenCode,
     AgentKind::Claude,
     AgentKind::Codex,
-    AgentKind::Gemini,
+    AgentKind::Antigravity,
+    AgentKind::Grok,
 ];
+/// How many of the providers that take a key show before More.
+const FIRST_KEYS: usize = 2;
 
 /// What a person knows an agent by, and what it takes, in a few words.
 fn known_as(kind: AgentKind) -> (&'static str, &'static str) {
@@ -48,9 +51,12 @@ fn known_as(kind: AgentKind) -> (&'static str, &'static str) {
         AgentKind::Gemini => ("Gemini", "With your Google account or a key"),
         AgentKind::OpenCode => ("OpenCode", "Free, no account"),
         AgentKind::Antigravity => ("Antigravity", "With your Google account, one model is free"),
+        AgentKind::Grok => ("Grok", "With your Grok account, a little is free"),
+        AgentKind::Qwen => ("Qwen Code", "With your Qwen plan or a key"),
         AgentKind::Hermes => ("Hermes", "With the model you chose there"),
         AgentKind::OhMyPi => ("oh-my-pi", "With the models you chose there"),
         AgentKind::Acp => ("Another agent", "One you installed on this computer"),
+        AgentKind::Key(_) => (kind.label(), "With a key, you pay for what you use"),
     }
 }
 
@@ -63,15 +69,18 @@ fn color_of(kind: AgentKind) -> egui::Color32 {
         AgentKind::Gemini => (0x6B, 0x9B, 0xF7),
         AgentKind::OpenCode => (0xD6, 0xD3, 0xCB),
         AgentKind::Antigravity => (0xF0, 0xB3, 0x4C),
+        AgentKind::Grok => (0xBF, 0xC7, 0xD5),
+        AgentKind::Qwen => (0x93, 0x85, 0xF5),
         AgentKind::Hermes => (0xC9, 0x8B, 0xE8),
         AgentKind::OhMyPi => (0xF0, 0x8F, 0xB4),
         AgentKind::Acp => (0xA2, 0xA2, 0xAF),
+        AgentKind::Key(_) => (0x7F, 0xC4, 0xD1),
     };
     egui::Color32::from_rgb(r, g, b)
 }
 
 /// One thing to connect.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Card {
     Agent(AgentKind),
     Higgsfield,
@@ -88,10 +97,27 @@ impl Card {
             name => AgentKind::from_name(name).map(Self::Agent),
         }
     }
+
+    /// For a card that takes a key: whose key it is, and the page that has it, as it reads and as
+    /// it is opened.
+    fn key_of(self) -> Option<(&'static str, &'static str, &'static str)> {
+        match self {
+            Self::Key(service) => {
+                let KeyAbout { label, site, .. } = service.about();
+                Some((label, site[0], site[1]))
+            }
+            Self::Agent(kind) => {
+                let page = kind.provider()?.page();
+                let reads = page.trim_start_matches("https://").trim_end_matches('/');
+                Some((kind.label(), reads, page))
+            }
+            Self::Higgsfield => None,
+        }
+    }
 }
 
 /// A service that needs only a key, kept in the workspace's `.env`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum KeyService {
     Pexels,
     Groq,
@@ -188,8 +214,8 @@ pub(super) struct Connections {
     /// The agents in the order their cards keep while the window is open, each with whether it is
     /// on this computer.
     agents: Vec<(AgentKind, bool)>,
-    /// The agents behind More show too.
-    all: bool,
+    /// The agents behind More show too, and the providers behind theirs.
+    all: [bool; 2],
     /// The card whose terms show.
     terms: Option<Card>,
     /// Scroll to this card once it is laid out.
@@ -201,7 +227,7 @@ pub(super) struct Connections {
     asked: HashSet<AgentKind>,
     /// The same for Higgsfield.
     pub(super) higgsfield_asked: bool,
-    keys: [KeyForm; 2],
+    keys: HashMap<Card, KeyForm>,
     anywhere: HashMap<AgentKind, Anywhere>,
     /// Groq came or went, so what turns speech into text did too.
     speech_changed: bool,
@@ -229,7 +255,7 @@ impl Connections {
     /// Shows the terms of `card`, or of none. A key check belongs to the terms it was started from.
     fn show_terms(&mut self, card: Option<Card>) {
         self.terms = card;
-        for form in &mut self.keys {
+        for form in self.keys.values_mut() {
             form.checking = None;
             form.problem = None;
         }
@@ -282,7 +308,13 @@ impl Services {
             )
         });
         let terms = card.filter(|&card| !self.uses(card));
-        self.connections.all = matches!(card, Some(Card::Agent(kind)) if !FIRST.contains(&kind));
+        self.connections.all = match card {
+            Some(Card::Agent(kind)) => {
+                let billed = kind.provider().is_some();
+                [!billed && !FIRST.contains(&kind), billed]
+            }
+            _ => [false; 2],
+        };
         self.connections.open = true;
         self.connections.drawn = None;
         self.connections.agents = agents;
@@ -358,19 +390,12 @@ impl Services {
             "The agent you connect gets your words, the text of the edit and frames from it.";
         ui.weak(leaves);
         let agents = self.connections.agents.iter().copied();
-        let (near, far): (Vec<_>, Vec<_>) =
-            agents.partition(|(kind, _)| FIRST.contains(kind) || self.uses(Card::Agent(*kind)));
-        for &(kind, installed) in &near {
-            self.agent_card(ui, kind, installed, ws);
-        }
-        if self.connections.all {
-            for &(kind, installed) in &far {
-                self.agent_card(ui, kind, installed, ws);
-            }
-        } else if !far.is_empty() {
-            let more = kit::quiet((Icon::CARET_DOWN.size(12.0), "More"));
-            self.connections.all = ui.add(more).clicked();
-        }
+        let (keys, own): (Vec<_>, Vec<_>) = agents.partition(|(kind, _)| kind.provider().is_some());
+        self.agent_cards(ui, 0, &own, |kind, _| FIRST.contains(&kind), ws);
+        ui.add_space(6.0);
+        ui.heading("With a key");
+        ui.weak("Pay a model provider for what you use. OpenCode does the work with it.");
+        self.agent_cards(ui, 1, &keys, |_, place| place < FIRST_KEYS, ws);
         ui.add_space(6.0);
         ui.heading("Services");
         self.higgsfield_card(ui);
@@ -379,6 +404,30 @@ impl Services {
         }
         ui.add_space(6.0);
         self.agent_skill_rows(ui)
+    }
+
+    /// The cards of `agents`: those in use and the `near` ones, by kind and place, then the rest
+    /// behind More.
+    fn agent_cards(
+        &mut self,
+        ui: &mut egui::Ui,
+        group: usize,
+        agents: &[(AgentKind, bool)],
+        near: impl Fn(AgentKind, usize) -> bool,
+        ws: &Workspace,
+    ) {
+        let mut hidden = false;
+        for (place, &(kind, installed)) in agents.iter().enumerate() {
+            if near(kind, place) || self.connections.all[group] || self.uses(Card::Agent(kind)) {
+                self.agent_card(ui, kind, installed, ws);
+            } else {
+                hidden = true;
+            }
+        }
+        if hidden {
+            let more = kit::quiet((Icon::CARET_DOWN.size(12.0), "More"));
+            self.connections.all[group] = ui.add(more).clicked();
+        }
     }
 
     fn agent_card(&mut self, ui: &mut egui::Ui, kind: AgentKind, installed: bool, ws: &Workspace) {
@@ -395,13 +444,18 @@ impl Services {
             _ if !used && kind == AgentKind::OpenCode => (takes, OK),
             _ if !used => (takes, TEXT_MUTED),
             None => ("Checking", TEXT_MUTED),
-            Some(_) if self.signed_out.contains(&kind) => ("Signed out", WARN),
+            Some(_) if self.signed_out.contains(&kind) => (refused_word(kind), WARN),
             Some(status) if status.can_run() && self.agent == Some(kind) => {
-                ("Connected, gets your requests", OK)
+                ("Connected, gets your requests first", OK)
             }
             Some(status) if status.can_run() => ("Connected", OK),
             Some(status) if kind == AgentKind::Acp && !status.command_override => {
                 ("Not set up", WARN)
+            }
+            Some(status)
+                if status.readiness == Readiness::SignedOut && kind.provider().is_some() =>
+            {
+                ("Needs a key", WARN)
             }
             Some(status) => (readiness_word(status.readiness), WARN),
         };
@@ -418,7 +472,7 @@ impl Services {
         if connected {
             let status = status.as_ref();
             let sign_in = status.and_then(|status| sign_in_flag(status, false));
-            if sign_in.is_some() {
+            if sign_in.is_some() && kind.provider().is_none() {
                 menu.push((Icon::USER, "Sign in", Act::SignIn, true));
             }
             if Everywhere::offers(kind) {
@@ -440,11 +494,11 @@ impl Services {
             if fine
                 && this.agent != Some(kind)
                 && ui
-                    .add_enabled(!this.agent_busy, egui::Button::new("Use this one"))
+                    .add_enabled(!this.agent_busy, egui::Button::new("Use first"))
                     .on_disabled_hover_text("Wait for this request to finish")
                     .clicked()
             {
-                this.send_notes_to(kind);
+                this.put_first(kind);
             }
         };
         let open = used && !fine || self.connections.anywhere.contains_key(&kind);
@@ -469,19 +523,30 @@ impl Services {
                      tools, with the rules you set in {name}."
                 )
             } else {
-                "Change this project through VeeCut. You can undo it. It cannot edit other files \
-                 or run other programs unless you turn on Free hand."
-                    .into()
+                let unless = if kind.free_hand() {
+                    " unless you turn on Free hand"
+                } else {
+                    ""
+                };
+                format!(
+                    "Change this project through VeeCut. You can undo it. It cannot edit other \
+                     files or run other programs{unless}."
+                )
             };
             let terms = [
                 ("Gets", gets.as_str()),
                 ("May", may.as_str()),
                 ("Cost", about.account),
             ];
-            if this.agree_ui(ui, card, name, &terms, |_, _| true) {
-                this.connections.show_terms(None);
-                this.connections.asked.insert(kind);
-                this.agent_checks.request(kind);
+            // A key that is there already was given in a terminal.
+            let needs_key = kind.provider().is_some_and(|provider| !provider.has_key());
+            let agreed = this.agree_ui(ui, card, name, &terms, |this, ui| {
+                !needs_key || this.key_field(ui, card)
+            });
+            if agreed && needs_key {
+                this.check_key(card);
+            } else if agreed {
+                this.start_agent_check(kind);
             }
         });
         match act {
@@ -497,6 +562,11 @@ impl Services {
                 }
             }
             Some(Act::Disconnect) => {
+                // The key was given to VeeCut, so it goes too.
+                if let Some(Err(error)) = kind.provider().map(|provider| provider.forget_key()) {
+                    self.notice = Some((format!("Could not remove the key: {error:#}"), true));
+                    return;
+                }
                 let gone = self.update_config("the change", |config| config.disconnect_agent(kind));
                 if gone {
                     self.forget_agent(kind);
@@ -504,6 +574,13 @@ impl Services {
             }
             None => {}
         }
+    }
+
+    /// The person agreed to the terms of `kind`: it is connected once its check passes.
+    fn start_agent_check(&mut self, kind: AgentKind) {
+        self.connections.show_terms(None);
+        self.connections.asked.insert(kind);
+        self.agent_checks.request(kind);
     }
 
     /// An agent the person agreed to use and that cannot run yet: what is wrong, with the way out.
@@ -519,8 +596,15 @@ impl Services {
         if let Some(status) = status {
             command = self.finding_ui(ui, status, signed_out);
         }
-        let sign_in = status.and_then(|status| sign_in_flag(status, signed_out));
+        let mut sign_in = status.and_then(|status| sign_in_flag(status, signed_out));
+        let card = Card::Agent(kind);
+        // A provider has no sign-in, only another key.
+        let new_key = kind.provider().is_some() && sign_in.take().is_some();
+        let ready = new_key && self.key_field(ui, card);
         ui.horizontal_wrapped(|ui| {
+            if new_key && ui.add_enabled(ready, kit::filled("Use this key")).clicked() {
+                self.check_key(card);
+            }
             if let Some(command) = command
                 && ui.button((Icon::COPY, "Copy command")).clicked()
             {
@@ -568,17 +652,27 @@ impl Services {
                     }
                     return None;
                 }
+                let what = match kind.provider() {
+                    Some(_) => format!("{label} works through OpenCode, which is"),
+                    None => format!("{label} is"),
+                };
                 ui.label(format!(
-                    "{label} is not on this computer. Run this in a terminal, then check again."
+                    "{what} not on this computer. Run this in a terminal, then check again."
                 ));
                 code(ui, hint);
                 return Some(hint);
             }
             Readiness::SignedOut => {
-                ui.label(format!("{label} is signed out."));
+                ui.label(match kind.provider() {
+                    Some(_) => format!("VeeCut has no {label} key."),
+                    None => format!("{label} is signed out."),
+                });
             }
             Readiness::Ready | Readiness::Unverified if signed_out => {
-                ui.label("Its last run was not signed in.");
+                ui.label(match kind.provider() {
+                    Some(_) => format!("{label} did not accept your key. Paste a new one."),
+                    None => "Its last run was not signed in.".into(),
+                });
             }
             Readiness::Ready | Readiness::Unverified => {
                 ui.weak(&status.detail);
@@ -604,10 +698,14 @@ impl Services {
         if !self.connections.asked.remove(&kind) {
             return;
         }
-        let first = self.agent.is_none();
         if self.update_config("the connection", |config| config.connect_agent(kind)) {
-            let notes = if first { " It gets your requests." } else { "" };
-            self.notice = Some((format!("Connected {}.{notes}", kind.label()), false));
+            let notes = match self.agent {
+                Some(first) if first != kind => {
+                    format!("It goes on when {} cannot.", first.label())
+                }
+                _ => "It gets your requests.".into(),
+            };
+            self.notice = Some((format!("Connected {}. {notes}", kind.label()), false));
         } else {
             self.forget_agent(kind);
         }
@@ -822,9 +920,9 @@ impl Services {
                 if !used {
                     let terms = [("Gets", about.gets), ("Cost", about.cost)];
                     if this.agree_ui(ui, card, about.label, &terms, |this, ui| {
-                        this.key_field(ui, service)
+                        this.key_field(ui, card)
                     }) {
-                        this.check_key(service);
+                        this.check_key(card);
                     }
                 } else if !service.given() {
                     ui.weak(format!(
@@ -847,28 +945,30 @@ impl Services {
         }
     }
 
-    /// Where to get a key, and the field for it. True when there is one to ask about.
-    fn key_field(&mut self, ui: &mut egui::Ui, service: KeyService) -> bool {
-        let about = service.about();
+    /// Where to get the key of `card`, and the field for it. True when there is one to ask about.
+    fn key_field(&mut self, ui: &mut egui::Ui, card: Card) -> bool {
+        let Some((label, reads, page)) = card.key_of() else {
+            return false;
+        };
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.label("Get a key at");
-            ui.hyperlink_to(about.site[0], about.site[1]);
+            ui.hyperlink_to(reads, page);
             ui.label("and paste it here.");
         });
-        let form = &mut self.connections.keys[service as usize];
+        let form = self.connections.keys.entry(card).or_default();
         let checking = form.checking.is_some();
         let field = ui.add_enabled(
             !checking,
             egui::TextEdit::singleline(&mut form.text)
                 .password(true)
-                .hint_text(format!("{} key", about.label))
+                .hint_text(format!("{label} key"))
                 .desired_width(f32::INFINITY),
         );
         if checking {
             ui.horizontal(|ui| {
                 crate::theme::busy(ui);
-                ui.label(format!("Asking {} about the key", about.label));
+                ui.label(format!("Asking {label} about the key"));
             });
         } else if let Some(problem) = &form.problem {
             kit::finding(ui, Tone::Warn, problem, |_| {});
@@ -876,20 +976,21 @@ impl Services {
         ui.small("Kept on this computer, never shared.");
         let ready = !checking && !form.text.trim().is_empty();
         if ready && field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-            self.check_key(service);
+            self.check_key(card);
         }
         ready
     }
 
-    /// Asks the service about the typed key, off the UI thread.
-    fn check_key(&mut self, service: KeyService) {
-        let about = service.about();
-        let form = &mut self.connections.keys[service as usize];
+    /// Asks the service or provider of `card` about the typed key, off the UI thread.
+    fn check_key(&mut self, card: Card) {
+        let Some((label, reads, _)) = card.key_of() else {
+            return;
+        };
+        let form = self.connections.keys.entry(card).or_default();
         let key = form.text.trim().to_owned();
         if !config::valid_key(&key) {
             form.problem = Some(format!(
-                "That does not look like a {} key. Copy it again from {}.",
-                about.label, about.site[0]
+                "That does not look like a {label} key. Copy it again from {reads}."
             ));
             return;
         }
@@ -897,34 +998,45 @@ impl Services {
         form.checking = Some(key.clone());
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let accepted = (about.check)(&key).map_err(|error| format!("{error:#}"));
-            let _ = tx.send(Event::Key(service, key, accepted));
+            let accepted = match card {
+                Card::Key(service) => (service.about().check)(&key),
+                Card::Agent(kind) => kind.provider().map_or(Ok(false), |it| it.check_key(&key)),
+                Card::Higgsfield => Ok(false),
+            };
+            let accepted = accepted.map_err(|error| format!("{error:#}"));
+            let _ = tx.send(Event::Key(card, key, accepted));
             crate::wake();
         });
     }
 
-    /// Saves a key its service accepted. An answer after Cancel, or about another key, changes
-    /// nothing.
+    /// Saves a key its service or provider accepted. An answer after Cancel, or about another key,
+    /// changes nothing.
     pub(super) fn key_checked(
         &mut self,
         root: &Path,
-        service: KeyService,
+        card: Card,
         key: &str,
         accepted: Result<bool, String>,
     ) {
-        let KeyAbout { label, site, .. } = service.about();
-        let form = &mut self.connections.keys[service as usize];
+        let Some((label, reads, _)) = card.key_of() else {
+            return;
+        };
+        let form = self.connections.keys.entry(card).or_default();
         if form.checking.as_deref() != Some(key) {
             return;
         }
         form.checking = None;
         let saved = match accepted {
-            Ok(true) => config::save_key(root, service.about().variable, key).map_err(|error| {
+            Ok(true) => match card {
+                Card::Agent(kind) => kind.provider().map_or(Ok(()), |it| it.save_key(key)),
+                Card::Key(service) => config::save_key(root, service.about().variable, key),
+                Card::Higgsfield => Ok(()),
+            }
+            .map_err(|error| {
                 format!("{label} accepted the key, but VeeCut could not save it: {error:#}")
             }),
             Ok(false) => Err(format!(
-                "{label} did not accept that key. Copy it again from {}.",
-                site[0]
+                "{label} did not accept that key. Copy it again from {reads}."
             )),
             Err(error) => Err(format!(
                 "Could not reach {label} ({error}). Check your internet connection, then try again."
@@ -933,9 +1045,18 @@ impl Services {
         match saved {
             Ok(()) => {
                 form.text.clear();
-                self.connections.show_terms(None);
-                self.key_changed(service);
-                self.notice = Some((format!("Connected {label}."), false));
+                match card {
+                    Card::Agent(kind) => {
+                        self.signed_out.remove(&kind);
+                        self.start_agent_check(kind);
+                    }
+                    Card::Key(service) => {
+                        self.connections.show_terms(None);
+                        self.key_changed(service);
+                        self.notice = Some((format!("Connected {label}."), false));
+                    }
+                    Card::Higgsfield => {}
+                }
             }
             Err(problem) => form.problem = Some(problem),
         }
@@ -1237,10 +1358,12 @@ pub(super) mod tests {
             "claude",
             "codex",
             "gemini",
+            "grok",
             "hermes",
             "higgsfield",
             "omp",
             "opencode",
+            "qwen",
             "veecut",
         ] {
             let program = programs.join(name);
@@ -1456,11 +1579,11 @@ esac
         window.connect(AgentKind::Codex);
         let both = [AgentKind::Claude, AgentKind::Codex];
         assert_eq!(saved().agent.connected(), both);
-        assert_eq!(saved().default_agent(), Some(AgentKind::Claude));
+        assert_eq!(saved().first_agent(false), Some(AgentKind::Claude));
         assert_eq!(started(), ["claude auth status", "codex login status"]);
 
-        window.click("Use this one");
-        assert_eq!(saved().default_agent(), Some(AgentKind::Codex));
+        window.click("Use first");
+        assert_eq!(saved().first_agent(false), Some(AgentKind::Codex));
         assert_eq!(window.services.agent, Some(AgentKind::Codex));
 
         // `veecut connect` in a terminal counts the next time the window opens.
@@ -1479,7 +1602,7 @@ esac
             window.services.open_connections(Some(Card::Agent(gone)));
             window.choose(known_as(gone).0, "Disconnect");
             assert_eq!(saved().agent.connected(), left);
-            assert_eq!(saved().default_agent(), left.first().copied());
+            assert_eq!(saved().first_agent(false), left.first().copied());
             assert_eq!(window.services.agents.len(), left.len());
         }
         assert_eq!(window.services.agent, None);
@@ -1526,6 +1649,66 @@ esac
     }
 
     #[test]
+    fn a_provider_is_connected_by_an_accepted_key_that_leaves_with_it() {
+        if !isolated(
+            module_path!(),
+            "a_provider_is_connected_by_an_accepted_key_that_leaves_with_it",
+        ) {
+            return;
+        }
+        let kind = AgentKind::from_name("deepseek").unwrap();
+        let card = Card::Agent(kind);
+        let mut window = Window::new();
+        let root = window.ws.root.clone();
+        window.connect(AgentKind::Claude);
+        window.services.open_connections(Some(card));
+        // Without a key there is nothing to agree to.
+        window.click("Cancel");
+        window.services.open_connections(Some(card));
+        for _ in 0..3 {
+            window.frame(vec![]);
+        }
+        let named = window.frame(vec![]);
+        assert!(!named.iter().any(|(name, _)| name == "Connect DeepSeek"));
+
+        let answer = |window: &mut Window, accepted| {
+            let form = window.services.connections.keys.entry(card).or_default();
+            form.checking = Some("sk-new".into());
+            window
+                .services
+                .key_checked(&root, card, "sk-new", Ok(accepted));
+        };
+        answer(&mut window, false);
+        let keys = home().join("agent-keys.env");
+        assert!(!keys.exists() && !window.services.uses(card));
+        answer(&mut window, true);
+        let start = Instant::now();
+        while !window.services.connected.contains(&kind) {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            window.frame(vec![]);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            fs::read_to_string(&keys).unwrap(),
+            "DEEPSEEK_API_KEY=sk-new\n"
+        );
+        assert!(
+            !fs::read_to_string(root.join(".env"))
+                .unwrap_or_default()
+                .contains("sk-new")
+        );
+        // It costs money, so it goes after the plan the person has.
+        assert_eq!(window.services.agent, Some(AgentKind::Claude));
+
+        // One that its provider no longer takes is asked for again.
+        window.services.ran(kind, true);
+        window.wait_for("DeepSeek did not accept your key. Paste a new one.");
+        window.choose("DeepSeek", "Disconnect");
+        assert!(!fs::read_to_string(&keys).unwrap().contains("sk-new"));
+        assert!(!window.services.connected.contains(&kind));
+    }
+
+    #[test]
     fn a_key_is_kept_once_its_service_accepts_it_until_disconnect() {
         if !isolated(
             module_path!(),
@@ -1542,10 +1725,12 @@ esac
             .services
             .open_connections(Some(Card::Key(KeyService::Pexels)));
         let mut answer = |asked: &str, about: &str, accepted| {
-            window.services.connections.keys[service as usize].checking = Some(asked.into());
+            let card = Card::Key(service);
+            let form = window.services.connections.keys.entry(card).or_default();
+            form.checking = Some(asked.into());
             window
                 .services
-                .key_checked(&root, service, about, Ok(accepted));
+                .key_checked(&root, card, about, Ok(accepted));
             service.usable()
         };
         assert!(!answer("px_new", "px_new", false), "a refused key");

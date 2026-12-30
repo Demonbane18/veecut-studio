@@ -9,7 +9,9 @@ mod decode;
 mod everywhere;
 mod free_hand;
 mod gemini;
+mod grok;
 mod hermes;
+mod keys;
 mod models;
 mod oh_my_pi;
 mod opencode;
@@ -17,6 +19,7 @@ mod picks;
 mod process;
 mod prompt;
 mod protocol;
+mod qwen;
 mod readiness;
 mod spec;
 
@@ -35,7 +38,10 @@ use crate::workspace::Workspace;
 
 pub use decode::{Output, PlanItem, PlanState, StepKind};
 pub use everywhere::{Commands, EntryState, Everywhere};
-pub use models::{EffortChoice, ModelChoice, ModelCost, efforts, known_models, models};
+pub use keys::{Provider, forget_keys};
+pub use models::{
+    EffortChoice, ModelChoice, ModelCost, efforts, known_models, lists_models, models,
+};
 use picks::Picks;
 pub use picks::names_it;
 pub(crate) use process::{Group, find_program, spawn_group};
@@ -47,19 +53,35 @@ pub use readiness::{AgentStatus, Readiness, detect, installed};
 pub use spec::About;
 use spec::Scope;
 
-/// A coding agent VeeCut can drive.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// A coding agent VeeCut can drive. Written everywhere as its [`AgentKind::name`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AgentKind {
     OpenCode,
     Claude,
     Codex,
     Antigravity,
     Gemini,
+    Grok,
+    Qwen,
     Hermes,
-    #[serde(rename = "omp", alias = "oh-my-pi")]
     OhMyPi,
     Acp,
+    /// OpenCode on the models of a provider the person has a key for.
+    Key(Provider),
+}
+
+impl Serialize for AgentKind {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for AgentKind {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(from)?;
+        Self::from_name(&name)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown agent {name:?}")))
+    }
 }
 
 /// Stands for the prompt in agent commands, including overrides in config.toml.
@@ -220,16 +242,32 @@ impl Usage {
 }
 
 impl AgentKind {
-    pub const ALL: [AgentKind; 8] = [
-        AgentKind::OpenCode,
-        AgentKind::Claude,
-        AgentKind::Codex,
-        AgentKind::Antigravity,
-        AgentKind::Gemini,
-        AgentKind::Hermes,
-        AgentKind::OhMyPi,
-        AgentKind::Acp,
-    ];
+    pub const ALL: [AgentKind; 10 + keys::COUNT] = {
+        let mut all = [AgentKind::OpenCode; 10 + keys::COUNT];
+        all[1] = AgentKind::Claude;
+        all[2] = AgentKind::Codex;
+        all[3] = AgentKind::Antigravity;
+        all[4] = AgentKind::Gemini;
+        all[5] = AgentKind::Grok;
+        all[6] = AgentKind::Qwen;
+        all[7] = AgentKind::Hermes;
+        all[8] = AgentKind::OhMyPi;
+        all[9] = AgentKind::Acp;
+        let mut place = 0;
+        while place < keys::COUNT {
+            all[10 + place] = AgentKind::Key(Provider::at(place));
+            place += 1;
+        }
+        all
+    };
+
+    /// The provider whose key it works with, for one that bills every request to a key.
+    pub fn provider(self) -> Option<Provider> {
+        match self {
+            Self::Key(provider) => Some(provider),
+            _ => None,
+        }
+    }
 
     fn spec(self) -> &'static spec::Spec {
         match self {
@@ -238,9 +276,12 @@ impl AgentKind {
             Self::Codex => &codex::SPEC,
             Self::Antigravity => &antigravity::SPEC,
             Self::Gemini => &gemini::SPEC,
+            Self::Grok => &grok::SPEC,
+            Self::Qwen => &qwen::SPEC,
             Self::Hermes => &hermes::SPEC,
             Self::OhMyPi => &oh_my_pi::SPEC,
             Self::Acp => &acp::SPEC,
+            Self::Key(provider) => provider.spec(),
         }
     }
 
@@ -306,7 +347,7 @@ impl AgentKind {
 
     /// Per-run environment for the agent's default command. Sign-in remains untouched.
     fn lean_env(self, scope: &Scope) -> Vec<(&'static str, String)> {
-        (self.spec().env)(scope)
+        (self.spec().env)(self, scope)
     }
 }
 
@@ -343,6 +384,8 @@ pub enum FailureKind {
     Limit,
     /// The chosen model is not available to it.
     ModelUnavailable,
+    /// The provider of its model answered with an error that has no kind of its own.
+    Refused,
 }
 
 /// A run that ended because the agent itself was unusable. Travels inside `anyhow::Error`;
@@ -369,14 +412,16 @@ impl Unavailable {
 
     /// `program`, which runs `agent`, is not on this computer.
     fn not_installed(agent: AgentKind, program: &str) -> Self {
+        let label = agent.label();
+        let what = match agent {
+            AgentKind::Key(_) => format!("{label} runs through OpenCode ({program}), which"),
+            _ => format!("{label} ({program})"),
+        };
+        let hint = agent.install_hint();
         Self::new(
             agent,
             FailureKind::NotInstalled,
-            format!(
-                "{} ({program}) is not installed. Install it with: {}",
-                agent.label(),
-                agent.install_hint()
-            ),
+            format!("{what} is not installed. Install it with: {hint}"),
         )
     }
 
@@ -386,6 +431,10 @@ impl Unavailable {
         let label = agent.label();
         let mut message = match kind {
             FailureKind::NotInstalled => return Self::not_installed(agent, agent.program()),
+            FailureKind::SignedOut if agent.provider().is_some() => format!(
+                "{label} did not accept your key. Give VeeCut a new one with `{}`.",
+                agent.sign_in_command()
+            ),
             FailureKind::SignedOut if agent.spec().protocol == Protocol::Acp => {
                 if agent == AgentKind::Acp {
                     format!(
@@ -401,6 +450,15 @@ impl Unavailable {
             FailureKind::SignedOut => format!(
                 "{label} is not signed in, or its saved sign-in was rejected. Run `veecut connect {} --login`.",
                 agent.name()
+            ),
+            FailureKind::Limit if agent.provider().is_some() => format!(
+                "Your {label} key has reached a limit or has no money left on it. Use another agent, or add money at {label}."
+            ),
+            FailureKind::Refused if agent.provider().is_some() => format!(
+                "{label} refused the request. Look at your balance and limits there, or use another agent."
+            ),
+            FailureKind::Refused => format!(
+                "The provider of {label}'s model refused the request. Try again, or use another agent."
             ),
             FailureKind::Limit => format!(
                 "{label} has hit a usage or rate limit. Use another agent or wait for the limit to reset."
@@ -579,6 +637,11 @@ pub fn run(
     if request.free_hand {
         free_hand::check(kind, custom.is_some())?;
     }
+    match kind {
+        AgentKind::Qwen if custom.is_none() => qwen::check(&ws.root)?,
+        AgentKind::Key(provider) if !provider.has_key() => return Err(provider.no_key().into()),
+        _ => {}
+    }
     let project = request.folder();
     // Without a named project the agent works on the one that was changed last.
     let latest = match project {
@@ -590,6 +653,11 @@ pub fn run(
     let mut prompt = picks.briefing(ws, request.free_hand);
     if request.free_hand {
         prompt.push_str(&free_hand::briefing(project.as_deref()));
+    }
+    // Neither has a shell here, and Grok reads AGENTS.md by itself only in a folder it was told to
+    // trust.
+    if custom.is_none() && matches!(kind, AgentKind::Grok | AgentKind::Qwen) {
+        prompt.push_str("Read AGENTS.md in this folder first and follow it. You have no shell: where it or a skill names a `veecut` command, call VeeCut's tool for it.\n");
     }
     if !prompt.is_empty() {
         prompt.push('\n');
@@ -628,6 +696,7 @@ pub fn run(
             .map(|dir| (AGENT_PROJECT_ENV, dir.to_string_lossy().into_owned())),
     );
     let mut args = argv.split_off(1);
+    let cli = program.clone();
     if request.free_hand {
         env.extend(free_hand::env());
         (program, args) = free_hand::lock(ws, kind, project.as_deref(), &program, args)?;
@@ -638,7 +707,7 @@ pub fn run(
         root: &ws.root,
         env: &env,
     };
-    let outcome = if format == Protocol::Acp {
+    let mut outcome = if format == Protocol::Acp {
         let veecut = find_program("veecut")
             .context("VeeCut's MCP server is missing. Put the veecut program on PATH.")?;
         let root = real_path(&ws.root)?;
@@ -647,7 +716,12 @@ pub fn run(
         decoder.common.agent = Some(kind);
         decoder.common.model = model.map(str::to_owned);
         let mut setup = match kind {
-            AgentKind::OpenCode if custom.is_none() => opencode::setup(selection),
+            _ if custom.is_some() => Setup::default(),
+            AgentKind::OpenCode | AgentKind::Key(_) => opencode::setup(kind, selection, &cli)?,
+            AgentKind::Grok | AgentKind::Qwen => Setup {
+                model: spec::chosen(selection).0.map(str::to_owned),
+                ..Setup::default()
+            },
             _ => Setup::default(),
         };
         setup.project = project;
@@ -657,6 +731,14 @@ pub fn run(
     } else {
         drive(&spawn, stop, format, model, Some(kind), on_output)
     };
+    // OpenCode does not say why a provider refused. The provider itself knows about the key.
+    if let AgentKind::Key(provider) = kind
+        && unavailable(&outcome).is_some_and(|failure| failure.kind == FailureKind::Refused)
+        && provider.refuses_saved_key()
+    {
+        let said = "the key is not valid";
+        outcome = Err(Unavailable::reported(kind, FailureKind::SignedOut, None, said).into());
+    }
     match (leash, &outcome) {
         (leash, Ok(Outcome::Finished(_))) => leash.into_iter().for_each(Leash::finish),
         // The first cut it was making ends with it, in a moment.
@@ -971,6 +1053,9 @@ fn project_changed(failure: Unavailable) -> Unavailable {
 /// know how that command signs in) or when stdin is not a terminal. Never installs anything.
 /// Finds and starts the CLI the way [`run`] does, npm shims included.
 pub fn sign_in(kind: AgentKind) -> Result<ExitStatus> {
+    if kind.provider().is_some() {
+        anyhow::bail!("{} takes a key and has no sign-in.", kind.label());
+    }
     if kind.sign_in_command().is_empty() {
         anyhow::bail!(
             "{} has no built-in sign-in command. Configure its ACP command in {}, then sign in with that CLI's own command.",
@@ -1428,6 +1513,9 @@ mod output_tests {
         assert!(codex.contains(r#"-c web_search="disabled""#));
         // An unknown feature must not end the run, as `--disable` would.
         assert!(!codex.contains("--disable"));
+
+        let grok = argv(AgentKind::Grok, None, None).join(" ");
+        assert!(grok.contains("--permission-mode default") && grok.contains("--deny Bash"));
     }
 
     #[test]
@@ -1839,8 +1927,13 @@ mod output_tests {
             if kind == AgentKind::Acp {
                 continue;
             }
+            // A key goes to VeeCut itself.
+            let expected = match kind.provider() {
+                Some(_) => "veecut",
+                None => kind.program(),
+            };
             let program = kind.sign_in_command().split_whitespace().next();
-            assert_eq!(program, Some(kind.program()), "{kind:?}");
+            assert_eq!(program, Some(expected), "{kind:?}");
         }
     }
 

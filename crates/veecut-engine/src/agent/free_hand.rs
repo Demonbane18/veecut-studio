@@ -81,7 +81,8 @@ const LAUNCHERS: [&str; 7] = [
 impl AgentKind {
     /// Whether VeeCut can give this agent a free hand here.
     // ponytail: Hermes works in a service of its own, outside the lock, and the others are not
-    // checked with it; each takes its state folders in `own_files` and a real run.
+    // checked with it; each takes its state folders in `own_files` and a real run. A provider with
+    // a key would run it beside programs that can read the key.
     pub fn free_hand(self) -> bool {
         cfg!(target_os = "macos")
             && matches!(
@@ -280,7 +281,7 @@ pub(super) fn lock(
     let secret: Vec<PathBuf> = SECRET
         .iter()
         .map(|name| home.join(name))
-        .chain([root.join(".env")])
+        .chain([root.join(".env"), config::agent_keys_path()])
         .collect();
 
     let mut params = Vec::new();

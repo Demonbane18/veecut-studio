@@ -3,14 +3,14 @@
 //! to it; until then VeeCut starts none, not even to check it. It never installs anything or loads
 //! the workspace `.env`.
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write as _};
 use std::path::Path;
 use std::process::Stdio;
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use serde_json::{Value, json};
-use veecut_engine::agent::{self, AgentKind, AgentStatus, Readiness};
+use veecut_engine::agent::{self, AgentKind, AgentStatus, Provider, Readiness};
 use veecut_engine::config::Config;
 use veecut_engine::generate::{Higgsfield, Readiness as HiggsfieldReadiness};
 use veecut_engine::workspace::{Workspace, harness};
@@ -19,10 +19,13 @@ use crate::commands::{Out, agent_kind, agent_line, refuse_in_agent_run};
 
 #[derive(Args)]
 pub struct ConnectArgs {
-    /// higgsfield, opencode, claude, codex, antigravity, gemini, hermes, omp, or acp for another
-    /// ACP agent set in config.toml. Without it, the status of what is connected.
+    /// higgsfield, opencode, claude, codex, antigravity, gemini, grok, qwen, hermes, omp, or acp for
+    /// another ACP agent set in config.toml. With a key of yours: deepseek, openrouter, openai,
+    /// anthropic, google, xai, mistral, kimi, glm or alibaba. Without it, the status of what is
+    /// connected.
     pub agent: Option<String>,
-    /// Run sign-in even when it looks signed in (an expired sign-in, another account).
+    /// Run sign-in even when it looks signed in (an expired sign-in, another account), or give
+    /// another key.
     #[arg(long, requires = "agent")]
     pub login: bool,
 }
@@ -47,11 +50,25 @@ pub fn connect(args: ConnectArgs, json: bool, workspace: Option<&Path>) -> Resul
         return connect_higgsfield(args.login, json);
     }
     let kind = agent_kind(name)?;
+    if let Some(provider) = kind.provider()
+        && !json
+        && (args.login || !provider.has_key())
+    {
+        take_key(kind, provider)?;
+    }
     let status = check(kind);
     if json {
         return Ok(report(std::slice::from_ref(&status), &wiring));
     }
     let line = agent_line(&status);
+    if kind.provider().is_some() {
+        let text = format!(
+            "{line}\n{}\nTo use another key: veecut connect {} --login",
+            kind.check_covers(),
+            kind.name()
+        );
+        return done(&status, text, &wiring);
+    }
     if status.command_override {
         // A custom command signs in its own way; VeeCut only knows its configuration.
         if args.login {
@@ -104,7 +121,53 @@ pub fn connect(args: ConnectArgs, json: bool, workspace: Option<&Path>) -> Resul
     done(&after, text, &wiring)
 }
 
-/// `veecut disconnect NAME`: VeeCut stops using the agent, or Higgsfield. Its sign-in stays its own.
+/// Asks for a key, lets its provider say whether it is good, and keeps it.
+fn take_key(kind: AgentKind, provider: Provider) -> Result<()> {
+    let label = kind.label();
+    let stdin = std::io::stdin();
+    let asks = stdin.is_terminal();
+    if asks {
+        eprintln!("{}", kind.about().account);
+        eprintln!("Get a key at {}", provider.page());
+        eprint!("Paste your {label} key and press Enter: ");
+        let _ = std::io::stderr().flush();
+        echo(false);
+    }
+    let mut key = String::new();
+    let read = stdin.read_line(&mut key);
+    if asks {
+        echo(true);
+        eprintln!();
+    }
+    read.context("reading the key")?;
+    let key = key.trim();
+    if key.is_empty() {
+        bail!(
+            "No key given. Run `veecut connect {}` in a terminal and paste it there.",
+            kind.name()
+        );
+    }
+    if !provider.check_key(key)? {
+        bail!(
+            "{label} did not accept that key. Copy it again from {}",
+            provider.page()
+        );
+    }
+    provider.save_key(key)
+}
+
+/// Whether the terminal shows what is typed.
+/// ponytail: Windows has no `stty`, so there the key shows; switch it off with SetConsoleMode if
+/// people paste keys there instead of in Studio.
+fn echo(on: bool) {
+    if cfg!(unix) {
+        let mode = if on { "echo" } else { "-echo" };
+        let _ = std::process::Command::new("stty").arg(mode).status();
+    }
+}
+
+/// `veecut disconnect NAME`: VeeCut stops using the agent, or Higgsfield. Its sign-in stays its own;
+/// a key was given to VeeCut, so it goes.
 pub fn disconnect(name: &str) -> Result<Out> {
     refuse_in_agent_run(
         "disconnect",
@@ -125,7 +188,11 @@ pub fn disconnect(name: &str) -> Result<Out> {
         ));
     }
     let kind = agent_kind(name)?;
-    if !config.agent.connected().contains(&kind) {
+    let had_key = kind.provider().is_some_and(Provider::has_key);
+    if let Some(provider) = kind.provider() {
+        provider.forget_key()?;
+    }
+    if !config.agent.connected().contains(&kind) && !had_key {
         return Ok(Out::new(
             format!("{} is not connected.", kind.label()),
             json!({ "agent": kind.name(), "connected": false }),
@@ -133,18 +200,27 @@ pub fn disconnect(name: &str) -> Result<Out> {
     }
     config.disconnect_agent(kind);
     config.save()?;
-    let mut text = format!(
-        "Disconnected {}. VeeCut no longer checks or starts it. You stay signed in to {} itself.",
-        kind.label(),
-        kind.label()
-    );
-    if let Some(next) = config.default_agent() {
-        text.push_str(&format!("\nNotes now go to {}.", next.label()));
+    let label = kind.label();
+    let mut text = if had_key {
+        format!("Disconnected {label} and removed your key from this computer.")
+    } else {
+        format!(
+            "Disconnected {label}. VeeCut no longer checks or starts it. You stay signed in to {label} itself."
+        )
+    };
+    let next = first(&config);
+    if let Some(next) = next {
+        text.push_str(&format!("\nRequests now go to {} first.", next.label()));
     }
     Ok(Out::new(
         text,
-        json!({ "agent": kind.name(), "connected": false, "default": config.default_agent().map(AgentKind::name) }),
+        json!({ "agent": kind.name(), "connected": false, "default": next.map(AgentKind::name) }),
     ))
+}
+
+/// The agent that gets a request first.
+fn first(config: &Config) -> Option<AgentKind> {
+    config.first_agent(config.agent.free_hand)
 }
 
 /// One agent's readiness.
@@ -157,13 +233,16 @@ fn check(kind: AgentKind) -> AgentStatus {
 fn done(status: &AgentStatus, mut text: String, wiring: &[harness::Wiring]) -> Result<Out> {
     if status.can_run() {
         let mut config = Config::load()?;
-        let first = config.default_agent().is_none();
         config.connect_agent(status.kind);
         config.save()?;
         text.push_str(&format!("\nConnected {}.", status.kind.label()));
-        if first {
-            text.push_str(" Your notes go to it.");
-        }
+        text.push_str(&match first(&config) {
+            Some(first) if first != status.kind => format!(
+                " Requests go to {} first, and to this one when it cannot work.",
+                first.label()
+            ),
+            _ => " It gets your requests.".into(),
+        });
     }
     if !wiring.is_empty() {
         text.push('\n');
@@ -209,30 +288,31 @@ fn report(statuses: &[AgentStatus], wiring: &[harness::Wiring]) -> Out {
     )
 }
 
-/// Names the agents that are not connected, and which of them are on this computer. Looking for a
-/// program starts nothing.
+/// Names the agents that are not connected, and which of them are on this computer; then the
+/// providers that only need a key. Looking for a program starts nothing.
 fn append_available(out: &mut Out, config: &Config) {
     let connected = config.agent.connected();
     let others: Vec<AgentKind> = AgentKind::ALL
         .into_iter()
         .filter(|kind| !connected.contains(kind))
         .collect();
-    let names: Vec<String> = others
-        .iter()
-        .map(|&kind| {
-            let installed = agent::installed(kind, config);
-            format!(
-                "{}{}",
-                kind.name(),
-                if installed { " (installed)" } else { "" }
-            )
-        })
-        .collect();
-    if !names.is_empty() {
-        out.text
-            .push_str(&format!("\nNot connected: {}", names.join(", ")));
+    let (mut names, mut keys) = (Vec::new(), Vec::new());
+    for &kind in &others {
+        if kind.provider().is_some() {
+            keys.push(kind.name().to_owned());
+        } else if agent::installed(kind, config) {
+            names.push(format!("{} (installed)", kind.name()));
+        } else {
+            names.push(kind.name().to_owned());
+        }
     }
-    out.json["default"] = json!(config.default_agent().map(AgentKind::name));
+    for (what, names) in [("Not connected", names), ("With a key of yours", keys)] {
+        if !names.is_empty() {
+            out.text
+                .push_str(&format!("\n{what}: {}", names.join(", ")));
+        }
+    }
+    out.json["default"] = json!(first(config).map(AgentKind::name));
     out.json["not_connected"] = others
         .iter()
         .map(|&kind| {

@@ -102,7 +102,7 @@ fn prepare(argv: &mut Vec<String>, _: &Scope) {
 }
 
 /// Lists models, which needs a sign-in, and reads the saved settings.
-fn probe(program: &Path, _: &Config) -> AgentStatus {
+fn probe(_: AgentKind, program: &Path, _: &Config) -> AgentStatus {
     let settings = dirs::home_dir().map(|home| home.join(ANTIGRAVITY_SETTINGS));
     status(check_models(program), settings.as_deref())
 }
@@ -241,7 +241,7 @@ fn model_choice(id: &str, label: &str) -> ModelChoice {
 }
 
 /// The models `agy models` lists, the free default first.
-fn discover_models() -> Result<Vec<ModelChoice>> {
+fn discover_models(_: AgentKind) -> Result<Vec<ModelChoice>> {
     let program = find_program(SPEC.program).ok_or_else(|| anyhow!(install_hint()))?;
     let output = check_models(&program)?;
     if signed_out(&output.stdout) || signed_out(&output.stderr) {

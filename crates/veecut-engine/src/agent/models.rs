@@ -54,7 +54,7 @@ pub struct EffortChoice {
 }
 
 /// Models VeeCut knows for `kind`, best starting point first. Instant and offline; for live
-/// Codex, OpenCode and Antigravity lists, use [`models`].
+/// lists, use [`models`].
 pub fn known_models(kind: AgentKind) -> Vec<ModelChoice> {
     let spec = kind.spec();
     spec.models
@@ -63,11 +63,16 @@ pub fn known_models(kind: AgentKind) -> Vec<ModelChoice> {
         .collect()
 }
 
-/// CLI model discovery for Codex, OpenCode and Antigravity, built-in lists for the rest. Runs the
+/// Whether `kind`'s own program can say which models there are, so [`models`] is worth asking.
+pub fn lists_models(kind: AgentKind) -> bool {
+    kind.spec().discover_models.is_some()
+}
+
+/// The models the CLI lists where [`lists_models`] says it can, built-in lists for the rest. Runs the
 /// CLI for up to 15 seconds, so call it off the UI thread; use [`known_models`] on error.
 pub fn models(kind: AgentKind) -> Result<Vec<ModelChoice>> {
     match kind.spec().discover_models {
-        Some(discover) => discover(),
+        Some(discover) => discover(kind),
         None => Ok(known_models(kind)),
     }
 }
@@ -115,8 +120,16 @@ mod tests {
             efforts(kind, model).iter().map(|e| e.id).collect()
         };
         for kind in AgentKind::ALL {
-            // These have no built-in list; their models are the user's own.
-            let none = matches!(kind, AgentKind::Hermes | AgentKind::OhMyPi | AgentKind::Acp);
+            // These have no built-in list; their models are the user's own, or change too often.
+            let none = matches!(
+                kind,
+                AgentKind::Hermes
+                    | AgentKind::OhMyPi
+                    | AgentKind::Acp
+                    | AgentKind::Grok
+                    | AgentKind::Qwen
+                    | AgentKind::Key(_)
+            );
             assert_eq!(known_models(kind).is_empty(), none, "{kind:?}");
         }
         assert_eq!(ids(AgentKind::Gemini, None), Vec::<&str>::new());

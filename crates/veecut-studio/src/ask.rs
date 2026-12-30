@@ -800,7 +800,7 @@ impl Studio {
         };
         let name = match self.reader() {
             Some(Reader::VeeCut) => "This computer",
-            _ => kind.label(),
+            _ => self.services.taker().unwrap_or(kind).label(),
         };
         let caret = Icon::CARET_DOWN.size(12.0);
         let who = ui.add(kit::quiet((name, caret)));

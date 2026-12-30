@@ -646,8 +646,9 @@ pub struct AgentArgs {
     /// What to ask the agent. Not needed with --models.
     #[arg(required_unless_present = "models")]
     pub prompt: Option<String>,
-    /// opencode (default), claude, codex, antigravity, gemini, omp, or acp for another ACP agent
-    /// set in config.toml.
+    /// opencode, claude, codex, antigravity, gemini, grok, qwen, hermes, omp, acp for another ACP
+    /// agent set in config.toml, or a provider you gave a key for, such as deepseek. Without it,
+    /// the first connected agent that can work.
     #[arg(long = "with")]
     #[serde(rename = "with")]
     pub with: Option<String>,
@@ -659,10 +660,11 @@ pub struct AgentArgs {
     /// Effort for this run: see --models, or `default` for the agent's own effort.
     #[arg(long)]
     pub effort: Option<String>,
-    /// List the models and efforts known for the agent (all agents without --with), then stop.
+    /// List the models and efforts known for the agent (without --with, for every connected one),
+    /// then stop.
     #[arg(long)]
     pub models: bool,
-    /// Run only this agent, even when config.toml lists agents to try next (`[agent] fallback`).
+    /// Run only this agent: no other connected one goes on when it cannot work.
     #[arg(long)]
     pub no_fallback: bool,
     /// Let the agent design by itself: write files in the project's free-hand/ folder and run
@@ -3045,9 +3047,10 @@ impl Ctx {
         }
         refuse_in_agent_run("agent", std::env::var_os(agent::AGENT_RUN_ENV).as_deref())?;
         let config = Config::load()?;
+        let free_hand = args.free_hand || config.agent.free_hand;
         let kind = match agent_named(&args)? {
             Some(kind) => kind,
-            None => config.default_agent().ok_or_else(|| {
+            None => config.first_agent(free_hand).ok_or_else(|| {
                 let names = AgentKind::ALL.map(AgentKind::name).join(", ");
                 anyhow!(
                     "no agent is connected yet. Connect one with `veecut connect <agent>`, or name one for this run with --with. Choices: {names}"
@@ -3071,7 +3074,7 @@ impl Ctx {
             prompt: scoped.as_deref().unwrap_or(prompt),
             words: prompt,
             project: project.as_deref(),
-            free_hand: args.free_hand || config.agent.free_hand,
+            free_hand,
             skills: &args.skills,
         };
         let saved = config.agent_selection(kind);
@@ -4151,8 +4154,16 @@ fn agent_named(args: &AgentArgs) -> Result<Option<AgentKind>> {
 }
 
 fn agent_models_for(args: &AgentArgs) -> Result<Out> {
-    let kinds = agent_named(args)?.map_or(AgentKind::ALL.to_vec(), |kind| vec![kind]);
-    agent_models(&kinds)
+    if let Some(kind) = agent_named(args)? {
+        return agent_models(&[kind]);
+    }
+    let connected = Config::load()?.agent.connected();
+    if !connected.is_empty() {
+        return agent_models(&connected);
+    }
+    let mut all = AgentKind::ALL.to_vec();
+    all.retain(|kind| kind.provider().is_none());
+    agent_models(&all)
 }
 
 /// Built-in or live models, and the efforts for each agent.

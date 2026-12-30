@@ -59,7 +59,7 @@ fn argv(_: &Selection) -> Vec<String> {
 /// Its ACP support is a separate part of the installation.
 const ADD_ACP: &str = "Add Hermes' ACP support: cd ~/.hermes/hermes-agent && python -c \"import pm; pm.sync_venv(['acp'], explicit=True)\"";
 
-fn probe(program: &Path, _: &Config) -> AgentStatus {
+fn probe(_: AgentKind, program: &Path, _: &Config) -> AgentStatus {
     let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let args = ["acp", "--check"].map(String::from);
     // Hermes is a Python program that can take some seconds to start the first time.
@@ -90,7 +90,7 @@ fn status(output: Result<&CheckOutput, &anyhow::Error>) -> AgentStatus {
     }
 }
 
-fn model_choice(id: &str, note: &str) -> ModelChoice {
+pub(super) fn model_choice(id: &str, note: &str) -> ModelChoice {
     ModelChoice {
         id: id.into(),
         name: model_name(id),
@@ -100,7 +100,7 @@ fn model_choice(id: &str, note: &str) -> ModelChoice {
     }
 }
 
-fn efforts(_: Option<&str>) -> Vec<EffortChoice> {
+pub(super) fn efforts(_: Option<&str>) -> Vec<EffortChoice> {
     Vec::new()
 }
 

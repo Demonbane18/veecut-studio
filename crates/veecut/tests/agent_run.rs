@@ -100,6 +100,99 @@ fn refused(out: &Output, why: &str) {
     assert!(stderr.contains(why), "{stderr}");
 }
 
+/// The first connected agent is missing, so the provider with a key goes on: through OpenCode, on
+/// that provider alone. Its key reaches OpenCode and no program that VeeCut starts for the agent.
+#[cfg(unix)]
+#[test]
+fn a_key_works_for_its_own_provider_when_no_other_agent_can() {
+    use std::os::unix::fs::PermissionsExt;
+    let (temp, root) = setup();
+    let programs = temp.path().join("programs");
+    std::fs::create_dir(&programs).unwrap();
+    let program = |path: &Path, script: &str| {
+        std::fs::write(path, script).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    program(
+        &programs.join("opencode"),
+        r#"#!/bin/sh
+if [ "$1" = models ]; then exec cat "$0.models"; fi
+printf '%s\n' "$DEEPSEEK_API_KEY" "$OPENCODE_CONFIG_CONTENT" > "$0.started"
+models='"configOptions":[{"id":"model","category":"model","options":[{"value":"deepseek/deepseek-v4-pro"},{"value":"deepseek/deepseek-flash"}],"currentValue"'
+id=0
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.asked"
+  id=$((id + 1))
+  case "$line" in
+    *'"initialize"'*) answer='"protocolVersion":1' ;;
+    *'"session/new"'*) answer='"sessionId":"s1",'"$models"':"deepseek/deepseek-v4-pro"}]' ;;
+    *'"session/set_config_option"'*) answer="$models"':"deepseek/deepseek-flash"}]' ;;
+    *)
+      veecut generate picture --prompt "a paper boat" --cost > /dev/null 2>&1
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"It is shorter."}}}}'
+      answer='"stopReason":"end_turn"' ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":{%s}}\n' "$id" "$answer"
+done
+"#,
+    );
+    std::fs::write(
+        programs.join("opencode.models"),
+        include_str!("../../veecut-engine/src/agent/testdata/opencode-models.txt"),
+    )
+    .unwrap();
+    program(
+        &temp.path().join("higgsfield"),
+        "#!/bin/sh\necho \"${DEEPSEEK_API_KEY:-no key}\" >> \"$0.key\"\nexit 1\n",
+    );
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_veecut"), programs.join("veecut")).unwrap();
+    std::fs::write(
+        temp.path().join("home/config.toml"),
+        "[skills]\nauto_sync_hours = 0\n[agent]\nclaude = [\"no-such-program\"]\nconnected = [\"claude\", \"deepseek\"]\n[higgsfield]\nconnected = true\n",
+    )
+    .unwrap();
+    let run = || {
+        let mut veecut = command(&root);
+        veecut
+            .args(["agent", "make it shorter"])
+            .stdin(Stdio::null())
+            .env("PATH", format!("{}:/usr/bin:/bin", programs.display()));
+        veecut.output().unwrap()
+    };
+
+    // Without a key nothing starts.
+    let out = run();
+    refused(&out, "DeepSeek has no key");
+    assert!(!programs.join("opencode.started").exists());
+
+    std::fs::write(
+        temp.path().join("home/agent-keys.env"),
+        "OPENAI_API_KEY=sk-other\nDEEPSEEK_API_KEY=sk-deep\n",
+    )
+    .unwrap();
+    let out = run();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("Continuing with DeepSeek"), "{said}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("It is shorter."));
+    let started = std::fs::read_to_string(programs.join("opencode.started")).unwrap();
+    let (key, settings) = started.split_once('\n').unwrap();
+    assert_eq!(key, "sk-deep");
+    let settings: Value = serde_json::from_str(settings).unwrap();
+    assert_eq!(settings["enabled_providers"], json!(["deepseek"]));
+    assert!(!started.contains("sk-other"));
+    let asked = std::fs::read_to_string(programs.join("opencode.asked")).unwrap();
+    assert!(
+        asked.contains(r#""value":"deepseek/deepseek-flash""#),
+        "{asked}"
+    );
+    let seen = std::fs::read_to_string(temp.path().join("higgsfield.key")).unwrap();
+    assert!(
+        !seen.is_empty() && seen.lines().all(|line| line == "no key"),
+        "{seen}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn an_agent_uses_higgsfield_once_connected_and_spends_only_when_the_user_lets_it() {

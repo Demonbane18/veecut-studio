@@ -51,7 +51,14 @@ pub enum EntryState {
 impl Everywhere {
     /// Whether VeeCut has a verified way for `kind`, so [`Everywhere::plan`] gives one.
     pub fn offers(kind: AgentKind) -> bool {
-        !matches!(kind, AgentKind::Gemini | AgentKind::OhMyPi | AgentKind::Acp)
+        matches!(
+            kind,
+            AgentKind::OpenCode
+                | AgentKind::Claude
+                | AgentKind::Codex
+                | AgentKind::Antigravity
+                | AgentKind::Hermes
+        )
     }
 
     /// The plan for `kind` and the workspace in `root`; `None` for an agent VeeCut has no
@@ -231,7 +238,7 @@ fn plan_in(
             ),
             None,
         ),
-        AgentKind::Gemini | AgentKind::OhMyPi | AgentKind::Acp => return None,
+        _ => return None,
     };
     let state = state(kind, &file);
     Some(Everywhere {

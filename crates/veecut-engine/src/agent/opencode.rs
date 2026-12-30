@@ -1,24 +1,27 @@
 //! OpenCode 1.x and 2.x, both through `opencode acp`: the one command that means the same in
 //! either, starts a private server for the run and takes the model and effort over ACP. Unless
-//! the person chose a model it runs on a free one that keeps their text private.
+//! the person chose a model it runs on a free one that keeps their text private. It also runs the
+//! providers of [`super::keys`], each with the person's own key.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
+use serde_json::json;
 
 use crate::config::Config;
 
 use super::models::{EffortChoice, ModelChoice, ModelCost, known_models, levels, model_name};
 use super::process::find_program;
 use super::protocol::{Protocol, acp::Setup};
-use super::readiness::{AgentStatus, Readiness, check_command};
+use super::readiness::{AgentStatus, Readiness, check_command_with};
 use super::spec::{self, About, Probe, Scope, Spec};
 use super::{AgentKind, Selection};
 
 /// The free models VeeCut may pick by itself, best first. OpenCode says their providers keep no
-/// prompts and do not train on them (https://opencode.ai/docs/zen, read 2026-12-23). It says the
-/// opposite, or nothing, of its other free models, so those are only ever the person's choice.
+/// prompts and do not train on them (https://opencode.ai/docs/console/models, read 2026-12-30). It
+/// says the opposite, or nothing, of its other free models, so those are only ever the person's
+/// choice.
 const FREE: [&str; 2] = [
     "opencode/hy4-flash-free",
     "opencode/deepseek-v4.1-flash-free",
@@ -59,10 +62,6 @@ pub(super) const SPEC: Spec = Spec {
         (
             "opencode/muse-ember-1.1-free",
             "Free, 1M context, reads images; prompts kept for 30 days",
-        ),
-        (
-            "opencode/subq-savant-1.4-free",
-            "Free with a daily limit, 4M context, reads images; prompts are kept and may be reviewed",
         ),
         (
             "opencode/nemotron-3.5-super-vl-free",
@@ -106,24 +105,43 @@ fn argv(_: &Selection) -> Vec<String> {
     ["opencode", "acp"].map(String::from).into()
 }
 
-/// The chosen model and effort, or [`FREE`] when no model is chosen.
-pub(super) fn setup(selection: &Selection) -> Setup {
+/// The chosen model and effort. Without a model it is [`FREE`], or for a provider with a key the
+/// one of its models to start on, which `program` lists.
+pub(super) fn setup(kind: AgentKind, selection: &Selection, program: &Path) -> Result<Setup> {
     let (model, effort) = spec::chosen(selection);
-    Setup {
+    let mut setup = Setup {
         model: model.map(str::to_owned),
-        free: &FREE,
         effort: effort.map(str::to_owned),
-        project: None,
-        free_hand: false,
+        ..Setup::default()
+    };
+    if let AgentKind::Key(provider) = kind {
+        if setup.model.is_none() {
+            setup.model = Some(provider.starting_model(program)?);
+        }
+    } else {
+        setup.free = &FREE;
+        setup.gives_way = model.is_some_and(comes_and_goes);
     }
+    Ok(setup)
+}
+
+/// Whether `id` is one of OpenCode's own free models. They are offered for a while and then gone,
+/// so a saved one that is no longer there gives way to [`FREE`]: that costs nothing either and
+/// keeps nothing. Any other model the person chose never gives way.
+pub(super) fn comes_and_goes(id: &str) -> bool {
+    (id.starts_with("opencode/") && id.ends_with("-free"))
+        || SPEC.models.iter().any(|(known, _)| *known == id)
 }
 
 /// What an OpenCode run reads and may do, in settings 1.x and 2.x share.
 ///
 /// Its permission rules let it use VeeCut's tools and the `veecut` command and read the
-/// workspace, `.env` aside. Anything else is refused without a question: without rules OpenCode
+/// workspace, `.env` aside; its `grep` would show that too, whatever the rules for reading say. Anything else is refused without a question: without rules OpenCode
 /// allows every command, so words in a recording or a downloaded skill could run one. In 2.x
-/// they also switch off its scripting tool, which puts VeeCut's tools straight in its list.
+/// they also switch off its scripting tool, which puts VeeCut's tools straight in its list. The
+/// last rule that fits counts. A `veecut` command with `$`, `<` or `>` in it is refused, also where
+/// they are only words: the shell would put a key from the environment into it, or write a file.
+/// VeeCut's tools take such words.
 ///
 /// OpenCode reads skills from `~/.agents/skills` and `~/.claude/skills` (472 on the owner's
 /// machine) plus `.agents/skills` and `.claude/skills` in the project.
@@ -142,7 +160,10 @@ pub(super) fn setup(selection: &Selection) -> Setup {
 /// Of the workspace's skills it finds only VeeCut's own and the ones picked for the run. With a free
 /// hand it may also write files and run any command, and its config folder is one that no other run
 /// reads.
-fn env(scope: &Scope) -> Vec<(&'static str, String)> {
+///
+/// A provider with a key is the only one switched on in its run, so nothing goes to another one,
+/// and its key is in the environment of no other agent.
+fn env(kind: AgentKind, scope: &Scope) -> Vec<(&'static str, String)> {
     let root = scope.root;
     let skill = |name: &str| {
         let dir = root.join(".agents/skills").join(name);
@@ -150,19 +171,21 @@ fn env(scope: &Scope) -> Vec<(&'static str, String)> {
     };
     let picked = scope.picks.seen().map(|name| skill(name));
     let skills: Vec<String> = std::iter::once(skill("veecut")).chain(picked).collect();
-    let mut config = serde_json::json!({
+    let mut config = json!({
         "skills": { "paths": skills },
         "permission": {
             "*": "deny",
             "read": { "*": "allow", "*.env": "deny", "*.env.*": "deny" },
             "glob": "allow",
-            "grep": "allow",
             "list": "allow",
             "skill": "allow",
             "todoread": "allow",
             "todowrite": "allow",
             "veecut_*": "allow",
-            "bash": { "*": "deny", "veecut": "allow", "veecut *": "allow" }
+            "bash": {
+                "*": "deny", "veecut": "allow", "veecut *": "allow",
+                "veecut *$*": "deny", "veecut *<*": "deny", "veecut *>*": "deny"
+            }
         }
     });
     let own_config = if scope.free_hand {
@@ -173,7 +196,14 @@ fn env(scope: &Scope) -> Vec<(&'static str, String)> {
     } else {
         root.join(".veecut/agent-config")
     };
-    vec![
+    let key = match kind {
+        AgentKind::Key(provider) => {
+            config["enabled_providers"] = json!([provider.id()]);
+            provider.environment()
+        }
+        _ => None,
+    };
+    let mut env = vec![
         ("OPENCODE_DISABLE_CLAUDE_CODE", "1".into()),
         ("OPENCODE_DISABLE_EXTERNAL_SKILLS", "1".into()),
         ("OPENCODE_DISABLE_PROJECT_CONFIG", "1".into()),
@@ -182,11 +212,13 @@ fn env(scope: &Scope) -> Vec<(&'static str, String)> {
         ("OPENCODE_LOG_LEVEL", "ERROR".into()),
         ("XDG_CONFIG_HOME", own_config.to_string_lossy().into_owned()),
         ("OPENCODE_CONFIG_CONTENT", config.to_string()),
-    ]
+    ];
+    env.extend(key);
+    env
 }
 
 /// Whether the model a run would use is on offer.
-fn probe(program: &Path, config: &Config) -> AgentStatus {
+fn probe(_: AgentKind, program: &Path, config: &Config) -> AgentStatus {
     let chosen = config.agent.selection(AgentKind::OpenCode).model;
     let listed = list_models(program, Duration::from_secs(5)).unwrap_or_default();
     status(chosen.as_deref(), &listed)
@@ -204,22 +236,31 @@ fn status(chosen: Option<&str>, listed: &[ModelChoice]) -> AgentStatus {
         );
     }
     let offered = |id: &str| listed.iter().find(|model| model.id == id);
+    if let Some(model) = chosen.and_then(offered) {
+        return status(Readiness::Ready, format!("Runs on {}.", model.name));
+    }
     let (found, missing) = match chosen {
-        Some(id) => (
-            offered(id),
-            format!("OpenCode does not list the model {id}."),
-        ),
-        None => (
+        Some(id) if !comes_and_goes(id) => {
+            (None, format!("OpenCode does not list the model {id}."))
+        }
+        _ => (
             FREE.iter().find_map(|id| offered(id)),
             "OpenCode lists no free model that keeps your text private.".into(),
         ),
     };
     match found {
-        Some(model) if chosen.is_none() => status(
-            Readiness::Ready,
-            format!("Runs on {}, free and without an account.", model.name),
-        ),
-        Some(model) => status(Readiness::Ready, format!("Runs on {}.", model.name)),
+        Some(model) => {
+            let gone = chosen.map_or(String::new(), |id| {
+                format!("{} is no longer free there. ", model_name(id))
+            });
+            status(
+                Readiness::Ready,
+                format!(
+                    "{gone}Runs on {}, free and without an account.",
+                    model.name.trim_end_matches(" Free")
+                ),
+            )
+        }
         // Its list is a saved copy that can be weeks old on a slow connection.
         None => AgentStatus {
             fix: Some("Pick a model, or run `opencode models --refresh` and check again.".into()),
@@ -240,7 +281,7 @@ fn model_choice(id: &str, note: &str) -> ModelChoice {
 
 /// The models OpenCode offers now: the built-in ones first, in their order and with their notes,
 /// then the rest. A built-in model it no longer lists is left out.
-fn discover_models() -> Result<Vec<ModelChoice>> {
+fn discover_models(_: AgentKind) -> Result<Vec<ModelChoice>> {
     let program = find_program(SPEC.program).ok_or_else(|| {
         anyhow!(
             "OpenCode is not installed. Install it with: {}",
@@ -262,12 +303,22 @@ fn discover_models() -> Result<Vec<ModelChoice>> {
     Ok(models)
 }
 
-/// `opencode models`, with each model's JSON details where the version can add them.
 fn list_models(program: &Path, timeout: Duration) -> Result<Vec<ModelChoice>> {
+    let listed = list(program, timeout, &[])?;
+    Ok(listed.into_iter().map(|one| one.model).collect())
+}
+
+/// `opencode models` with `env` added, and each model's JSON details where the version can add
+/// them.
+pub(super) fn list(
+    program: &Path,
+    timeout: Duration,
+    env: &[(&'static str, String)],
+) -> Result<Vec<Listed>> {
     let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let run = |args: &[&str]| {
         let args: Vec<String> = args.iter().map(|arg| (*arg).into()).collect();
-        check_command(program, &args, &root, timeout, 8 << 20)
+        check_command_with(program, &args, &root, env, timeout, 8 << 20)
     };
     let mut output = run(&["models", "--verbose"])?;
     if !output.success {
@@ -285,7 +336,18 @@ fn list_models(program: &Path, timeout: Duration) -> Result<Vec<ModelChoice>> {
             }
         );
     }
-    Ok(parse_models(&output.stdout))
+    Ok(parse(&output.stdout))
+}
+
+/// A model as OpenCode lists it, with what [`super::keys`] orders them by. The last three are empty
+/// or true where a version lists ids only.
+pub(super) struct Listed {
+    pub(super) model: ModelChoice,
+    pub(super) family: String,
+    /// The day it came out, as `2026-12-14`.
+    pub(super) released: String,
+    /// It can use tools, without which it can change nothing.
+    pub(super) tools: bool,
 }
 
 fn is_model_id(line: &str) -> bool {
@@ -302,8 +364,8 @@ fn is_model_id(line: &str) -> bool {
 
 /// OpenCode prints a `provider/model` line for each model, before its JSON object when asked for
 /// one.
-fn parse_models(text: &str) -> Vec<ModelChoice> {
-    fn choice(id: &str, body: &str) -> ModelChoice {
+pub(super) fn parse(text: &str) -> Vec<Listed> {
+    fn choice(id: &str, body: &str) -> Listed {
         let data: serde_json::Value = serde_json::from_str(body.trim()).unwrap_or_default();
         let provider = id.split_once('/').map_or("", |(provider, _)| provider);
         let local = matches!(
@@ -336,15 +398,23 @@ fn parse_models(text: &str) -> Vec<ModelChoice> {
                 _ => ModelCost::Unknown,
             }
         };
-        ModelChoice {
-            id: id.into(),
-            name: data["name"]
-                .as_str()
-                .filter(|name| !name.is_empty())
-                .map_or_else(|| model_name(id), str::to_owned),
-            cost,
-            sees_pictures: data["capabilities"]["input"]["image"].as_bool() == Some(true),
-            note: String::new(),
+        let text = |key: &str| data[key].as_str().unwrap_or_default().to_owned();
+        let name = text("name");
+        Listed {
+            family: text("family"),
+            released: text("release_date"),
+            tools: data["capabilities"]["toolcall"] != false,
+            model: ModelChoice {
+                id: id.into(),
+                name: if name.is_empty() {
+                    model_name(id)
+                } else {
+                    name
+                },
+                cost,
+                sees_pictures: data["capabilities"]["input"]["image"] == true,
+                note: String::new(),
+            },
         }
     }
     let mut models = Vec::new();
@@ -372,9 +442,7 @@ fn efforts(model: Option<&str>) -> Vec<EffortChoice> {
     match model {
         None => levels(&["high"]),
         Some("opencode/hy4-flash-free") => levels(&["none", "high"]),
-        Some("opencode/deepseek-v4.1-flash-free" | "opencode/subq-savant-1.4-free") => {
-            levels(&["low", "high", "max"])
-        }
+        Some("opencode/deepseek-v4.1-flash-free") => levels(&["low", "high", "max"]),
         Some("opencode/nemotron-3.5-super-vl-free") => {
             levels(&["none", "low", "medium", "high", "xhigh"])
         }
@@ -388,6 +456,10 @@ mod tests {
     use super::*;
     use crate::agent::output_tests::argv;
 
+    fn models(text: &str) -> Vec<ModelChoice> {
+        parse(text).into_iter().map(|one| one.model).collect()
+    }
+
     #[test]
     fn opencode_takes_its_model_and_effort_over_acp() {
         assert_eq!(
@@ -399,10 +471,11 @@ mod tests {
             ["opencode", "acp"]
         );
         let chosen = |model: Option<&str>, effort: Option<&str>| {
-            setup(&Selection {
+            let selection = Selection {
                 model: model.map(str::to_owned),
                 effort: effort.map(str::to_owned),
-            })
+            };
+            setup(AgentKind::OpenCode, &selection, Path::new("opencode")).unwrap()
         };
         assert_eq!(
             chosen(Some("vendor/paid"), Some("max")),
@@ -410,17 +483,25 @@ mod tests {
                 model: Some("vendor/paid".into()),
                 free: &FREE,
                 effort: Some("max".into()),
-                project: None,
-                free_hand: false,
+                ..Setup::default()
             }
         );
         assert_eq!(chosen(Some(" "), None).model, None);
+        // Only one of its own free models may be replaced: they come and go, and cost nothing.
+        for (id, gives_way) in [
+            ("opencode/glm-5.3-flash-free", true),
+            ("opencode/big-pickle", true),
+            ("opencode/gpt-6.3-astra", false),
+            ("openrouter/x-free", false),
+        ] {
+            assert_eq!(chosen(Some(id), None).gives_way, gives_way, "{id}");
+        }
     }
 
     #[test]
     fn an_opencode_run_may_only_use_veecut_and_read_the_workspace() {
         let root = Path::new("/work/space");
-        let env = env(&Scope::plain(root));
+        let env = env(AgentKind::OpenCode, &Scope::plain(root));
         let get = |name: &str| {
             let (_, value) = env.iter().find(|(key, _)| *key == name).unwrap();
             value.as_str()
@@ -429,13 +510,25 @@ mod tests {
             serde_json::from_str(get("OPENCODE_CONFIG_CONTENT")).unwrap();
         let rules = &config["permission"];
         assert_eq!(rules["*"], "deny");
-        assert_eq!(
-            rules["bash"],
-            serde_json::json!({"*": "deny", "veecut": "allow", "veecut *": "allow"})
-        );
+        let shell = rules["bash"].as_object().unwrap();
+        for (rule, answer) in [
+            ("*", "deny"),
+            ("veecut", "allow"),
+            ("veecut *", "allow"),
+            // The shell would put a key from the environment into the command, or write a file.
+            ("veecut *$*", "deny"),
+            ("veecut *<*", "deny"),
+            ("veecut *>*", "deny"),
+        ] {
+            assert_eq!(shell[rule], answer, "{rule}");
+        }
+        assert_eq!(shell.len(), 6);
         assert_eq!(rules["read"]["*.env"], "deny");
         assert_eq!(rules["veecut_*"], "allow");
-        for tool in ["edit", "write", "webfetch", "task", "execute", "shell"] {
+        // Its search shows what is in `.env`.
+        for tool in [
+            "edit", "write", "webfetch", "task", "execute", "shell", "grep",
+        ] {
             assert!(rules[tool].is_null(), "{tool} falls under the refusal");
         }
         let inside = |path| root.join(path).display().to_string();
@@ -464,7 +557,7 @@ mod tests {
             picks: &picks,
             free_hand: true,
         };
-        let env = env(&scope);
+        let env = env(AgentKind::OpenCode, &scope);
         let get = |name: &str| env.iter().find(|(key, _)| *key == name).unwrap().1.as_str();
         let config: serde_json::Value =
             serde_json::from_str(get("OPENCODE_CONFIG_CONTENT")).unwrap();
@@ -487,7 +580,7 @@ mod tests {
 
     #[test]
     fn advertised_model_prices_require_both_rates_before_claiming_free() {
-        let choices = parse_models(
+        let choices = models(
             "vendor/paid\n{\"name\":\"Studio Vision\",\"cost\":{\"input\":2,\"output\":8},\"capabilities\":{\"input\":{\"image\":true}}}\n\
              vendor/nodata\n{\"cost\":{\"input\":0}}\n\
              vendor/free\n{\"cost\":{\"input\":0,\"output\":0}}\n\
@@ -512,7 +605,7 @@ mod tests {
 
     #[test]
     fn opencode_2_lists_ids_only() {
-        let choices = parse_models(
+        let choices = models(
             "ollama/qwen3:4b-instruct\nopencode/big-pickle\nopencode/hy4-flash-free\nvendor/x-free\n",
         );
         let costs: Vec<_> = choices.iter().map(|m| (m.id.as_str(), m.cost)).collect();
@@ -529,9 +622,8 @@ mod tests {
 
     #[test]
     fn readiness_follows_the_model_a_run_would_use() {
-        let listed = |ids: &str| parse_models(ids);
         let ready = |chosen, ids| {
-            let status = status(chosen, &listed(ids));
+            let status = status(chosen, &models(ids));
             (status.readiness, status.detail)
         };
         assert_eq!(
@@ -554,10 +646,22 @@ mod tests {
             ready(Some("opencode/iceman-free"), trained).0,
             Readiness::Ready
         );
-        let gone = status(Some("opencode/gone-free"), &listed(trained));
+        let gone = status(Some("vendor/gone"), &models(trained));
         assert_eq!(gone.readiness, Readiness::NeedsModel);
-        assert!(!gone.can_run() && gone.detail.contains("opencode/gone-free"));
+        assert!(!gone.can_run() && gone.detail.contains("vendor/gone"));
         assert!(gone.fix.unwrap().contains("opencode models --refresh"));
+        // A free model that is gone gives way to one VeeCut may pick, and says so. Without one of
+        // those it is the person's choice again.
+        let glm = Some("opencode/glm-5.3-flash-free");
+        assert_eq!(ready(glm, trained).0, Readiness::NeedsModel);
+        assert_eq!(
+            ready(glm, "opencode/big-pickle\nopencode/hy4-flash-free\n"),
+            (
+                Readiness::Ready,
+                "GLM 5.3 Flash is no longer free there. Runs on Hy4 Flash, free and without an account."
+                    .into()
+            )
+        );
         // A list that could not be read never blocks a run.
         assert!(status(Some("opencode/gone-free"), &[]).can_run());
     }

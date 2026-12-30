@@ -87,7 +87,7 @@ fn replace(path: &Path, bytes: &[u8], permissions: Option<fs::Permissions>) -> R
         .map_err(|e| e.error)
         .with_context(|| format!("saving {}", path.display()))?;
     drop(file);
-    if let Err(e) = fs::rename(&kept, path) {
+    if let Err(e) = rename(&kept, path) {
         let _ = fs::remove_file(&kept);
         return Err(e).with_context(|| format!("saving {}", path.display()));
     }
@@ -144,6 +144,9 @@ pub(crate) fn part_file(
 /// What Windows answers when another program has a file open and lets nobody rename it
 /// (`ERROR_SHARING_VIOLATION`). No other system fails a rename with this number.
 const HELD: i32 = 32;
+/// Two seconds in all.
+const TRIES: u32 = 40;
+const PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 
 pub(crate) fn held(error: &io::Error) -> bool {
     error.raw_os_error() == Some(HELD)
@@ -156,14 +159,25 @@ pub(crate) fn put_in_place(
     mut part: TempPath,
     persist: impl Fn(TempPath) -> Result<(), PathPersistError>,
 ) -> Result<(), PathPersistError> {
-    for _ in 0..40 {
+    for _ in 0..TRIES {
         match persist(part) {
             Err(refused) if held(&refused.error) => part = refused.path,
             done => return done,
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(PAUSE);
     }
     persist(part)
+}
+
+/// `fs::rename` that waits as long as [`put_in_place`] does.
+pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    for _ in 0..TRIES {
+        match fs::rename(from, to) {
+            Err(e) if held(&e) => std::thread::sleep(PAUSE),
+            done => return done,
+        }
+    }
+    fs::rename(from, to)
 }
 
 /// Refuses a regular file marked read-only or one this user has no write access to. Replacing it
@@ -489,6 +503,45 @@ mod tests {
             assert_eq!(fs::read(&path).unwrap(), b"old");
         }
         assert_eq!(names(&dir), ["my-style.toml"]);
+    }
+
+    /// A program that opened the new file without delete sharing, for a moment and for good.
+    #[cfg(windows)]
+    #[test]
+    fn a_new_file_that_is_really_held_gets_its_name_once_it_is_free() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |name: &str| tmp.path().join(name);
+        // Reading and writing are shared, deleting and renaming are not.
+        let hold = |path: &Path| fs::OpenOptions::new().read(true).share_mode(3).open(path);
+        let let_go = |file: fs::File| {
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                drop(file);
+            })
+        };
+        let clip = part_file(tmp.path(), ".making-", ".mov").unwrap();
+        fs::write(&clip, "clip").unwrap();
+        let clip = clip.into_temp_path();
+        let waiting = let_go(hold(&clip).unwrap());
+        put_in_place(clip, |part| part.persist(at("clip.mov"))).unwrap();
+        waiting.join().unwrap();
+        assert_eq!(fs::read(at("clip.mov")).unwrap(), b"clip");
+
+        fs::write(at("record.tmp"), "record").unwrap();
+        let waiting = let_go(hold(&at("record.tmp")).unwrap());
+        rename(&at("record.tmp"), &at("clip.json")).unwrap();
+        waiting.join().unwrap();
+        assert_eq!(fs::read(at("clip.json")).unwrap(), b"record");
+
+        fs::write(at("stuck.tmp"), "new").unwrap();
+        let file = hold(&at("stuck.tmp")).unwrap();
+        assert!(held(
+            &rename(&at("stuck.tmp"), &at("clip.json")).unwrap_err()
+        ));
+        drop(file);
+        assert_eq!(fs::read(at("clip.json")).unwrap(), b"record");
+        assert_eq!(fs::read(at("stuck.tmp")).unwrap(), b"new");
     }
 
     #[cfg(windows)]

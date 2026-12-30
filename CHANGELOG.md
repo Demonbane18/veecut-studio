@@ -2,11 +2,11 @@
 
 What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
-## Unreleased
+## [0.6.1](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.6.1) - 2026-12-30
 
-- A voice-over that could not be saved, for example on a full disk, is no longer deleted. VeeCut keeps what it heard, says where, and offers it as a take the next time.
-- A finished export that cannot replace the earlier file, for example on Windows while a player has it open, is saved beside it instead of lost.
-- On Windows, stabilizing, reversing or exporting no longer fails because another program looks at the new file for a moment.
+- If a voice-over fails to save, VeeCut keeps the recording and shows its location. Reopen the project and go to **Audio > Record** to recover a readable take. Failed conversion leaves earlier takes alone.
+- If a finished export cannot replace an earlier file, VeeCut tries to save a numbered copy beside it. The error tells you where the copy went.
+- On Windows, VeeCut retries for up to two seconds when another program briefly holds a new clip, export or project file open.
 
 ## [0.6.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.6.0) - 2026-12-30
 

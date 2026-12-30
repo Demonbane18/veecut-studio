@@ -441,17 +441,18 @@ impl Tape {
     }
 }
 
-/// Saves the recording `from` at 48 kHz as `to`, or leaves nothing there.
+/// Convert beside the take. A failed ffmpeg run must never truncate or remove the destination.
 fn convert(from: &Path, to: &Path) -> Result<()> {
+    let folder = from.parent().context("finding the recording folder")?;
+    let converted = fsutil::part_file(folder, ".converting-", ".wav")?.into_temp_path();
     let mut cmd = media::ffmpeg_command()?;
     cmd.args(["-y", "-i"]).arg(from);
     cmd.args(["-ar", &RATE.to_string(), "-c:a", "pcm_s16le"]);
-    media::run(cmd.arg(to))
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(to);
-        })
-        .context("saving the recording")?;
-    Ok(())
+    media::run(cmd.arg(&converted)).context("converting the recording")?;
+    ensure!(!to.is_symlink(), "cannot save a recording through a link");
+    fsutil::ensure_writable(to)?;
+    fsutil::put_in_place(converted, |tmp| tmp.persist(to))
+        .with_context(|| format!("saving {}", to.display()))
 }
 
 /// Finishes the recordings of a project that were cut off, by a computer that went off or a VeeCut
@@ -477,19 +478,24 @@ pub fn recover(project_dir: &Path) -> Vec<Take> {
         .collect();
     found.sort();
     let save = |part: PathBuf| {
-        // One that cannot even be opened now may be fine the next time.
-        let file = std::io::BufReader::new(std::fs::File::open(&part).ok()?);
-        let heard = hound::WavReader::new(file)
-            .map(|wav| (wav.spec().sample_rate, wav.duration()))
-            .ok()
-            .filter(|&(_, samples)| samples > 0);
-        let Some((rate, samples)) = heard else {
+        // A failed read or an unfinished WAV header does not mean the file is empty.
+        let meta = std::fs::symlink_metadata(&part).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        if meta.len() == 0 {
             let _ = std::fs::remove_file(&part);
             return None;
-        };
+        }
+        let wav = hound::WavReader::open(&part).ok()?;
+        let (rate, samples) = (wav.spec().sample_rate, wav.duration());
+        drop(wav);
+        if samples == 0 || rate == 0 {
+            return None;
+        }
         let path = next_file(project_dir);
         if rate == RATE {
-            std::fs::rename(&part, &path).ok()?;
+            fsutil::rename(&part, &path).ok()?;
         } else {
             convert(&part, &path).ok()?;
             let _ = std::fs::remove_file(&part);
@@ -721,7 +727,24 @@ mod tests {
         assert_eq!(files(dir.path()), ["voice-over-1.wav"]);
     }
 
-    /// Converting fails through a link to a folder that is not there, as it would on a full disk.
+    #[test]
+    fn failed_conversion_leaves_an_earlier_take_and_the_unreadable_recording_alone() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let earlier = next_file(dir.path());
+        fs::create_dir_all(earlier.parent().unwrap()).unwrap();
+        fs::write(&earlier, b"earlier take").unwrap();
+        let source = earlier.with_file_name(".recording-damaged.wav");
+        fs::write(&source, b"incomplete header").unwrap();
+        assert!(convert(&source, &earlier).is_err());
+        a_minute_later(dir.path());
+        assert!(recover(dir.path()).is_empty());
+        assert_eq!(fs::read(&earlier).unwrap(), b"earlier take");
+        assert_eq!(fs::read(&source).unwrap(), b"incomplete header");
+        assert_eq!(files(dir.path()).len(), 2);
+    }
     #[cfg(unix)]
     #[test]
     fn a_recording_that_cannot_be_converted_is_kept_for_the_next_time() {
@@ -742,8 +765,11 @@ mod tests {
         a_minute_later(dir.path());
         blocked("voice-over-1.wav");
         assert!(recover(dir.path()).is_empty());
-        let left = files(dir.path());
-        assert!(left.len() == 1 && left[0].starts_with(PART), "{left:?}");
+        for name in ["take.wav", "voice-over-1.wav"] {
+            let link = dir.path().join("media").join(name);
+            assert_eq!(fs::read_link(&link).unwrap(), dir.path().join("gone/x.wav"));
+            fs::remove_file(link).unwrap();
+        }
         let takes = recover(dir.path());
         assert_eq!((takes.len(), takes[0].seconds), (1, 1.0));
         assert_eq!(files(dir.path()), ["voice-over-1.wav"]);

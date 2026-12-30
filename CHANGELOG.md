@@ -2,6 +2,12 @@
 
 What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## Unreleased
+
+- A voice-over that could not be saved, for example on a full disk, is no longer deleted. VeeCut keeps what it heard, says where, and offers it as a take the next time.
+- A finished export that cannot replace the earlier file, for example on Windows while a player has it open, is saved beside it instead of lost.
+- On Windows, stabilizing, reversing or exporting no longer fails because another program looks at the new file for a moment.
+
 ## [0.6.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.6.0) - 2026-12-30
 
 Please update: this closes a security hole that every earlier version has. Requests also go to whichever connected agent can work, and you can pay a model provider with your own key. Edits you made before open and look the same.

@@ -9,6 +9,7 @@ use anyhow::{Context, Result, ensure};
 
 use crate::config;
 use crate::download::{self, Pinned};
+use crate::fsutil;
 use crate::generate::Stop;
 
 /// The version of every build here.
@@ -173,7 +174,8 @@ fn unpack(archive: &Path, folder: &Path) -> Result<()> {
             let runs = fs::Permissions::from_mode(0o755);
             file.as_file().set_permissions(runs)?;
         }
-        file.persist(folder.join(file_name(program)))?;
+        let place = folder.join(file_name(program));
+        fsutil::put_in_place(file.into_temp_path(), |file| file.persist(&place))?;
     }
     Ok(())
 }

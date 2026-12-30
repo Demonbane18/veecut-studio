@@ -296,12 +296,10 @@ fn make_one(file: &Missing) -> Result<()> {
     }
     out.flush()?;
     drop(out);
-    match part.persist(path) {
+    match fsutil::put_in_place(part.into_temp_path(), |part| part.persist(path)) {
         // Windows keeps the same file when another mix is reading it.
         Err(_) if path.is_file() => Ok(()),
-        done => done
-            .map(|_| ())
-            .with_context(|| format!("saving {}", path.display())),
+        done => done.with_context(|| format!("saving {}", path.display())),
     }
 }
 

@@ -23,12 +23,13 @@ The `veecut` file beside the app is the command for the terminal. Run `./veecut 
 <details>
 <summary>Which release has what, and how each one was tested</summary>
 
-- [v0.5.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.5.0) is the release to use. It lets an agent make its own graphics with [Free hand](agents.md#free-hand), uses styles only when you pick them, and fixes speech to text on Windows PCs without AVX-512. Free hand was tried on a Mac with Claude, Codex and OpenCode.
+- [v0.6.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.6.0) is the release to use. It closes a security hole that every version before it has: a workspace from someone else could run programs on your computer once [OpenCode](agents.md) took a request in it. Requests go to any connected agent that can work, and you can pay a model provider with your own key. Tried on a Mac with OpenCode's free models and with Claude. Not tested yet: a provider with a real key, and Grok Build and Qwen Code with a real account.
+- [v0.5.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.5.0) let an agent make its own graphics with [Free hand](agents.md#free-hand), used styles only when you pick them, and fixed speech to text on Windows PCs without AVX-512. Free hand was tried on a Mac with Claude, Codex and OpenCode.
 - [v0.4.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.4.0) made VeeCut a full editor, got ffmpeg by itself and added voices, music and edits by typing. The [README](../README.md#any-kind-of-video) says how far each kind of video is. Not tested yet: a real microphone, Gemini and ElevenLabs voices, a Pexels search, and footage in 4K, at 60 frames a second or from an iPhone.
 - [v0.3.1](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.1) is v0.3.0 with one fix: Higgsfield no longer fails after one lost connection. Before the release, the whole first edit (sample, first cut, play, export) ran in the app on an Apple Silicon Mac mini.
 - [v0.3.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.0) made agents and services opt-in, added editing on the picture itself, and made long, HDR and Taglish recordings work.
 - The [v0.2.0 pre-release](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.2.0) added the guided first edit, styles you can mix part by part, drag and drop, Higgsfield and faster export.
-- [v0.1.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.1.0) is the first release. Please don't use it: a workspace from someone else could run programs on your computer. v0.2.0 fixed that.
+- [v0.1.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.1.0) is the first release. Please don't use it: a workspace from someone else could run programs on your computer even without an agent.
 - For a development build, sign in to GitHub and download the `veecut-macos-arm64` artifact from a successful [Package macOS run](https://github.com/Demonbane18/veecut-studio/actions/workflows/package-macos.yml?query=branch%3Amain) on `main`.
 
 CI builds VeeCut and runs every test on macOS, Ubuntu and Windows (x64).
@@ -49,7 +50,7 @@ CI builds VeeCut and runs every test on macOS, Ubuntu and Windows (x64).
 
 `veecut.exe` is not signed, so SmartScreen may warn the first time. `.\veecut.exe doctor` shows what is ready and what is missing.
 
-CI runs every test on Windows, but nobody has tried v0.4.0 or v0.5.0 by hand on a Windows PC yet. The last version tried by hand was v0.1.0 on Windows 10: playback, a trim with Undo and Redo, and a 720p export worked. Agents, speech to text, AI voices and recording are untried there. Speech to text on the PC itself needs a processor with AVX2, which most PCs since about 2013 have; without it, use Groq.
+CI runs every test on Windows, but nobody has tried v0.4.0 or later by hand on a Windows PC yet. The last version tried by hand was v0.1.0 on Windows 10: playback, a trim with Undo and Redo, and a 720p export worked. Agents, speech to text, AI voices and recording are untried there. Speech to text on the PC itself needs a processor with AVX2, which most PCs since about 2013 have; without it, use Groq.
 
 <details>
 <summary>Development builds and building on Windows</summary>

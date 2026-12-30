@@ -622,6 +622,7 @@ impl Studio {
 
     fn start_agent(&mut self, note: &Note) -> Result<()> {
         let agent = note.agent.context("an agent does this")?;
+        self.services.reread();
         if let Some(reason) = self.services.note_disabled_reason(agent) {
             anyhow::bail!("{reason}");
         }

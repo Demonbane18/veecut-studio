@@ -239,25 +239,12 @@ pub(super) fn sign_in_flag(status: &AgentStatus, signed_out: bool) -> Option<boo
     }
 }
 
-/// When a fallback agent starts and what it gets, for the toggles' hover text.
-const FALLBACK_HOVER: &str = "When your agent cannot work, the one you tick takes over, with its \
-    own model. It gets the request and any shared picture, and may cost money.";
-
-/// The "If it can't run, try:" toggles for a run that starts with `first`: the saved chain in
-/// order, then the other connected agents, each with whether it is in the chain.
-fn fallback_toggles(
-    chain: &[AgentKind],
-    first: AgentKind,
-    connected: &[AgentKind],
-) -> impl Iterator<Item = (AgentKind, bool)> {
-    let rest = connected
-        .iter()
-        .copied()
-        .filter(move |kind| *kind != first && !chain.contains(kind));
-    chain
-        .iter()
-        .map(|&kind| (kind, true))
-        .chain(rest.map(|kind| (kind, false)))
+/// What a person reads when `kind` refused their sign-in, or their key.
+pub(super) fn refused_word(kind: AgentKind) -> &'static str {
+    match kind.provider() {
+        Some(_) => "Key not accepted",
+        None => "Signed out",
+    }
 }
 
 /// Who takes the next note.
@@ -265,11 +252,11 @@ fn fallback_toggles(
 enum Route {
     /// The answer depends on a check that is still running; notes wait for it.
     Checking,
-    /// The chosen agent can run.
+    /// The one asked first can run.
     Chosen(AgentKind),
-    /// The chosen agent cannot run, so the first backup in its chain that can takes the note.
+    /// It cannot run, so the first connected agent after it that can takes the note.
     Backup(AgentKind, AgentKind),
-    /// Neither the chosen agent nor a backup can run.
+    /// None of them can run.
     Nobody(AgentKind),
 }
 
@@ -302,7 +289,10 @@ fn next_route(
 
 /// What the readiness check found about an agent that cannot run, to follow its name.
 fn cannot_run(status: Option<&AgentStatus>) -> &'static str {
+    let billed = status.is_some_and(|status| status.kind.provider().is_some());
     match status.map(|status| status.readiness) {
+        Some(Readiness::SignedOut) if billed => "has no key",
+        Some(Readiness::NotInstalled) if billed => "needs OpenCode",
         Some(Readiness::NotInstalled) => "is not installed",
         Some(Readiness::SignedOut) => "is signed out",
         Some(Readiness::NeedsModel) => "needs a model",
@@ -317,6 +307,7 @@ fn no_model_label(kind: AgentKind) -> &'static str {
     match kind {
         // The engine then picks one of OpenCode's free models that keep text private.
         AgentKind::OpenCode => "Picked for you · FREE",
+        AgentKind::Key(_) => "Picked for you · YOUR KEY PAYS",
         _ => "Agent default · COST UNKNOWN",
     }
 }
@@ -396,6 +387,15 @@ impl Services {
         })
     }
 
+    /// The agent that would take a request now: the first one, or who stands in for it.
+    pub(crate) fn taker(&self) -> Option<AgentKind> {
+        let first = self.agent?;
+        Some(match self.route(first) {
+            Route::Backup(_, backup) => backup,
+            _ => first,
+        })
+    }
+
     /// Why a note for `kind` cannot run now. None when `kind` or an agent in its fallback chain can
     /// take it.
     pub(crate) fn note_disabled_reason(&self, kind: AgentKind) -> Option<String> {
@@ -410,7 +410,7 @@ impl Services {
                 let backups = if self.fallback(kind).is_empty() {
                     ""
                 } else {
-                    ", and no backup can run"
+                    ", and none of your other agents can run"
                 };
                 Some(format!("{} {state}{backups}.", kind.label()))
             }
@@ -534,7 +534,7 @@ impl Services {
             (None, Some((from, why, to))) => format!(
                 "{} {}. {} is doing it instead.",
                 from.label(),
-                reason(*why),
+                reason(*from, *why),
                 to.label()
             ),
             _ if self.transcript.rendering => "Making a test video".into(),
@@ -565,7 +565,7 @@ impl Services {
         match checked.map(|status| status.readiness) {
             None => (TEXT_MUTED, "Checking"),
             Some(readiness @ Readiness::Unverified) => (TEXT_MUTED, readiness_word(readiness)),
-            Some(Readiness::Ready) if self.signed_out.contains(&kind) => (WARN, "Signed out"),
+            Some(Readiness::Ready) if self.signed_out.contains(&kind) => (WARN, refused_word(kind)),
             Some(readiness @ Readiness::Ready) => (OK, readiness_word(readiness)),
             Some(readiness) => (WARN, readiness_word(readiness)),
         }
@@ -672,10 +672,14 @@ impl Services {
         }
     }
 
-    /// Who takes the requests, whether they can, and with which model, effort and backup.
+    /// Who takes the requests first, whether they can, with which model and effort, and who goes on
+    /// when they cannot.
     pub(crate) fn who_ui(&mut self, ui: &mut egui::Ui, kind: AgentKind) {
         self.request_models(kind);
         let mut chosen = kind;
+        if self.connected.len() > 1 {
+            ui.label("Goes first");
+        }
         ui.add_enabled_ui(!self.agent_busy, |ui| {
             egui::ComboBox::from_id_salt("agent_kind")
                 .width(ui.available_width())
@@ -698,12 +702,12 @@ impl Services {
                 .accessible_name("Agent");
         });
         if chosen != kind {
-            self.send_notes_to(chosen);
+            self.put_first(chosen);
         }
         self.status_ui(ui, kind);
         self.pick_ui(ui, kind);
         self.free_hand_ui(ui, kind);
-        self.fallback_ui(ui, kind);
+        ui.small(self.stand_ins(kind));
         ui.separator();
         if ui.button((Icon::PLUGS_CONNECTED, "Connections")).clicked() {
             self.open_connections(None);
@@ -733,11 +737,24 @@ impl Services {
         }
     }
 
-    /// Makes `kind` the agent that gets the notes, here and in `veecut agent`.
-    pub(super) fn send_notes_to(&mut self, kind: AgentKind) {
-        self.update_config("who takes your requests", |config| {
-            config.agent.default = Some(kind.name().into());
-        });
+    /// Lets requests try `kind` before the others, here and in `veecut agent`.
+    pub(super) fn put_first(&mut self, kind: AgentKind) {
+        self.update_config("who takes your requests", |config| config.put_first(kind));
+    }
+
+    /// Who goes on when `kind` cannot work.
+    fn stand_ins(&self, kind: AgentKind) -> String {
+        let others = self.fallback(kind);
+        if !others.is_empty() {
+            let names: Vec<&str> = others.iter().map(|kind| kind.label()).collect();
+            return format!("If it can't work: {}.", names.join(", then "));
+        }
+        let why = if self.connected.len() < 2 {
+            "Connect another agent to have one that goes on."
+        } else {
+            "None of your other agents can have a free hand."
+        };
+        format!("If it can't work: stop. {why}")
     }
 
     /// The models `kind` offers, as last listed. The caller saves what is picked.
@@ -929,50 +946,6 @@ impl Services {
         });
     }
 
-    /// The fallback agents on one row, "If it can't run: stop" until one is ticked; opened, a
-    /// toggle for each other connected agent, saved to `[agent] fallback`. With no other agent, or
-    /// in a project the replay guard does not watch, a line says so instead.
-    fn fallback_ui(&mut self, ui: &mut egui::Ui, kind: AgentKind) {
-        if self.connected.len() < 2 {
-            ui.small("If it can't run: stop. Connect another agent to have a backup.");
-            return;
-        }
-        if !self.project_guarded {
-            ui.small("If it can't run: stop. A backup needs a project from this workspace.");
-            return;
-        }
-        let chain = self.fallback(kind);
-        let summary = if chain.is_empty() {
-            "If it can't run: stop".to_owned()
-        } else {
-            let names: Vec<&str> = chain.iter().map(|kind| kind.label()).collect();
-            format!("If it can't run: try {}", names.join(", then "))
-        };
-        let mut toggled = None;
-        ui.add_enabled_ui(!self.agent_busy, |ui| {
-            // The salt keeps the row open while ticking changes its title.
-            egui::CollapsingHeader::new(summary)
-                .id_salt("agent_fallback")
-                .show(ui, |ui| {
-                    for (kind, mut on) in fallback_toggles(&chain, kind, &self.connected) {
-                        if ui.checkbox(&mut on, kind.label()).changed() {
-                            toggled = Some((kind, on));
-                        }
-                    }
-                    ui.small(FALLBACK_HOVER);
-                });
-        });
-        if let Some((kind, on)) = toggled {
-            self.update_config("the fallback agents", |config| {
-                let fallback = &mut config.agent.fallback;
-                fallback.retain(|name| AgentKind::from_name(name) != Some(kind));
-                if on {
-                    fallback.push(kind.name().into());
-                }
-            });
-        }
-    }
-
     /// Runs `veecut connect` for `kind` in a terminal, with `--login` when `login`. On Linux, or
     /// when no terminal opens, copies the command instead. Either way `kind` is checked again when
     /// the window regains focus.
@@ -1083,19 +1056,6 @@ mod tests {
             .find(|m| m.id == "gemini-4-neon-medium")
             .unwrap();
         assert!(model_label(paid).ends_with(" · Google AI Pro"));
-    }
-
-    #[test]
-    fn fallback_toggles_list_the_chain_in_order_then_the_other_connected_agents() {
-        use AgentKind::*;
-        let connected = [Claude, Hermes, OpenCode, Codex];
-        let toggles: Vec<_> = fallback_toggles(&[Codex, OpenCode], Claude, &connected).collect();
-        assert_eq!(toggles, [(Codex, true), (OpenCode, true), (Hermes, false)]);
-        let toggles: Vec<_> = fallback_toggles(&[], Codex, &connected).collect();
-        assert_eq!(
-            toggles,
-            [(Claude, false), (Hermes, false), (OpenCode, false)]
-        );
     }
 
     #[test]

@@ -2,14 +2,14 @@
 //! background service. The person picks its provider and model with `hermes model`; ACP support is
 //! an extra that `hermes acp --check` tests.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use crate::config::Config;
 
 use super::models::{EffortChoice, ModelChoice, ModelCost, model_name};
 use super::protocol::Protocol;
-use super::readiness::{AgentStatus, CheckOutput, Readiness, check_command};
+use super::readiness::{AgentStatus, CheckOutput, Readiness, check_command, made_own_folder};
 use super::spec::{self, About, Probe, Spec};
 use super::{AgentKind, Selection};
 
@@ -59,11 +59,13 @@ fn argv(_: &Selection) -> Vec<String> {
 /// Its ACP support is a separate part of the installation.
 const ADD_ACP: &str = "Add Hermes' ACP support: cd ~/.hermes/hermes-agent && python -c \"import pm; pm.sync_venv(['acp'], explicit=True)\"";
 
-fn probe(program: &Path, _: &Config) -> AgentStatus {
-    let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+fn probe(_: AgentKind, program: &Path, _: &Config) -> AgentStatus {
     let args = ["acp", "--check"].map(String::from);
     // Hermes is a Python program that can take some seconds to start the first time.
-    status(check_command(program, &args, &root, Duration::from_secs(20), 64 << 10).as_ref())
+    let wait = Duration::from_secs(20);
+    let checked =
+        made_own_folder().and_then(|root| check_command(program, &args, &root, wait, 64 << 10));
+    status(checked.as_ref())
 }
 
 /// `hermes acp --check` passes without any provider set up, so it never means "signed in".
@@ -90,7 +92,7 @@ fn status(output: Result<&CheckOutput, &anyhow::Error>) -> AgentStatus {
     }
 }
 
-fn model_choice(id: &str, note: &str) -> ModelChoice {
+pub(super) fn model_choice(id: &str, note: &str) -> ModelChoice {
     ModelChoice {
         id: id.into(),
         name: model_name(id),
@@ -100,7 +102,7 @@ fn model_choice(id: &str, note: &str) -> ModelChoice {
     }
 }
 
-fn efforts(_: Option<&str>) -> Vec<EffortChoice> {
+pub(super) fn efforts(_: Option<&str>) -> Vec<EffortChoice> {
     Vec::new()
 }
 

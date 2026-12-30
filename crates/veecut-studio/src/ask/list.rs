@@ -411,7 +411,7 @@ impl Studio {
         }
         if !words.is_empty() || doc.project.duration() <= 0.0 {
             here.truncate(most);
-        } else if let Some(kind) = self.services.agent {
+        } else if let Some(kind) = self.services.taker() {
             here.truncate(most.div_ceil(2));
             let left = most - here.len();
             let rows = examples(doc.project.kind).into_iter().take(left);
@@ -517,7 +517,7 @@ impl Studio {
             };
             choices.add("Finish", vec![export]);
         }
-        if let Some(kind) = self.services.agent {
+        if let Some(kind) = self.services.taker() {
             let skills = self.services.agent_skills();
             let rows = skills.filter(|(name, about)| found(query, name) || found(query, about));
             let rows = rows.map(|(name, about)| Choice {

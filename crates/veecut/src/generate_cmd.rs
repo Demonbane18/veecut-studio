@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use serde_json::json;
-use veecut_engine::config::{self, Config};
+use veecut_engine::config::Config;
 use veecut_engine::generate::{self, Higgsfield, Media, Outcome, Stop};
 use veecut_engine::project::Project;
 use veecut_engine::workspace::Workspace;
@@ -326,10 +326,7 @@ fn create(
     }
     // Quoting a prompt needs no workspace and must not create one as a side effect.
     let ctx = if args.cost && workspace.is_none() && project.is_none() {
-        Workspace::open(&std::env::current_dir()?).ok().map(|ws| {
-            config::load_dotenv(&ws.root);
-            Ctx { ws }
-        })
+        Ctx::open(None).ok()
     } else {
         Some(Ctx::open_project(workspace, project)?)
     };

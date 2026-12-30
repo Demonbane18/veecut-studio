@@ -20,16 +20,36 @@ use anyhow::{Context, Result, bail};
 // ponytail: a replaced file keeps its mode bits but not hard links, owner, ACLs or extended
 // attributes; copy those onto the temp file before the rename if someone depends on them.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    replace(path, bytes, None)
+    replace(path, bytes, kept(path))
 }
 
 /// [`write_atomic`] for a new file that gets the permissions of `like`, as a copy of it would.
 /// Undo snapshots use it, so a private project's history stays private.
 pub(crate) fn write_atomic_like(path: &Path, bytes: &[u8], like: &Path) -> Result<()> {
-    replace(path, bytes, Some(like))
+    replace(path, bytes, kept(like))
 }
 
-fn replace(path: &Path, bytes: &[u8], like: Option<&Path>) -> Result<()> {
+/// [`write_atomic`] for a file with keys in it: on Unix only its owner may ever read it, whatever was
+/// at `path` before.
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    #[cfg(unix)]
+    let private = {
+        use std::os::unix::fs::PermissionsExt;
+        Some(fs::Permissions::from_mode(0o600))
+    };
+    #[cfg(not(unix))]
+    let private = None;
+    replace(path, bytes, private)
+}
+
+/// The permissions the next version of `path` keeps: those of a regular file there. Windows has only
+/// a read-only flag, and `ensure_writable` refuses such a file.
+fn kept(path: &Path) -> Option<fs::Permissions> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    (cfg!(unix) && meta.is_file()).then(|| meta.permissions())
+}
+
+fn replace(path: &Path, bytes: &[u8], permissions: Option<fs::Permissions>) -> Result<()> {
     let dir = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
@@ -42,24 +62,20 @@ fn replace(path: &Path, bytes: &[u8], like: Option<&Path>) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        // What `fs::write` gives a new file (0666 less the umask), not tempfile's 0600.
-        builder.permissions(fs::Permissions::from_mode(0o666));
+        // From the start, so nobody else can open private contents. A new file gets what `fs::write`
+        // gives it (0666 less the umask), not tempfile's 0600.
+        let new = || fs::Permissions::from_mode(0o666);
+        builder.permissions(permissions.clone().unwrap_or_else(new));
     }
     let mut tmp = builder
         .tempfile_in(dir)
         .with_context(|| format!("creating a temp file in {}", dir.display()))?;
-    // Set before any byte is written, so private contents are never readable by others.
-    #[cfg(unix)]
-    if let Ok(meta) = fs::symlink_metadata(like.unwrap_or(path))
-        && meta.is_file()
-    {
+    // Again, because the umask took some of them.
+    if let Some(permissions) = permissions {
         tmp.as_file()
-            .set_permissions(meta.permissions())
-            .with_context(|| format!("copying the permissions of {}", path.display()))?;
+            .set_permissions(permissions)
+            .with_context(|| format!("setting the permissions of {}", path.display()))?;
     }
-    // Windows keeps only a read-only flag, and `ensure_writable` has refused read-only files.
-    #[cfg(not(unix))]
-    let _ = like;
     tmp.write_all(bytes)
         .and_then(|()| sync(tmp.as_file()))
         .with_context(|| format!("writing {}", path.display()))?;

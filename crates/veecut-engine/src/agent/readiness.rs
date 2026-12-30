@@ -5,14 +5,18 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use crate::config::Config;
 
+use super::models::ModelChoice;
 use super::process::{Spawn, Stop, Stream, find_program, launch};
+use super::protocol::{Decoder, Protocol, acp};
 use super::spec::Probe;
-use super::{AgentKind, Outcome};
+use super::{
+    AgentKind, FailureKind, Outcome, Output, Selection, Unavailable, drive_decoder, unavailable,
+};
 
 /// Read-only readiness, separate from whether a CLI can print a version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -126,13 +130,18 @@ fn detect_kind(kind: AgentKind, config: std::result::Result<&Config, &str>) -> A
         return status;
     }
     let Some(program) = find_program(kind.program()) else {
-        let mut status = AgentStatus::new(kind, Readiness::NotInstalled, "Not installed.");
+        let missing = match kind {
+            AgentKind::Key(_) => "It runs through OpenCode, which is not installed.",
+            _ => "Not installed.",
+        };
+        let mut status = AgentStatus::new(kind, Readiness::NotInstalled, missing);
         status.fix = Some(kind.install_hint().into());
         return status;
     };
     let args = match kind.spec().probe {
         Probe::Auth { args, .. } => args,
-        Probe::Custom(check) => return check(&program, config),
+        Probe::Custom(check) => return check(kind, &program, config),
+        Probe::Session => return session_status(kind, opens_session(kind, &program).1),
         Probe::None => {
             return AgentStatus::new(
                 kind,
@@ -142,8 +151,9 @@ fn detect_kind(kind: AgentKind, config: std::result::Result<&Config, &str>) -> A
         }
     };
     let owned: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
-    let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    match check_command(&program, &owned, &root, Duration::from_secs(5), 64 * 1024) {
+    let checked = made_own_folder()
+        .and_then(|root| check_command(&program, &owned, &root, Duration::from_secs(5), 64 * 1024));
+    match checked {
         Ok(output) => auth_status(kind, &output),
         Err(error) => {
             let mut status = AgentStatus::new(
@@ -161,6 +171,21 @@ fn detect_kind(kind: AgentKind, config: std::result::Result<&Config, &str>) -> A
     }
 }
 
+/// VeeCut's own folder for agents: the settings they get in VeeCut's runs are here, and their
+/// programs run here for anything but a request. The folder VeeCut was started in can be a workspace
+/// from somebody else, with settings for the agent in it. Only VeeCut and OpenCode write here; a
+/// free hand cannot.
+pub(super) fn own_folder() -> PathBuf {
+    crate::config::home().join("agent-config")
+}
+
+/// [`own_folder`], made when it is not there yet.
+pub(super) fn made_own_folder() -> Result<PathBuf> {
+    let folder = own_folder();
+    std::fs::create_dir_all(&folder).with_context(|| format!("creating {}", folder.display()))?;
+    Ok(folder)
+}
+
 #[derive(Debug)]
 pub(super) struct CheckOutput {
     pub(super) success: bool,
@@ -173,19 +198,11 @@ fn auth_status(kind: AgentKind, output: &CheckOutput) -> AgentStatus {
     // An agent without an auth probe has nothing that reads the output, so it is unrecognized.
     let (args, signed_in): (&[&str], Option<bool>) = match kind.spec().probe {
         Probe::Auth { args, signed_in } => (args, signed_in(output)),
-        Probe::None | Probe::Custom(_) => (&[], None),
+        Probe::None | Probe::Custom(_) | Probe::Session => (&[], None),
     };
     match signed_in {
-        Some(true) if output.success => AgentStatus::new(
-            kind,
-            Readiness::Ready,
-            "Signed in. Usage limits and provider access are not checked.",
-        ),
-        Some(false) => {
-            let mut status = AgentStatus::new(kind, Readiness::SignedOut, "Signed out.");
-            status.fix = Some(kind.sign_in_command().into());
-            status
-        }
+        Some(true) if output.success => signed_in_status(kind, true),
+        Some(false) => signed_in_status(kind, false),
         _ => {
             let detail = if output.success {
                 "Unrecognized sign-in status output.".into()
@@ -211,6 +228,86 @@ fn auth_status(kind: AgentKind, output: &CheckOutput) -> AgentStatus {
     }
 }
 
+fn signed_in_status(kind: AgentKind, signed_in: bool) -> AgentStatus {
+    if signed_in {
+        return AgentStatus::new(
+            kind,
+            Readiness::Ready,
+            "Signed in. Usage limits and provider access are not checked.",
+        );
+    }
+    AgentStatus {
+        fix: Some(kind.sign_in_command().into()),
+        ..AgentStatus::new(kind, Readiness::SignedOut, "Signed out.")
+    }
+}
+
+/// Opens an ACP session of `kind` and ends it again. It gets no server and no prompt, so nothing is
+/// sent to a model; an agent that is signed out refuses it. Gives the models it offers, by id and
+/// name, and how it ended.
+fn opens_session(kind: AgentKind, program: &Path) -> (Vec<(String, String)>, Result<Outcome>) {
+    let args = kind.default_command(&Selection::default()).split_off(1);
+    let root = match made_own_folder() {
+        Ok(root) => root,
+        Err(error) => return (Vec::new(), Err(error)),
+    };
+    let spawn = Spawn {
+        program,
+        args: &args,
+        root: &root,
+        env: &[],
+    };
+    let mut decoder = Decoder::new(Protocol::Acp);
+    decoder.common.agent = Some(kind);
+    let setup = acp::Setup {
+        only_opens: true,
+        ..acp::Setup::default()
+    };
+    decoder.start_acp(&root, Path::new(""), setup, "");
+    let stop = Stop::default();
+    let done = stop_after(&stop, Duration::from_secs(20));
+    let mut models = Vec::new();
+    let outcome = drive_decoder(&spawn, &stop, decoder, &mut |output| {
+        if let Output::Log(line) = output {
+            models.extend(acp::offered_models(&line));
+        }
+    });
+    let _ = done.send(());
+    (models, outcome)
+}
+
+/// The models an agent names when it opens a session, for one that has no command to list them.
+pub(super) fn session_models(kind: AgentKind) -> Result<Vec<ModelChoice>> {
+    let program = find_program(kind.program())
+        .ok_or_else(|| Unavailable::not_installed(kind, kind.program()))?;
+    let (models, outcome) = opens_session(kind, &program);
+    if matches!(outcome?, Outcome::Stopped) {
+        bail!(no_answer(kind));
+    }
+    let choice = |(id, name): (String, String)| ModelChoice {
+        name,
+        ..(kind.spec().model_choice)(&id, "")
+    };
+    Ok(models.into_iter().map(choice).collect())
+}
+
+fn no_answer(kind: AgentKind) -> String {
+    format!("{} did not answer within 20 seconds.", kind.label())
+}
+
+/// The status for how [`opens_session`] ended.
+fn session_status(kind: AgentKind, outcome: Result<Outcome>) -> AgentStatus {
+    let signed_out = |kind| kind == FailureKind::SignedOut;
+    match &outcome {
+        Ok(Outcome::Finished(_)) => signed_in_status(kind, true),
+        _ if unavailable(&outcome).is_some_and(|failure| signed_out(failure.kind)) => {
+            signed_in_status(kind, false)
+        }
+        Ok(Outcome::Stopped) => AgentStatus::new(kind, Readiness::CheckFailed, no_answer(kind)),
+        Err(error) => AgentStatus::new(kind, Readiness::CheckFailed, format!("{error:#}")),
+    }
+}
+
 /// The fix for a failed sign-in check: `Run <name> <args>`, then `then`, in one allocation.
 fn run_fix(kind: AgentKind, args: &[&str], then: &str) -> String {
     let name = kind.name();
@@ -226,6 +323,21 @@ fn run_fix(kind: AgentKind, args: &[&str], then: &str) -> String {
     fix
 }
 
+/// Stops `stop` after `timeout`, unless something is sent before.
+fn stop_after(stop: &Stop, timeout: Duration) -> mpsc::Sender<()> {
+    let stop = stop.clone();
+    let (done, timer) = mpsc::channel();
+    thread::spawn(move || {
+        if matches!(
+            timer.recv_timeout(timeout),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ) {
+            stop.stop();
+        }
+    });
+    done
+}
+
 pub(super) fn check_command(
     program: &Path,
     args: &[String],
@@ -233,17 +345,20 @@ pub(super) fn check_command(
     timeout: Duration,
     max_output: usize,
 ) -> Result<CheckOutput> {
+    check_command_with(program, args, root, &[], timeout, max_output)
+}
+
+/// [`check_command`] with `env` added to the environment.
+pub(super) fn check_command_with(
+    program: &Path,
+    args: &[String],
+    root: &Path,
+    env: &[(&'static str, String)],
+    timeout: Duration,
+    max_output: usize,
+) -> Result<CheckOutput> {
     let stop = Stop::default();
-    let timer_stop = stop.clone();
-    let (done, timer) = mpsc::channel();
-    thread::spawn(move || {
-        if matches!(
-            timer.recv_timeout(timeout),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ) {
-            timer_stop.stop();
-        }
-    });
+    let done = stop_after(&stop, timeout);
     let mut output = CheckOutput {
         success: false,
         stdout: String::new(),
@@ -254,7 +369,7 @@ pub(super) fn check_command(
         program,
         args,
         root,
-        env: &[],
+        env,
     };
     let result = launch(&spawn, &stop, None, &mut |stream, line| {
         if output.stdout.len() + output.stderr.len() + line.len() + 1 > max_output {

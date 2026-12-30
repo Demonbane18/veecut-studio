@@ -89,7 +89,7 @@ impl Decoder {
         prompt: &str,
     ) {
         if let State::Acp(state) = &mut self.state {
-            state.start(root, veecut, setup, prompt);
+            state.start(self.common.agent, root, veecut, setup, prompt);
         }
     }
 

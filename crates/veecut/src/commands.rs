@@ -646,8 +646,9 @@ pub struct AgentArgs {
     /// What to ask the agent. Not needed with --models.
     #[arg(required_unless_present = "models")]
     pub prompt: Option<String>,
-    /// opencode (default), claude, codex, antigravity, gemini, omp, or acp for another ACP agent
-    /// set in config.toml.
+    /// opencode, claude, codex, antigravity, gemini, grok, qwen, hermes, omp, acp for another ACP
+    /// agent set in config.toml, or a provider you gave a key for, such as deepseek. Without it,
+    /// the first connected agent that can work.
     #[arg(long = "with")]
     #[serde(rename = "with")]
     pub with: Option<String>,
@@ -659,10 +660,11 @@ pub struct AgentArgs {
     /// Effort for this run: see --models, or `default` for the agent's own effort.
     #[arg(long)]
     pub effort: Option<String>,
-    /// List the models and efforts known for the agent (all agents without --with), then stop.
+    /// List the models and efforts known for the agent (without --with, for every connected one),
+    /// then stop.
     #[arg(long)]
     pub models: bool,
-    /// Run only this agent, even when config.toml lists agents to try next (`[agent] fallback`).
+    /// Run only this agent: no other connected one goes on when it cannot work.
     #[arg(long)]
     pub no_fallback: bool,
     /// Let the agent design by itself: write files in the project's free-hand/ folder and run
@@ -1292,6 +1294,15 @@ impl Ctx {
             None => std::env::current_dir()?,
         };
         let ws = Workspace::open(&start)?;
+        // Else what an agent may read and change would end at any folder it names.
+        if let Some(root) = agent::run_workspace()
+            && resolved(&ws.root)? != resolved(&root)?
+        {
+            bail!(
+                "{} is another workspace; an agent works only in the one it was started in",
+                ws.root.display()
+            );
+        }
         config::load_dotenv(&ws.root);
         Ok(Ctx { ws })
     }
@@ -3040,19 +3051,11 @@ impl Ctx {
     /// `json` is the global --json flag: replies and logs then go to stderr, so stdout holds
     /// only the result document.
     pub fn agent(&self, args: AgentArgs, json: bool) -> Result<Out> {
-        if args.models {
-            return agent_models_for(&args);
-        }
-        refuse_in_agent_run("agent", std::env::var_os(agent::AGENT_RUN_ENV).as_deref())?;
         let config = Config::load()?;
+        let free_hand = args.free_hand || config.agent.free_hand;
         let kind = match agent_named(&args)? {
             Some(kind) => kind,
-            None => config.default_agent().ok_or_else(|| {
-                let names = AgentKind::ALL.map(AgentKind::name).join(", ");
-                anyhow!(
-                    "no agent is connected yet. Connect one with `veecut connect <agent>`, or name one for this run with --with. Choices: {names}"
-                )
-            })?,
+            None => config.first_agent(free_hand).ok_or_else(nobody_connected)?,
         };
         let Some(prompt) = args.prompt.as_deref() else {
             bail!("say what the agent should do, or use --models");
@@ -3071,8 +3074,9 @@ impl Ctx {
             prompt: scoped.as_deref().unwrap_or(prompt),
             words: prompt,
             project: project.as_deref(),
-            free_hand: args.free_hand || config.agent.free_hand,
+            free_hand,
             skills: &args.skills,
+            saved_model: args.model.is_none(),
         };
         let saved = config.agent_selection(kind);
         let selection = agent::Selection {
@@ -3264,6 +3268,7 @@ impl Ctx {
 }
 
 pub fn init(dir: Option<&Path>) -> Result<Out> {
+    refuse_in_agent_run("init", std::env::var_os(agent::AGENT_RUN_ENV).as_deref())?;
     let dir = match dir {
         Some(d) => d.to_path_buf(),
         None => std::env::current_dir()?,
@@ -3328,15 +3333,11 @@ pub fn doctor(workspace: Option<&Path>) -> Result<Out> {
         veecut_engine::matte::ready(),
         veecut_engine::matte::status(),
     );
-    let ws = workspace
-        .map(Path::to_path_buf)
-        .unwrap_or(std::env::current_dir()?);
     let mut wiring = Vec::new();
-    match Workspace::open(&ws) {
-        Ok(w) => {
-            config::load_dotenv(&w.root);
-            check("workspace", true, w.root.display().to_string());
-            wiring = veecut_engine::workspace::harness::check(&w);
+    match Ctx::open(workspace) {
+        Ok(Ctx { ws }) => {
+            check("workspace", true, ws.root.display().to_string());
+            wiring = veecut_engine::workspace::harness::check(&ws);
         }
         Err(_) => check(
             "workspace",
@@ -3374,7 +3375,12 @@ pub fn doctor(workspace: Option<&Path>) -> Result<Out> {
         ),
         Err(e) => check("skills catalog", false, format!("{e:#}")),
     }
-    for status in agent::detect(&Config::load().unwrap_or_default().agent.connected()) {
+    // An agent has no use for the others, and starting them takes seconds.
+    let agents = match in_agent_run() {
+        true => Vec::new(),
+        false => Config::load().unwrap_or_default().agent.connected(),
+    };
+    for status in agent::detect(&agents) {
         lines.push(agent_line(&status));
         checks.push(json!({
             "name": status.kind.name(), "ok": status.can_run(), "detail": status.detail,
@@ -4120,6 +4126,7 @@ pub(crate) fn refuse_in_agent_run(command: &str, marker: Option<&OsStr>) -> Resu
 /// `veecut agent`: listing models needs no workspace; a run does. `json` is the global --json
 /// flag.
 pub fn agent_command(workspace: Option<&Path>, args: AgentArgs, json: bool) -> Result<Out> {
+    refuse_in_agent_run("agent", std::env::var_os(agent::AGENT_RUN_ENV).as_deref())?;
     if args.models {
         agent_models_for(&args)
     } else {
@@ -4151,8 +4158,21 @@ fn agent_named(args: &AgentArgs) -> Result<Option<AgentKind>> {
 }
 
 fn agent_models_for(args: &AgentArgs) -> Result<Out> {
-    let kinds = agent_named(args)?.map_or(AgentKind::ALL.to_vec(), |kind| vec![kind]);
-    agent_models(&kinds)
+    if let Some(kind) = agent_named(args)? {
+        return agent_models(&[kind]);
+    }
+    match Config::load()?.agent.connected() {
+        nobody if nobody.is_empty() => Err(nobody_connected()),
+        connected => agent_models(&connected),
+    }
+}
+
+/// VeeCut starts no agent that the person has not connected or named.
+fn nobody_connected() -> anyhow::Error {
+    let names = AgentKind::ALL.map(AgentKind::name).join(", ");
+    anyhow!(
+        "no agent is connected yet. Connect one with `veecut connect <agent>`, or name one for this run with --with. Choices: {names}"
+    )
 }
 
 /// Built-in or live models, and the efforts for each agent.

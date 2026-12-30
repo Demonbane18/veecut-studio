@@ -288,7 +288,7 @@ impl Studio {
 
     /// The agent that takes the requests, once one is connected, and whether it can.
     fn agent_chip(&mut self, ui: &mut egui::Ui) {
-        let Some(kind) = self.services.agent else {
+        let Some(kind) = self.services.taker() else {
             return;
         };
         let (color, state) = self.services.agent_state(kind);

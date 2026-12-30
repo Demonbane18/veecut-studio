@@ -8,11 +8,13 @@ use anyhow::Result;
 
 use crate::config::Config;
 
-use super::Selection;
 use super::models::{EffortChoice, ModelChoice};
 use super::picks::Picks;
 use super::protocol::Protocol;
 use super::readiness::{AgentStatus, CheckOutput};
+use super::{AgentKind, Selection};
+
+type ListModels = fn(AgentKind) -> Result<Vec<ModelChoice>>;
 
 /// One agent: its names and hints, its headless command, its readiness check, and the models
 /// and efforts its pickers offer.
@@ -40,7 +42,7 @@ pub(super) struct Spec {
     /// CLI option; none writes settings, and sign-in is never touched.
     pub(super) lean_args: &'static [&'static str],
     /// Environment that goes with `lean_args` for a run.
-    pub(super) env: fn(&Scope) -> Vec<(&'static str, String)>,
+    pub(super) env: fn(AgentKind, &Scope) -> Vec<(&'static str, String)>,
     /// Last additions to a default command for a run, once the prompt is in place.
     pub(super) prepare: fn(&mut Vec<String>, &Scope),
     /// How readiness is checked once the CLI is found.
@@ -51,7 +53,7 @@ pub(super) struct Spec {
     /// The picker entry for an id and its text.
     pub(super) model_choice: fn(&str, &str) -> ModelChoice,
     /// The live model list, for an agent whose CLI reports one. Runs the CLI, so it is slow.
-    pub(super) discover_models: Option<fn() -> Result<Vec<ModelChoice>>>,
+    pub(super) discover_models: Option<ListModels>,
     /// Effort levels for a model (`None` is the agent's own pick), lowest first. Empty means no
     /// effort control.
     pub(super) efforts: fn(Option<&str>) -> Vec<EffortChoice>,
@@ -113,14 +115,16 @@ pub(super) enum Probe {
         signed_in: fn(&CheckOutput) -> Option<bool>,
     },
     /// The agent's own check, given the program that was found and VeeCut's configuration.
-    Custom(fn(&Path, &Config) -> AgentStatus),
+    Custom(fn(AgentKind, &Path, &Config) -> AgentStatus),
+    /// Opens an ACP session without a prompt, for a CLI that has no command for its sign-in.
+    Session,
 }
 
 /// `prepare` for a command that needs nothing more.
 pub(super) fn unchanged(_: &mut Vec<String>, _: &Scope) {}
 
 /// `env` for an agent that needs no variables.
-pub(super) fn no_env(_: &Scope) -> Vec<(&'static str, String)> {
+pub(super) fn no_env(_: AgentKind, _: &Scope) -> Vec<(&'static str, String)> {
     Vec::new()
 }
 

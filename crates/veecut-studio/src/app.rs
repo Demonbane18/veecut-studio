@@ -374,7 +374,7 @@ impl Studio {
         loaded.project.validate()?;
         let project = loaded.project;
         let locked = document::locked(loaded.access);
-        self.services.project_opened(&self.workspace, &path);
+        self.services.project_opened();
         self.playback.stop();
         self.guide = guide::Guide::new(self.guide.on);
         self.export.resume = false;

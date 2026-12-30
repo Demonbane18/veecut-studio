@@ -62,8 +62,8 @@ enum Event {
     Agent(u64, AgentStatus),
     Output(Instant, agent::Output),
     Models(AgentKind, Result<Vec<ModelChoice>, String>),
-    /// Whether the service accepted this key, or why it could not be asked.
-    Key(KeyService, String, Result<bool, String>),
+    /// Whether the service or provider of this card accepted the key, or why it could not be asked.
+    Key(Card, String, Result<bool, String>),
     /// What the agent's own settings hold now, and why a change to them failed.
     Anywhere(AgentKind, Result<Everywhere, String>, Option<String>),
     /// The run ended: `Ok`, or the error and, when the agent itself could not work, why.
@@ -183,7 +183,7 @@ impl AgentTranscript {
         let mut parts: Vec<String> = self
             .switches
             .iter()
-            .map(|(from, why, _)| format!("{} {}.", from.label(), reason(*why)))
+            .map(|(from, why, _)| format!("{} {}.", from.label(), reason(*from, *why)))
             .collect();
         if !parts.is_empty() && self.unavailable.is_none() {
             parts.push(format!("Ran with {}.", agent.label()));
@@ -192,29 +192,42 @@ impl AgentTranscript {
             parts.extend(self.result.clone());
         }
         let message = (!parts.is_empty()).then(|| parts.join(" "));
+        let mut model = match agent == sent {
+            true => model.clone(),
+            false => picks.get(agent),
+        };
+        // OpenCode's free models come and go, so the one that answered can be another.
+        if agent == AgentKind::OpenCode
+            && let Some(answered) = self.usage.as_ref().and_then(|usage| usage.model.clone())
+        {
+            model.model = Some(answered);
+        }
         NoteOutcome {
             state: if failed { State::Failed } else { State::Done },
             cost: self.usage.as_ref().and_then(|usage| usage.cost_usd),
             message,
             stopped: self.stopped,
             agent,
-            model: if agent == sent {
-                model.clone()
-            } else {
-                picks.get(agent)
-            },
+            model,
             unavailable: self.unavailable.is_some(),
         }
     }
 }
 
-/// Why an agent could not work, to follow its name in a sentence.
-fn reason(kind: FailureKind) -> &'static str {
+/// Why `agent` could not work, to follow its name in a sentence.
+fn reason(agent: AgentKind, kind: FailureKind) -> &'static str {
+    let billed = agent.provider().is_some();
     match kind {
+        FailureKind::NotInstalled if billed => "needs OpenCode",
+        FailureKind::SignedOut if billed => "did not accept your key",
+        FailureKind::Limit if billed => "hit a limit or has no money left",
         FailureKind::NotInstalled => "is not installed",
         FailureKind::SignedOut => "is not signed in",
         FailureKind::Limit => "hit its limit",
         FailureKind::ModelUnavailable => "cannot use its model",
+        FailureKind::Refused if billed => "refused the request",
+        FailureKind::Refused => "got an error from its model",
+        FailureKind::Blocked => "could not start in this workspace",
     }
 }
 
@@ -346,33 +359,6 @@ impl ModelRequests {
     }
 }
 
-/// Whether `run_with_fallback`'s replay guard watches `project_file`. The guard compares only
-/// `projects/<name>/project.json` in the workspace (and its style and rules files), so a project
-/// opened from another folder could have an edit repeated by the next agent.
-fn guarded_project(ws: &Workspace, project_file: &Path) -> bool {
-    let (Ok(projects), Ok(file)) = (ws.projects().canonicalize(), project_file.canonicalize())
-    else {
-        return false;
-    };
-    file.ends_with(PROJECT_FILE) && file.parent().and_then(Path::parent) == Some(projects.as_path())
-}
-
-/// The agents to try when `kind` cannot work: those in `[agent] fallback` that are connected, or
-/// none for a project the replay guard does not watch.
-fn fallback_chain(
-    config: &Config,
-    connected: &[AgentKind],
-    kind: AgentKind,
-    guarded: bool,
-) -> Vec<AgentKind> {
-    if !guarded {
-        return Vec::new();
-    }
-    let mut chain = config.agent.fallback_for(kind);
-    chain.retain(|kind| connected.contains(kind));
-    chain
-}
-
 /// How a note's run ended, for `App::finish_note`.
 pub(crate) struct NoteOutcome {
     pub state: State,
@@ -390,15 +376,12 @@ pub(crate) struct NoteOutcome {
 pub(crate) struct Services {
     pub prompt: String,
     /// The agents the person connected, the only ones Studio checks, offers or starts, and the
-    /// one that gets the notes. Both come from `config`.
+    /// one that gets a request first. Both come from `config`.
     connected: Vec<AgentKind>,
     pub agent: Option<AgentKind>,
     picks: Picks,
     /// `config.toml` as Studio last read or wrote it. Model and effort choices live in `picks`.
     config: Config,
-    /// The open project is one the replay guard watches (`guarded_project`); fallback is off for
-    /// any other.
-    project_guarded: bool,
     /// Known and discovered models per agent.
     models: HashMap<AgentKind, Vec<ModelChoice>>,
     model_errors: HashMap<AgentKind, String>,
@@ -482,10 +465,9 @@ impl Services {
         Self {
             prompt: String::new(),
             connected,
-            agent: config.default_agent(),
+            agent: config.first_agent(config.agent.free_hand),
             picks: Picks::from_config(&config),
             config,
-            project_guarded: false,
             models: AgentKind::ALL
                 .into_iter()
                 .map(|kind| (kind, agent::known_models(kind)))
@@ -548,8 +530,8 @@ impl Services {
                     Err(error) => self.notice = Some((error, true)),
                 },
                 Event::Agent(ticket, status) => self.agent_checked(ticket, status),
-                Event::Key(service, key, accepted) => {
-                    self.key_checked(&ws.root, service, &key, accepted);
+                Event::Key(card, key, accepted) => {
+                    self.key_checked(&ws.root, card, &key, accepted);
                 }
                 Event::Anywhere(kind, plan, problem) => {
                     self.connections.anywhere_read(kind, plan, problem);
@@ -696,11 +678,18 @@ impl Services {
         }
     }
 
+    /// Takes over what changed in `config.toml` meanwhile.
+    pub(crate) fn reread(&mut self) {
+        if let Ok(config) = Config::load() {
+            self.adopt(config);
+        }
+    }
+
     /// Goes by `config.toml` as it is on disk now. `veecut connect` and `veecut disconnect` change
     /// it too, so an agent that is new here gets its first check.
     fn adopt(&mut self, config: Config) {
         self.connected = config.agent.connected();
-        self.agent = config.default_agent();
+        self.agent = config.first_agent(config.agent.free_hand);
         self.config = config;
         self.agents.retain(|status| {
             self.connected.contains(&status.kind) || self.connections.asks(status.kind)
@@ -715,13 +704,11 @@ impl Services {
     }
 
     fn request_models(&mut self, kind: AgentKind) {
-        if matches!(
-            kind,
-            AgentKind::Codex | AgentKind::OpenCode | AgentKind::Antigravity
-        ) && !self
-            .agents
-            .iter()
-            .any(|status| status.kind == kind && status.command_override)
+        if agent::lists_models(kind)
+            && !self
+                .agents
+                .iter()
+                .any(|status| status.kind == kind && status.command_override)
             && self
                 .model_requests
                 .request(kind, self.agent_checks.checking(kind))
@@ -730,17 +717,31 @@ impl Services {
         }
     }
 
-    /// Notes on the project at `path` can fall back to another agent only when the replay guard
-    /// watches it.
-    pub fn project_opened(&mut self, ws: &Workspace, path: &Path) {
-        self.project_guarded = guarded_project(ws, path);
+    /// Forgets what was about the project that was open before.
+    pub fn project_opened(&mut self) {
         self.part_check = None;
         self.save_look = None;
     }
 
-    /// The agents to try when `kind` cannot work on the open project.
+    /// The agents to try when `kind` cannot work: the other connected ones, with Free hand on those
+    /// that can have it.
     fn fallback(&self, kind: AgentKind) -> Vec<AgentKind> {
-        fallback_chain(&self.config, &self.connected, kind, self.project_guarded)
+        let agent = &self.config.agent;
+        let mut others = agent.fallback_for(kind);
+        others.retain(|other| agent.takes(*other, agent.free_hand));
+        others
+    }
+
+    /// Who can work on a request for `kind` by the last checks, in the order they are tried. The
+    /// first is the one the window names before the request goes out.
+    pub(crate) fn able(&self, kind: AgentKind) -> Vec<AgentKind> {
+        let agent = &self.config.agent;
+        let can = |kind: &AgentKind| {
+            agent.takes(*kind, agent.free_hand)
+                && self.readiness(*kind).is_some_and(AgentStatus::can_run)
+        };
+        let all = std::iter::once(kind).chain(self.fallback(kind));
+        all.filter(can).collect()
     }
 
     /// Remembers whether the last run of `kind` ended signed out, for Sign in's `--login`.
@@ -795,8 +796,8 @@ impl Services {
         named.map(|skill| (skill.name.as_str(), skill.description.as_str()))
     }
 
-    /// Starts `kind` on `note`. `before` is the request before it and what that changed, for words
-    /// such as "a bit bigger".
+    /// Starts `note`, which was sent to `kind`, with the first agent that can work. `before` is the
+    /// request before it and what that changed, for words such as "a bit bigger".
     pub fn start_note(
         &mut self,
         ws: &Workspace,
@@ -828,7 +829,16 @@ impl Services {
         let prompt =
             agent::studio_prompt(path, &note.marker.note, context, &items, Some(annotation));
         let words = note.marker.note.clone();
-        let selection = note.model.clone();
+        let mut fallback = self.able(kind);
+        let sent = kind;
+        let kind = match fallback.is_empty() {
+            true => sent,
+            false => fallback.remove(0),
+        };
+        let selection = match kind == sent {
+            true => note.model.clone(),
+            false => self.picks.get(kind),
+        };
         self.transcript = AgentTranscript {
             note: note.marker.note.clone(),
             streamed_answer: self.streams_answer(kind),
@@ -844,15 +854,6 @@ impl Services {
         let tx = self.tx.clone();
         thread::spawn(move || {
             let ws = Workspace { root };
-            // The chain as config.toml has it when the note is sent; each fallback agent runs
-            // with its own saved model and effort.
-            // ponytail: a project outside `projects/` runs with one agent, since the replay guard
-            // watches only `projects/*/project.json`; the upgrade is an engine parameter for extra
-            // watched files.
-            let guarded = guarded_project(&ws, &path);
-            let fallback = Config::load()
-                .map(|config| fallback_chain(&config, &config.agent.connected(), kind, guarded))
-                .unwrap_or_default();
             let done = match agent::run_with_fallback(
                 &ws,
                 kind,
@@ -862,6 +863,7 @@ impl Services {
                     project: Some(&path),
                     free_hand,
                     skills: &[],
+                    saved_model: true,
                 },
                 &selection,
                 &fallback,
@@ -2088,6 +2090,25 @@ mod tests {
         assert_eq!((alone.agent, alone.model), (AgentKind::Claude, opus));
         assert_eq!(alone.message.as_deref(), Some("Out of quota."));
         assert!(alone.unavailable);
+
+        // A free model that was gone gave way to another, and the row names the one that worked.
+        let gone = Selection {
+            model: Some("opencode/glm-5.3-flash-free".into()),
+            effort: None,
+        };
+        let replaced = AgentTranscript {
+            kind: Some(AgentKind::OpenCode),
+            usage: Some(Usage {
+                model: Some("opencode/hy4-flash-free".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let replaced = replaced.outcome(AgentKind::OpenCode, &gone, &picks);
+        assert_eq!(
+            replaced.model.model.as_deref(),
+            Some("opencode/hy4-flash-free")
+        );
     }
 
     #[test]
@@ -2186,39 +2207,5 @@ mod tests {
         // A completed readiness refresh makes a later picker request eligible again.
         requests.requested.clear();
         assert!(requests.request(AgentKind::OpenCode, false));
-    }
-
-    #[test]
-    fn fallback_is_off_for_a_project_outside_the_projects_folder() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = Workspace {
-            root: tmp.path().join("workspace"),
-        };
-        let project = |dir: PathBuf| {
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join(PROJECT_FILE), "{}").unwrap();
-            dir.join(PROJECT_FILE)
-        };
-        let inside = project(ws.projects().join("talk"));
-        let nested = project(ws.projects().join("talk").join("old"));
-        let outside = project(tmp.path().join("elsewhere"));
-        assert!(guarded_project(&ws, &inside));
-        assert!(!guarded_project(&ws, &nested));
-        assert!(!guarded_project(&ws, &outside));
-        assert!(!guarded_project(
-            &ws,
-            &tmp.path().join("missing").join(PROJECT_FILE)
-        ));
-
-        let mut config = Config::default();
-        config.agent.fallback = vec!["codex".into(), "hermes".into()];
-        // Hermes is written there by hand and was never connected, so it never takes a note.
-        let connected = [AgentKind::Claude, AgentKind::Codex];
-        let chain = |file: &Path| {
-            let guarded = guarded_project(&ws, file);
-            fallback_chain(&config, &connected, AgentKind::Claude, guarded)
-        };
-        assert_eq!(chain(&inside), [AgentKind::Codex]);
-        assert!(chain(&outside).is_empty());
     }
 }

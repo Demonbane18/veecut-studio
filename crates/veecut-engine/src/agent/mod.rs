@@ -9,7 +9,9 @@ mod decode;
 mod everywhere;
 mod free_hand;
 mod gemini;
+mod grok;
 mod hermes;
+mod keys;
 mod models;
 mod oh_my_pi;
 mod opencode;
@@ -17,6 +19,7 @@ mod picks;
 mod process;
 mod prompt;
 mod protocol;
+mod qwen;
 mod readiness;
 mod spec;
 
@@ -25,6 +28,7 @@ use std::fmt::Write as _;
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -35,7 +39,10 @@ use crate::workspace::Workspace;
 
 pub use decode::{Output, PlanItem, PlanState, StepKind};
 pub use everywhere::{Commands, EntryState, Everywhere};
-pub use models::{EffortChoice, ModelChoice, ModelCost, efforts, known_models, models};
+pub use keys::{Provider, forget_keys};
+pub use models::{
+    EffortChoice, ModelChoice, ModelCost, efforts, known_models, lists_models, models,
+};
 use picks::Picks;
 pub use picks::names_it;
 pub(crate) use process::{Group, find_program, spawn_group};
@@ -47,19 +54,35 @@ pub use readiness::{AgentStatus, Readiness, detect, installed};
 pub use spec::About;
 use spec::Scope;
 
-/// A coding agent VeeCut can drive.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// A coding agent VeeCut can drive. Written everywhere as its [`AgentKind::name`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AgentKind {
     OpenCode,
     Claude,
     Codex,
     Antigravity,
     Gemini,
+    Grok,
+    Qwen,
     Hermes,
-    #[serde(rename = "omp", alias = "oh-my-pi")]
     OhMyPi,
     Acp,
+    /// OpenCode on the models of a provider the person has a key for.
+    Key(Provider),
+}
+
+impl Serialize for AgentKind {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for AgentKind {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(from)?;
+        Self::from_name(&name)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown agent {name:?}")))
+    }
 }
 
 /// Stands for the prompt in agent commands, including overrides in config.toml.
@@ -220,16 +243,32 @@ impl Usage {
 }
 
 impl AgentKind {
-    pub const ALL: [AgentKind; 8] = [
-        AgentKind::OpenCode,
-        AgentKind::Claude,
-        AgentKind::Codex,
-        AgentKind::Antigravity,
-        AgentKind::Gemini,
-        AgentKind::Hermes,
-        AgentKind::OhMyPi,
-        AgentKind::Acp,
-    ];
+    pub const ALL: [AgentKind; 10 + keys::COUNT] = {
+        let mut all = [AgentKind::OpenCode; 10 + keys::COUNT];
+        all[1] = AgentKind::Claude;
+        all[2] = AgentKind::Codex;
+        all[3] = AgentKind::Antigravity;
+        all[4] = AgentKind::Gemini;
+        all[5] = AgentKind::Grok;
+        all[6] = AgentKind::Qwen;
+        all[7] = AgentKind::Hermes;
+        all[8] = AgentKind::OhMyPi;
+        all[9] = AgentKind::Acp;
+        let mut place = 0;
+        while place < keys::COUNT {
+            all[10 + place] = AgentKind::Key(Provider::at(place));
+            place += 1;
+        }
+        all
+    };
+
+    /// The provider whose key it works with, for one that bills every request to a key.
+    pub fn provider(self) -> Option<Provider> {
+        match self {
+            Self::Key(provider) => Some(provider),
+            _ => None,
+        }
+    }
 
     fn spec(self) -> &'static spec::Spec {
         match self {
@@ -238,9 +277,12 @@ impl AgentKind {
             Self::Codex => &codex::SPEC,
             Self::Antigravity => &antigravity::SPEC,
             Self::Gemini => &gemini::SPEC,
+            Self::Grok => &grok::SPEC,
+            Self::Qwen => &qwen::SPEC,
             Self::Hermes => &hermes::SPEC,
             Self::OhMyPi => &oh_my_pi::SPEC,
             Self::Acp => &acp::SPEC,
+            Self::Key(provider) => provider.spec(),
         }
     }
 
@@ -306,7 +348,7 @@ impl AgentKind {
 
     /// Per-run environment for the agent's default command. Sign-in remains untouched.
     fn lean_env(self, scope: &Scope) -> Vec<(&'static str, String)> {
-        (self.spec().env)(scope)
+        (self.spec().env)(self, scope)
     }
 }
 
@@ -343,6 +385,10 @@ pub enum FailureKind {
     Limit,
     /// The chosen model is not available to it.
     ModelUnavailable,
+    /// The provider of its model answered with an error that has no kind of its own.
+    Refused,
+    /// VeeCut did not start it, because this workspace could change what the agent may do.
+    Blocked,
 }
 
 /// A run that ended because the agent itself was unusable. Travels inside `anyhow::Error`;
@@ -369,14 +415,16 @@ impl Unavailable {
 
     /// `program`, which runs `agent`, is not on this computer.
     fn not_installed(agent: AgentKind, program: &str) -> Self {
+        let label = agent.label();
+        let what = match agent {
+            AgentKind::Key(_) => format!("{label} runs through OpenCode ({program}), which"),
+            _ => format!("{label} ({program})"),
+        };
+        let hint = agent.install_hint();
         Self::new(
             agent,
             FailureKind::NotInstalled,
-            format!(
-                "{} ({program}) is not installed. Install it with: {}",
-                agent.label(),
-                agent.install_hint()
-            ),
+            format!("{what} is not installed. Install it with: {hint}"),
         )
     }
 
@@ -386,6 +434,10 @@ impl Unavailable {
         let label = agent.label();
         let mut message = match kind {
             FailureKind::NotInstalled => return Self::not_installed(agent, agent.program()),
+            FailureKind::SignedOut if agent.provider().is_some() => format!(
+                "{label} did not accept your key. Give VeeCut a new one with `{}`.",
+                agent.sign_in_command()
+            ),
             FailureKind::SignedOut if agent.spec().protocol == Protocol::Acp => {
                 if agent == AgentKind::Acp {
                     format!(
@@ -402,6 +454,16 @@ impl Unavailable {
                 "{label} is not signed in, or its saved sign-in was rejected. Run `veecut connect {} --login`.",
                 agent.name()
             ),
+            FailureKind::Limit if agent.provider().is_some() => format!(
+                "Your {label} key has reached a limit or has no money left on it. Use another agent, or add money at {label}."
+            ),
+            FailureKind::Refused if agent.provider().is_some() => format!(
+                "{label} refused the request. Look at your balance and limits there, or use another agent."
+            ),
+            FailureKind::Refused => format!(
+                "The provider of {label}'s model refused the request. Try again, or use another agent."
+            ),
+            FailureKind::Blocked => format!("VeeCut did not start {label}."),
             FailureKind::Limit => format!(
                 "{label} has hit a usage or rate limit. Use another agent or wait for the limit to reset."
             ),
@@ -482,7 +544,20 @@ pub const AGENT_PROJECT_ENV: &str = "VEECUT_AGENT_PROJECT";
 
 /// The folder of the project that the agent run around this command is about.
 pub fn run_project() -> Option<PathBuf> {
-    let dir = std::env::var_os(AGENT_PROJECT_ENV).filter(|dir| !dir.is_empty());
+    of_the_run(AGENT_PROJECT_ENV)
+}
+
+/// The workspace of a run, in the environment of its agent. A command the agent runs works in no
+/// other one: what it may read and change ends at the workspace.
+pub const AGENT_WORKSPACE_ENV: &str = "VEECUT_AGENT_WORKSPACE";
+
+/// The workspace of the agent run around this command.
+pub fn run_workspace() -> Option<PathBuf> {
+    of_the_run(AGENT_WORKSPACE_ENV)
+}
+
+fn of_the_run(name: &str) -> Option<PathBuf> {
+    let dir = std::env::var_os(name).filter(|dir| !dir.is_empty());
     dir.map(PathBuf::from).filter(|_| started_by_veecut())
 }
 
@@ -500,6 +575,9 @@ pub struct Request<'a> {
     /// Styles and skills picked beside the words. One that the words name counts too, and the rest
     /// of what is installed stays out of the agent's sight.
     pub skills: &'a [String],
+    /// The model is the one the person keeps for this agent, not one named for this run. When it was
+    /// one of OpenCode's free models and is gone, the run goes on with another free one.
+    pub saved_model: bool,
 }
 
 impl<'a> From<&'a str> for Request<'a> {
@@ -510,6 +588,7 @@ impl<'a> From<&'a str> for Request<'a> {
             project: None,
             free_hand: false,
             skills: &[],
+            saved_model: false,
         }
     }
 }
@@ -579,6 +658,28 @@ pub fn run(
     if request.free_hand {
         free_hand::check(kind, custom.is_some())?;
     }
+    if kind == AgentKind::Qwen && custom.is_none() {
+        qwen::check(&ws.root)?;
+    }
+    let name = agent_program(&config, kind);
+    let mut program = find_program(name).ok_or_else(|| Unavailable::not_installed(kind, name))?;
+    let mut setup = match custom {
+        Some(_) => Setup::default(),
+        None => {
+            let (selection, program) = (selection.clone(), program.clone());
+            let saved = request.saved_model;
+            match unless_stopped(stop, move || setup(kind, &selection, saved, &program)) {
+                Some(setup) => setup?,
+                None => return Ok(Outcome::Stopped),
+            }
+        }
+    };
+    // Last, because a list of models takes a while and the person can take the key back meanwhile.
+    if let AgentKind::Key(provider) = kind
+        && !provider.has_key()
+    {
+        return Err(provider.no_key().into());
+    }
     let project = request.folder();
     // Without a named project the agent works on the one that was changed last.
     let latest = match project {
@@ -591,6 +692,11 @@ pub fn run(
     if request.free_hand {
         prompt.push_str(&free_hand::briefing(project.as_deref()));
     }
+    // Neither has a shell here, and Grok reads AGENTS.md by itself only in a folder it was told to
+    // trust.
+    if custom.is_none() && matches!(kind, AgentKind::Grok | AgentKind::Qwen) {
+        prompt.push_str("Read AGENTS.md in this folder first and follow it. You have no shell: where it or a skill names a `veecut` command, call VeeCut's tool for it.\n");
+    }
     if !prompt.is_empty() {
         prompt.push('\n');
     }
@@ -601,8 +707,6 @@ pub fn run(
         free_hand: request.free_hand,
     };
     let (mut argv, format) = build_command(kind, custom, selection, &prompt);
-    let name = agent_program(&config, kind);
-    let mut program = find_program(name).ok_or_else(|| Unavailable::not_installed(kind, name))?;
     if custom.is_none() {
         (kind.spec().prepare)(&mut argv, &scope);
         if let Some(project) = &project {
@@ -638,7 +742,7 @@ pub fn run(
         root: &ws.root,
         env: &env,
     };
-    let outcome = if format == Protocol::Acp {
+    let mut outcome = if format == Protocol::Acp {
         let veecut = find_program("veecut")
             .context("VeeCut's MCP server is missing. Put the veecut program on PATH.")?;
         let root = real_path(&ws.root)?;
@@ -646,10 +750,6 @@ pub fn run(
         let mut decoder = Decoder::new(format);
         decoder.common.agent = Some(kind);
         decoder.common.model = model.map(str::to_owned);
-        let mut setup = match kind {
-            AgentKind::OpenCode if custom.is_none() => opencode::setup(selection),
-            _ => Setup::default(),
-        };
         setup.project = project;
         setup.free_hand = request.free_hand;
         decoder.start_acp(&root, &veecut, setup, &prompt);
@@ -657,6 +757,20 @@ pub fn run(
     } else {
         drive(&spawn, stop, format, model, Some(kind), on_output)
     };
+    // OpenCode does not say why a provider refused. The provider itself knows about the key.
+    if let AgentKind::Key(provider) = kind
+        && unavailable(&outcome).is_some_and(|failure| failure.kind == FailureKind::Refused)
+    {
+        match unless_stopped(stop, move || provider.refuses_saved_key()) {
+            Some(true) => {
+                let said = "the key is not valid";
+                let refused = Unavailable::reported(kind, FailureKind::SignedOut, None, said);
+                outcome = Err(refused.into());
+            }
+            Some(false) => {}
+            None => outcome = Ok(Outcome::Stopped),
+        }
+    }
     match (leash, &outcome) {
         (leash, Ok(Outcome::Finished(_))) => leash.into_iter().for_each(Leash::finish),
         // The first cut it was making ends with it, in a moment.
@@ -671,6 +785,38 @@ pub fn run(
     outcome
 }
 
+/// What a default command that speaks ACP gets before the prompt.
+fn setup(kind: AgentKind, selection: &Selection, saved: bool, program: &Path) -> Result<Setup> {
+    match kind {
+        AgentKind::OpenCode | AgentKind::Key(_) => opencode::setup(kind, selection, saved, program),
+        AgentKind::Grok | AgentKind::Qwen => Ok(Setup {
+            model: spec::chosen(selection).0.map(str::to_owned),
+            ..Setup::default()
+        }),
+        _ => Ok(Setup::default()),
+    }
+}
+
+/// What `work` gives, or nothing once `stop` is used. `work` then goes on by itself, so it has to
+/// have an end of its own.
+fn unless_stopped<T: Send + 'static>(
+    stop: &Stop,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    if stop.is_stopped() {
+        return None;
+    }
+    let (done, waiting) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(work()));
+    loop {
+        match waiting.recv_timeout(Duration::from_millis(50)) {
+            Ok(result) => return (!stop.is_stopped()).then_some(result),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !stop.is_stopped() => {}
+            Err(_) => return None,
+        }
+    }
+}
+
 /// `path` as an agent sees it once it runs there. OpenCode takes a file named through a symlink
 /// for one outside the workspace. Windows keeps the plain form, because many programs cannot open
 /// the `\\?\` one.
@@ -683,7 +829,8 @@ fn real_path(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// The environment [`run`] adds for an agent: a default command's lean context (see
-/// [`AgentKind::lean_env`]), and [`AGENT_RUN_ENV`] for every command, custom ones included.
+/// [`AgentKind::lean_env`]), and [`AGENT_RUN_ENV`] and [`AGENT_WORKSPACE_ENV`] for every command,
+/// custom ones included.
 fn run_env(
     kind: AgentKind,
     custom: bool,
@@ -696,6 +843,10 @@ fn run_env(
         kind.lean_env(scope)
     };
     env.push((AGENT_RUN_ENV, mark));
+    // A name that is no text would come out as another one, in which no command may work.
+    if let Some(root) = scope.root.to_str() {
+        env.push((AGENT_WORKSPACE_ENV, root.to_owned()));
+    }
     env
 }
 
@@ -732,17 +883,21 @@ fn agent_program(config: &Config, kind: AgentKind) -> &str {
 /// [`run`], then each agent in `fallback` in order (see
 /// [`crate::config::AgentConfig::fallback_for`]), each with its own saved selection
 /// ([`Config::agent_selection`]). The next agent starts only when the last attempt ended
-/// [`Unavailable`], `stop` was not used, the next agent's program is found and the project state
-/// (every `projects/*/project.json`, `my-style.toml` and `my-rules.md`) could be read and is
+/// [`Unavailable`], `stop` was not used, the next agent is still connected and installed, and the
+/// project state (every `projects/*/project.json`, the request's own project, `my-style.toml` and
+/// `my-rules.md`) could be read and is
 /// byte for byte what it was before that attempt, so no agent repeats another's edit. An
 /// [`Output::Switched`] goes out just before each next agent starts, and [`Output::Usage`] stays
 /// a running total for the whole call. Its cost is unknown once two agents used tokens, or when
 /// the agent the call ends with reported no usage.
 ///
-/// When the chain runs out, the error is the [`Unavailable`] of the last agent that started;
-/// the earlier failures went out in [`Output::Switched`]. It is the first agent's when no
-/// fallback agent's program was found. A next agent that fails before or at its start ends the
-/// call with that error, which names the agent.
+/// When the chain runs out, the error is the [`Unavailable`] of the last agent that was tried;
+/// the earlier failures went out in [`Output::Switched`]. It is the first agent's when none of the
+/// others is there. A next agent that fails before or at its start for another reason ends the call
+/// with that error, which names the agent.
+///
+/// No agent is tried in a workspace with a link that leads to somebody's keys. That is
+/// [`FailureKind::Blocked`] for `kind`.
 pub fn run_with_fallback(
     ws: &Workspace,
     kind: AgentKind,
@@ -752,46 +907,62 @@ pub fn run_with_fallback(
     stop: &Stop,
     on_output: &mut dyn FnMut(Output),
 ) -> Result<Outcome> {
-    let config = Config::load()?;
-    let installed = |agent: AgentKind| {
-        let custom = config
-            .agent
-            .command(agent)
-            .is_some_and(|command| !command.is_empty());
-        let may = !request.free_hand || free_hand::check(agent, custom).is_ok();
-        may && readiness::installed(agent, &config)
+    // Read anew each time: the person can disconnect an agent while another one works.
+    let ready = |agent: AgentKind| {
+        Config::load().is_ok_and(|config| {
+            config.agent.connected().contains(&agent)
+                && config.agent.takes(agent, request.free_hand)
+                && readiness::installed(agent, &config)
+        })
     };
+    let root = ws.root.clone();
+    match unless_stopped(stop, move || keys::link(&root)) {
+        None => return Ok(Outcome::Stopped),
+        Some(None) => {}
+        Some(Some(link)) => {
+            let why = format!(
+                "{} is a link to a place with keys, which an agent could read through it. Remove the link, then try again.",
+                link.display()
+            );
+            return Err(Unavailable::new(kind, FailureKind::Blocked, why).into());
+        }
+    }
+    let project = request.folder();
     fallback_loop(
-        ws,
+        &|| project_state(ws, project.as_deref()),
         kind,
         fallback,
         stop,
-        &installed,
+        &ready,
         on_output,
         &mut |agent, emit| {
-            let saved;
-            let selection = if agent == kind {
-                selection
-            } else {
-                saved = config.agent_selection(agent);
-                &saved
+            if agent == kind {
+                return run(ws, agent, request, selection, stop, emit);
+            }
+            let saved = Config::load()?.agent_selection(agent);
+            let request = Request {
+                saved_model: true,
+                ..request
             };
-            run(ws, agent, request, selection, stop, emit)
+            run(ws, agent, request, &saved, stop, emit)
         },
     )
 }
 
+/// The files that show whether an attempt changed something, with what is in them.
+type ProjectState = Vec<(PathBuf, Vec<u8>)>;
+
 /// One agent's run inside [`fallback_loop`]: the agent and where its output goes.
 type Attempt<'a> = dyn FnMut(AgentKind, &mut dyn FnMut(Output)) -> Result<Outcome> + 'a;
 
-/// The loop behind [`run_with_fallback`]. `installed` is the program lookup [`run`] makes and
-/// `attempt` one agent's run, so a test can fake both.
+/// The loop behind [`run_with_fallback`]. `state` reads the project, `ready` says whether an agent
+/// can be next and `attempt` is one agent's run, so a test can fake them.
 fn fallback_loop(
-    ws: &Workspace,
+    state: &dyn Fn() -> io::Result<ProjectState>,
     first: AgentKind,
     fallback: &[AgentKind],
     stop: &Stop,
-    installed: &dyn Fn(AgentKind) -> bool,
+    ready: &dyn Fn(AgentKind) -> bool,
     on_output: &mut dyn FnMut(Output),
     attempt: &mut Attempt<'_>,
 ) -> Result<Outcome> {
@@ -800,7 +971,7 @@ fn fallback_loop(
     let mut before = if fallback.is_empty() {
         None
     } else {
-        project_state(ws).ok()
+        state().ok()
     };
     let mut last = forward_attempt(first, None, on_output, attempt);
     // What the attempts before `last` used, and whether any of them sent usage.
@@ -815,10 +986,10 @@ fn fallback_loop(
             ended = Some(Ok(Outcome::Stopped));
             break;
         }
-        if !installed(next) {
+        if !ready(next) {
             continue;
         }
-        let now = project_state(ws).ok();
+        let now = state().ok();
         match (&before, &now) {
             (Some(before), Some(now)) if before == now => {}
             (Some(_), Some(_)) => {
@@ -850,8 +1021,9 @@ fn fallback_loop(
             spoke,
         } = forward_attempt(next, done.as_ref(), on_output, attempt);
         let result = match result {
-            // Without a line of output it never got going: it failed before or at its start.
-            Err(error) if !spoke => {
+            // Without a line of output it never got going: it failed before or at its start. An
+            // agent that says why it cannot work is passed over like any other.
+            Err(error) if !spoke && !error.is::<Unavailable>() => {
                 return Err(error.context(format!("{} could not start", next.label())));
             }
             result => result,
@@ -869,6 +1041,7 @@ fn fallback_loop(
             cost_usd: None,
             first_request_input_tokens: None,
             free_plan_quota: false,
+            model: None,
             ..done.unwrap_or_default()
         }));
     }
@@ -916,12 +1089,13 @@ fn unavailable(result: &Result<Outcome>) -> Option<&Unavailable> {
     result.as_ref().err()?.downcast_ref()
 }
 
-/// What a second agent could repeat an edit in: every `projects/*/project.json`,
-/// `my-style.toml` and `my-rules.md`, as sorted (path, bytes) pairs. A missing file or folder is
-/// absent; any other error leaves the state unknown, and no agent may take over on that.
+/// What a second agent could repeat an edit in: every `projects/*/project.json`, the one in the
+/// folder `project`, which can be elsewhere in the workspace, `my-style.toml` and `my-rules.md`, as
+/// sorted (path, bytes) pairs. A missing file or folder is absent; any other error leaves the state
+/// unknown, and no agent may take over on that.
 /// ponytail: holds every project file in memory for each check; compare hashes if workspaces
 /// with many large projects make that slow.
-fn project_state(ws: &Workspace) -> io::Result<Vec<(PathBuf, Vec<u8>)>> {
+fn project_state(ws: &Workspace, project: Option<&Path>) -> io::Result<ProjectState> {
     // A plain file in `projects/` makes its `project.json` path "not a directory".
     let absent = |error: &io::Error| {
         matches!(
@@ -930,6 +1104,7 @@ fn project_state(ws: &Workspace) -> io::Result<Vec<(PathBuf, Vec<u8>)>> {
         )
     };
     let mut paths = vec![ws.style_path(), ws.rules_path()];
+    paths.extend(project.map(|folder| folder.join(PROJECT_FILE)));
     match std::fs::read_dir(ws.projects()) {
         Ok(entries) => {
             for entry in entries {
@@ -940,6 +1115,7 @@ fn project_state(ws: &Workspace) -> io::Result<Vec<(PathBuf, Vec<u8>)>> {
         Err(error) => return Err(error),
     }
     paths.sort();
+    paths.dedup();
     let mut state = Vec::with_capacity(paths.len());
     for path in paths {
         match std::fs::read(&path) {
@@ -966,11 +1142,14 @@ fn project_changed(failure: Unavailable) -> Unavailable {
 }
 
 /// Runs the agent CLI's own sign-in ([`AgentKind::sign_in_command`]) in this terminal with
-/// inherited input and output, in the current folder and without the workspace's `.env`.
+/// inherited input and output, in [`readiness::own_folder`].
 /// Errors when the CLI is missing, when the agent has a custom command override (VeeCut cannot
 /// know how that command signs in) or when stdin is not a terminal. Never installs anything.
 /// Finds and starts the CLI the way [`run`] does, npm shims included.
 pub fn sign_in(kind: AgentKind) -> Result<ExitStatus> {
+    if kind.provider().is_some() {
+        anyhow::bail!("{} takes a key and has no sign-in.", kind.label());
+    }
     if kind.sign_in_command().is_empty() {
         anyhow::bail!(
             "{} has no built-in sign-in command. Configure its ACP command in {}, then sign in with that CLI's own command.",
@@ -1004,7 +1183,11 @@ pub fn sign_in(kind: AgentKind) -> Result<ExitStatus> {
         .skip(1)
         .map(str::to_owned)
         .collect();
+    let folder = readiness::made_own_folder()?;
     agent_command(&program, &args)
+        .current_dir(&folder)
+        // As in a run: OpenCode goes by this one.
+        .env("PWD", &folder)
         .status()
         .with_context(|| format!("starting {}", program.display()))
 }
@@ -1428,6 +1611,9 @@ mod output_tests {
         assert!(codex.contains(r#"-c web_search="disabled""#));
         // An unknown feature must not end the run, as `--disable` would.
         assert!(!codex.contains("--disable"));
+
+        let grok = argv(AgentKind::Grok, None, None).join(" ");
+        assert!(grok.contains("--permission-mode default") && grok.contains("--deny Bash"));
     }
 
     #[test]
@@ -1475,17 +1661,15 @@ mod output_tests {
             servers["veecut"]["default_tools_approval_mode"].as_str(),
             Some("approve")
         );
-        // OpenCode: the workspace's opencode.json carries the server and the person's global
-        // config folder is replaced by one inside the workspace.
+        // OpenCode: the server comes over ACP, and VeeCut's own folder stands in for the person's
+        // global config folder. One in the workspace could come with it from somebody else, and
+        // start programs.
         let env = AgentKind::OpenCode.lean_env(&Scope::plain(Path::new("/work/space")));
         let (_, config_home) = env
             .iter()
             .find(|(key, _)| *key == "XDG_CONFIG_HOME")
             .expect("config home");
-        assert_eq!(
-            Path::new(config_home),
-            Path::new("/work/space").join(".veecut/agent-config")
-        );
+        assert_eq!(Path::new(config_home), readiness::own_folder());
         assert!(
             env.iter()
                 .all(|(key, _)| *key != "XDG_DATA_HOME" && *key != "HOME")
@@ -1563,7 +1747,7 @@ mod output_tests {
     ) -> (Result<Outcome>, Vec<Output>, Vec<AgentKind>) {
         let (mut seen, mut tried) = (Vec::new(), Vec::new());
         let result = fallback_loop(
-            ws,
+            &|| project_state(ws, None),
             AgentKind::Claude,
             chain,
             stop,
@@ -1675,6 +1859,17 @@ mod output_tests {
             format!("{:#}", result.unwrap_err()),
             "OpenCode could not start: starting /bin/opencode: Permission denied"
         );
+
+        // One that says without starting why it cannot work, such as a provider whose key is gone,
+        // is passed over.
+        let deepseek = AgentKind::from_name("deepseek").unwrap();
+        let chain = [deepseek, OpenCode];
+        let (result, _, tried) = fake_chain(&ws, &chain, &[], &stop, |agent, _| match agent {
+            OpenCode => finished(),
+            _ => Err(limited(agent).into()),
+        });
+        assert!(result.is_ok());
+        assert_eq!(tried, [Claude, deepseek, OpenCode]);
     }
 
     #[test]
@@ -1722,7 +1917,7 @@ mod output_tests {
         // A project state that cannot be read allows no switch either: the failure stands as it
         // is. A folder where `my-rules.md` should be cannot be read as a file.
         std::fs::create_dir(ws.rules_path()).unwrap();
-        assert!(project_state(&ws).is_err());
+        assert!(project_state(&ws, None).is_err());
         let (result, seen, tried) = fake_chain(&ws, &chain, &[], &Stop::default(), |agent, _| {
             Err(limited(agent).into())
         });
@@ -1839,23 +2034,55 @@ mod output_tests {
             if kind == AgentKind::Acp {
                 continue;
             }
+            // A key goes to VeeCut itself.
+            let expected = match kind.provider() {
+                Some(_) => "veecut",
+                None => kind.program(),
+            };
             let program = kind.sign_in_command().split_whitespace().next();
-            assert_eq!(program, Some(kind.program()), "{kind:?}");
+            assert_eq!(program, Some(expected), "{kind:?}");
         }
     }
 
     #[test]
     fn every_agent_a_run_starts_carries_the_run_marker() {
         let scope = &Scope::plain(Path::new("/work/space"));
-        let marker = (AGENT_RUN_ENV, "1".to_string());
+        let markers = [
+            (AGENT_RUN_ENV, "1".to_string()),
+            (AGENT_WORKSPACE_ENV, "/work/space".into()),
+        ];
         for kind in AgentKind::ALL {
-            let default = run_env(kind, false, scope, marker.1.clone());
-            let custom = run_env(kind, true, scope, marker.1.clone());
-            assert!(default.contains(&marker), "{kind:?}");
-            assert!(custom.contains(&marker), "{kind:?}");
+            let default = run_env(kind, false, scope, "1".into());
+            let custom = run_env(kind, true, scope, "1".into());
+            assert!(default.ends_with(&markers), "{kind:?}");
             // Only a default command adds the lean context.
-            assert_eq!(default.len(), kind.lean_env(scope).len() + 1, "{kind:?}");
-            assert_eq!(custom, std::slice::from_ref(&marker), "{kind:?}");
+            assert_eq!(default.len(), kind.lean_env(scope).len() + 2, "{kind:?}");
+            assert_eq!(custom, markers, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn a_project_outside_the_projects_folder_is_watched_too() {
+        let (_tmp, ws) = fallback_workspace();
+        let archived = ws.root.join("archive/cut");
+        std::fs::create_dir_all(&archived).unwrap();
+        std::fs::write(archived.join(PROJECT_FILE), "{}").unwrap();
+        let state = || project_state(&ws, Some(&archived)).unwrap();
+        let before = state();
+        assert_eq!(before.len(), 2);
+        std::fs::write(archived.join(PROJECT_FILE), r#"{"changed":true}"#).unwrap();
+        assert_ne!(before, state());
+        let named = ws.projects().join("talk");
+        assert_eq!(project_state(&ws, Some(&named)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn stop_ends_the_wait_for_work_that_goes_on() {
+        let stop = Stop::default();
+        assert_eq!(unless_stopped(&stop, || 1), Some(1));
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        stop.stop();
+        assert_eq!(unless_stopped(&stop, move || held.recv().is_ok()), None);
+        drop(release);
     }
 }

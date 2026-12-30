@@ -184,4 +184,6 @@ agents_may_pay = true
 
 A workspace `.env` accepts only `GROQ_API_KEY`, `PEXELS_API_KEY`, `GITHUB_TOKEN`, `GEMINI_VOICE_KEY`, `ELEVENLABS_API_KEY`, `PIXABAY_API_KEY` and `FREESOUND_API_KEY`. The last two are kept for compatibility; this build does not use them. A value your shell already set wins, even an empty one. The exception is a key you save in Connections, which VeeCut uses until it closes. Every other key is ignored with a warning that names the key, never its value. VeeCut does not pass these keys to agents.
 
+The keys of model providers are kept apart, in `~/.veecut/agent-keys.env`; [connect one](agents.md#with-a-key) in Studio or with `veecut connect`. A `DEEPSEEK_API_KEY` or `OPENAI_API_KEY` that you set for another program does not count.
+
 Set `VEECUT_HOME`, `VEECUT_HIGGSFIELD`, executable paths and other process settings in your shell before you start VeeCut, not in a workspace `.env`.

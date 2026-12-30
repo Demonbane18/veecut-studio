@@ -9,9 +9,9 @@ use anyhow::{Context, Result, ensure};
 use super::models::{EffortChoice, ModelChoice, ModelCost, level, levels, model_name};
 use super::process::find_program;
 use super::protocol::Protocol;
-use super::readiness::{CheckOutput, check_command};
+use super::readiness::{CheckOutput, check_command, made_own_folder};
 use super::spec::{self, About, Probe, Scope, Spec};
-use super::{CODEX_VEECUT_MCP, PROMPT, Selection};
+use super::{AgentKind, CODEX_VEECUT_MCP, PROMPT, Selection};
 
 pub(super) const SPEC: Spec = Spec {
     name: "codex",
@@ -172,12 +172,12 @@ fn model_choice(id: &str, note: &str) -> ModelChoice {
     }
 }
 
-fn discover_models() -> Result<Vec<ModelChoice>> {
+fn discover_models(_: AgentKind) -> Result<Vec<ModelChoice>> {
     let program = find_program(SPEC.program).context("Codex is not installed")?;
     let output = check_command(
         &program,
         &["debug".into(), "models".into()],
-        &std::env::current_dir()?,
+        &made_own_folder()?,
         Duration::from_secs(15),
         8 << 20,
     )?;

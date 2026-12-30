@@ -190,6 +190,8 @@ fn worth_a_line(progress: &str) -> bool {
 }
 
 fn main() -> ExitCode {
+    // SAFETY: nothing has started a thread yet.
+    unsafe { veecut_engine::agent::forget_keys() };
     veecut_engine::transcribe::serve_speech_model();
     veecut_engine::sound::serve();
     veecut_engine::media::raise_open_file_limit();

@@ -5,7 +5,7 @@ use super::models::{EffortChoice, ModelChoice, ModelCost, levels, model_name};
 use super::protocol::Protocol;
 use super::readiness::CheckOutput;
 use super::spec::{self, About, Probe, Scope, Spec};
-use super::{PROMPT, Selection, ULTRACODE, VEECUT_MCP_JSON};
+use super::{AgentKind, PROMPT, Selection, ULTRACODE, VEECUT_MCP_JSON};
 
 pub(super) const SPEC: Spec = Spec {
     name: "claude",
@@ -67,7 +67,9 @@ fn install_hint() -> &'static str {
 }
 
 /// What a run may do without asking, and it can ask nobody.
-const ALLOWED: &str = "Bash(veecut),Bash(veecut *),mcp__veecut,Read,Glob,Grep,Skill,TodoWrite";
+/// The three that read end at the workspace, links followed: a plain `Read` would allow any file.
+const ALLOWED: &str =
+    "Bash(veecut),Bash(veecut *),mcp__veecut,Read(./**),Glob(./**),Grep(./**),Skill,TodoWrite";
 const SAFE_SETTINGS: &str = r#"{"disableAllHooks":true,"disableSkillShellExecution":true}"#;
 
 /// Claude may use VeeCut's tools and the veecut command and read files, and nothing else:
@@ -96,7 +98,7 @@ fn argv(selection: &Selection) -> Vec<String> {
         "--allowedTools",
         &allowed,
         "--disallowedTools",
-        "Read(./.env),Read(./.env.*),Monitor,ScheduleWakeup,CronCreate",
+        "Read(./.env),Read(./.env.*),Read(//**/agent-keys.env),Monitor,ScheduleWakeup,CronCreate",
     ]);
     add(SPEC.lean_args);
     if let Some(model) = model {
@@ -133,7 +135,7 @@ fn prepare(argv: &mut Vec<String>, scope: &Scope) {
     if scope.free_hand
         && let Some(allowed) = after(argv, "--allowedTools")
     {
-        argv[allowed + 1].push_str(",Bash,Edit,Write");
+        argv[allowed + 1].push_str(",Bash,Edit,Write,Read,Glob,Grep");
     }
     if !scope.picks.hidden.is_empty()
         && let Some(settings) = after(argv, "--settings")
@@ -160,7 +162,7 @@ fn prepare(argv: &mut Vec<String>, scope: &Scope) {
 /// Claude's auto-memory is switched off so no per-user memory enters the prompt. A first cut can
 /// take many minutes. Claude puts a command into the background after two, and ends the turn of a
 /// `-p` run with "it is still running", so here it waits for up to an hour.
-fn env(_: &Scope) -> Vec<(&'static str, String)> {
+fn env(_: AgentKind, _: &Scope) -> Vec<(&'static str, String)> {
     const HOUR: &str = "3600000";
     vec![
         ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1".into()),
@@ -219,7 +221,7 @@ mod tests {
                 "--allowedTools",
                 ALLOWED,
                 "--disallowedTools",
-                "Read(./.env),Read(./.env.*),Monitor,ScheduleWakeup,CronCreate",
+                "Read(./.env),Read(./.env.*),Read(//**/agent-keys.env),Monitor,ScheduleWakeup,CronCreate",
                 "--setting-sources",
                 "project,local",
                 "--strict-mcp-config",
@@ -244,7 +246,7 @@ mod tests {
                 "--allowedTools",
                 ALLOWED,
                 "--disallowedTools",
-                "Read(./.env),Read(./.env.*),Monitor,ScheduleWakeup,CronCreate",
+                "Read(./.env),Read(./.env.*),Read(//**/agent-keys.env),Monitor,ScheduleWakeup,CronCreate",
                 "--setting-sources",
                 "project,local",
                 "--strict-mcp-config",
@@ -343,7 +345,7 @@ mod tests {
                 "--allowedTools",
                 &format!("{ALLOWED},Workflow"),
                 "--disallowedTools",
-                "Read(./.env),Read(./.env.*),Monitor,ScheduleWakeup,CronCreate",
+                "Read(./.env),Read(./.env.*),Read(//**/agent-keys.env),Monitor,ScheduleWakeup,CronCreate",
                 "--setting-sources",
                 "project,local",
                 "--strict-mcp-config",

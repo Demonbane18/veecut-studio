@@ -5827,6 +5827,7 @@ dependencies = [
  "toml",
  "veecut-engine",
  "veecut-studio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

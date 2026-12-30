@@ -4,6 +4,13 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ## Unreleased
 
+- There is no default agent any more. A request goes to the first agent you connected that can work, and when that one is signed out or at its limit, the next one goes on. Before, VeeCut stopped there unless you had set backups. **Use first** on a card, or the agent's name in the prompt box, changes the order. Your default and backups from before keep their places.
+- **Pay with a key.** Paste a key from DeepSeek, OpenRouter, OpenAI, Anthropic, Google, xAI, Mistral, Kimi, Z.ai or Alibaba in Connections, or run `veecut connect deepseek`. Its models work through OpenCode and show their prices. Such a provider works only when none of your other agents can, unless you put it first.
+- Grok Build and Qwen Code can take your requests, next to the agents there were.
+- When OpenCode stops offering the free model you had chosen, such as GLM 5.3 Flash, VeeCut goes on with another free one that keeps no prompts. It used to stop and ask.
+- **Security:** a workspace that somebody sent you could start a program of theirs when a request in it went to OpenCode, with settings hidden in its `.veecut/agent-config` folder. VeeCut now keeps those settings in its own folder, and checks, lists models and signs in there too.
+- OpenCode, when VeeCut starts it, can no longer read `.env` by calling it `.ENV` on a Mac, search inside it, put a key from your environment into a command or write a file with `>`. Claude, when VeeCut starts it, reads only the workspace's files; it could read any file before. No agent starts in a workspace with a link that leads to your keys, and the commands of an agent work in no other workspace.
+
 ## [0.5.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.5.0) - 2026-12-28
 
 Your agent can design its own graphics now, and speech to text works on more Windows PCs. Edits you made before open and look the same.

@@ -9,10 +9,11 @@ use std::collections::BTreeMap;
 
 use crate::agent::{AgentKind, Selection};
 
-/// VeeCut's global folder: `VEECUT_HOME`, else `~/.veecut`.
+/// VeeCut's global folder: `VEECUT_HOME`, else `~/.veecut`. Always absolute: an agent that gets a
+/// path in it runs in another folder.
 pub fn home() -> PathBuf {
     match std::env::var_os("VEECUT_HOME") {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        Some(dir) if !dir.is_empty() => std::path::absolute(&dir).unwrap_or(dir.into()),
         _ => dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join(".veecut"),
@@ -81,22 +82,24 @@ impl Default for SkillsConfig {
     }
 }
 
-/// Which coding agent runs by default, optional command overrides and the model and effort
-/// each agent runs with. An override is the full command as a list; `{prompt}` is replaced with
+/// The agents requests go to, optional command overrides and the model and effort each agent runs
+/// with. An override is the full command as a list; `{prompt}` is replaced with
 /// the prompt, which is appended when absent. An override is used as written: it ignores
 /// the selection. `acp` is the only way to run another ACP agent: its executable and literal
 /// arguments, which get the prompt over ACP instead of on the command line.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentConfig {
-    /// The agent that gets a note when none is named; one of the connected ones. VeeCut never
-    /// picks it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub default: Option<String>,
-    /// The agents the person connected, by [`AgentKind::name`]; read it through
-    /// [`AgentConfig::connected`].
+    /// The agents the person connected, by [`AgentKind::name`], in the order requests try them;
+    /// read it through [`AgentConfig::connected`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connected: Option<Vec<String>>,
+    /// Up to VeeCut 0.5 one agent was the default and only those in `fallback` stood in for it.
+    /// Both are only read, for their place in `connected`.
+    #[serde(skip_serializing)]
+    default: Option<String>,
+    #[serde(skip_serializing)]
+    fallback: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opencode: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -108,16 +111,15 @@ pub struct AgentConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub antigravity: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub grok: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qwen: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub hermes: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub omp: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub acp: Option<Vec<String>>,
-    /// `[agent] fallback = ["codex", "opencode"]`: agents to try, in order, when the chosen one
-    /// cannot run. Empty by default. Names VeeCut does not know are ignored (a typo must not
-    /// break the config).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub fallback: Vec<String>,
     /// `[agent] free_hand = true`: requests go out with a free hand (see
     /// [`crate::agent::Request::free_hand`]). Off by default.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -136,39 +138,55 @@ impl AgentConfig {
             AgentKind::Codex => self.codex.as_deref(),
             AgentKind::Gemini => self.gemini.as_deref(),
             AgentKind::Antigravity => self.antigravity.as_deref(),
+            AgentKind::Grok => self.grok.as_deref(),
+            AgentKind::Qwen => self.qwen.as_deref(),
             AgentKind::Hermes => self.hermes.as_deref(),
             AgentKind::OhMyPi => self.omp.as_deref(),
             AgentKind::Acp => self.acp.as_deref(),
+            AgentKind::Key(_) => None,
         }
     }
 
-    /// The agents the person connected, in the order they did it. VeeCut checks, starts and shows
-    /// only these. A file from before `connected` was saved counts what its owner had set up: a
-    /// custom command, a saved model, a fallback, or a default other than the `opencode` that
-    /// VeeCut used to write by itself.
+    /// The agents the person connected, in the order requests try them. VeeCut checks, starts and
+    /// shows only these. Names it does not know are left out, so a typo breaks nothing. A file from
+    /// before `connected` was saved counts what its owner had set up: a custom command, a saved
+    /// model, a fallback, or a default other than the `opencode` that VeeCut used to write by itself.
     pub fn connected(&self) -> Vec<AgentKind> {
-        let mut kinds = Vec::new();
-        let mut add = |kind: AgentKind| {
+        let named = |name: &String| AgentKind::from_name(name);
+        let default = self.default.iter().filter_map(named);
+        let fallback = self.fallback.iter().filter_map(named);
+        let listed: Vec<AgentKind> = match &self.connected {
+            Some(names) => names.iter().filter_map(named).collect(),
+            None => {
+                let mine = !self.fallback.is_empty();
+                let default = default.clone();
+                let default = default.filter(|kind| *kind != AgentKind::OpenCode || mine);
+                let set_up = AgentKind::ALL.into_iter().filter(|kind| {
+                    self.command(*kind).is_some() || self.selection.contains_key(kind.name())
+                });
+                default.chain(set_up).chain(fallback.clone()).collect()
+            }
+        };
+        // The default went first, or without one the first in the list, and then `fallback`.
+        let mut first = default.chain(listed.first().copied());
+        let first = first.find(|kind| listed.contains(kind));
+        let fallback = fallback.filter(|kind| listed.contains(kind));
+        let mut kinds = Vec::with_capacity(listed.len());
+        for kind in first.into_iter().chain(fallback).chain(listed.clone()) {
             if !kinds.contains(&kind) {
                 kinds.push(kind);
             }
-        };
-        let named = |name: &String| AgentKind::from_name(name);
-        if let Some(names) = &self.connected {
-            names.iter().filter_map(named).for_each(add);
-            return kinds;
         }
-        let set_up = |kind: &AgentKind| {
-            self.command(*kind).is_some() || self.selection.contains_key(kind.name())
-        };
-        if let Some(kind) = self.default.as_ref().and_then(named)
-            && (kind != AgentKind::OpenCode || !self.fallback.is_empty())
-        {
-            add(kind);
-        }
-        AgentKind::ALL.into_iter().filter(set_up).for_each(&mut add);
-        self.fallback.iter().filter_map(named).for_each(add);
         kinds
+    }
+
+    /// Whether requests can go to `kind` as it is set up: with `free_hand` only to an agent that
+    /// can have one, which none can that runs a custom command.
+    pub fn takes(&self, kind: AgentKind, free_hand: bool) -> bool {
+        let custom = self
+            .command(kind)
+            .is_some_and(|command| !command.is_empty());
+        !free_hand || (kind.free_hand() && !custom)
     }
 
     /// The saved model and effort, falling back to the model VeeCut pins for the agent.
@@ -180,20 +198,11 @@ impl AgentConfig {
         selection
     }
 
-    /// The chain for a run that starts with `first`: known names in order, without `first`, no
-    /// repeats.
+    /// The agents that go on, in order, when `first` cannot: every other connected one.
     pub fn fallback_for(&self, first: AgentKind) -> Vec<AgentKind> {
-        let mut chain = Vec::new();
-        for kind in self
-            .fallback
-            .iter()
-            .filter_map(|name| AgentKind::from_name(name))
-        {
-            if kind != first && !chain.contains(&kind) {
-                chain.push(kind);
-            }
-        }
-        chain
+        let mut others = self.connected();
+        others.retain(|kind| *kind != first);
+        others
     }
 }
 
@@ -337,42 +346,55 @@ impl Config {
         }
     }
 
-    /// The agent that gets a note when none is named: the saved default while it is connected,
-    /// else the first connected one. `None` until the person connects an agent.
-    pub fn default_agent(&self) -> Option<AgentKind> {
+    /// The agent that gets a request when none is named: the first connected one, with `free_hand`
+    /// the first that can have it. `None` until the person connects an agent.
+    pub fn first_agent(&self, free_hand: bool) -> Option<AgentKind> {
         let connected = self.agent.connected();
-        self.agent
-            .default
-            .as_deref()
-            .and_then(AgentKind::from_name)
-            .filter(|kind| connected.contains(kind))
-            .or(connected.first().copied())
+        let able = connected.iter();
+        let able = able
+            .copied()
+            .find(|kind| self.agent.takes(*kind, free_hand));
+        able.or(connected.first().copied())
     }
 
-    /// Remembers in memory that the person connected `kind`; call [`Config::save`] to persist
-    /// it. The first agent connected becomes the default.
+    /// Remembers in memory that the person connected `kind`; call [`Config::save`] to persist it.
+    /// It comes after the others, but before those that bill every request to a key: these work
+    /// only when nobody else can, unless the person puts one first.
     pub fn connect_agent(&mut self, kind: AgentKind) {
         let mut connected = self.agent.connected();
         if !connected.contains(&kind) {
-            connected.push(kind);
+            let billed = connected.iter().rev();
+            let billed = billed
+                .take_while(|other| other.provider().is_some())
+                .count();
+            let place = match kind.provider() {
+                Some(_) => connected.len(),
+                None => connected.len() - billed,
+            };
+            connected.insert(place, kind);
         }
         self.set_connected(&connected);
     }
 
-    /// Forgets `kind` as default, fallback and connected agent. Its sign-in, its command
-    /// override and the model saved for it stay.
-    pub fn disconnect_agent(&mut self, kind: AgentKind) {
+    /// Lets requests try `kind`, a connected agent, before the others.
+    pub fn put_first(&mut self, kind: AgentKind) {
         let mut connected = self.agent.connected();
-        connected.retain(|other| *other != kind);
-        self.agent
-            .fallback
-            .retain(|name| AgentKind::from_name(name) != Some(kind));
-        self.set_connected(&connected);
+        if let Some(place) = connected.iter().position(|other| *other == kind) {
+            connected[..=place].rotate_right(1);
+            self.set_connected(&connected);
+        }
+    }
+
+    /// Forgets `kind` as a connected agent. Its sign-in, its command override and the model saved
+    /// for it stay.
+    pub fn disconnect_agent(&mut self, kind: AgentKind) {
+        self.set_connected(&self.agent.fallback_for(kind));
     }
 
     fn set_connected(&mut self, kinds: &[AgentKind]) {
         self.agent.connected = Some(kinds.iter().map(|kind| kind.name().into()).collect());
-        self.agent.default = self.default_agent().map(|kind| kind.name().into());
+        self.agent.default = None;
+        self.agent.fallback.clear();
     }
 
     /// The model and effort `kind` runs with: the saved choice, else the model VeeCut pins, else
@@ -382,8 +404,10 @@ impl Config {
     }
 
     /// Remembers the choice for `kind` in memory; call [`Config::save`] to persist it. An
-    /// empty selection returns the agent to its default.
+    /// empty selection returns the agent to its default. It connects nobody: without a list a saved
+    /// model would count as one (see [`AgentConfig::connected`]).
     pub fn set_agent_selection(&mut self, kind: AgentKind, selection: Selection) {
+        self.set_connected(&self.agent.connected());
         if selection == Selection::default() {
             self.agent.selection.remove(kind.name());
         } else {
@@ -497,18 +521,62 @@ pub fn valid_key(value: &str) -> bool {
             .all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '#' | '\\'))
 }
 
-/// Saves a provider key as `NAME=value` in `<root>/.env` and uses it for the rest of this run.
-/// The first `NAME=` line, live or commented out, is replaced in place; other lines stay.
-/// On Unix the file is readable only by its owner.
+/// Saves a provider key in `<root>/.env` and uses it for the rest of this run.
 pub fn save_key(root: &Path, name: &str, value: &str) -> Result<()> {
-    let value = value.trim();
     anyhow::ensure!(DOTENV_KEYS.contains(&name), "VeeCut does not store {name}");
+    write_key(&root.join(".env"), name, value)?;
+    set_key(Key {
+        name: name.to_owned(),
+        value: value.trim().to_owned(),
+        saved: true,
+    });
+    Ok(())
+}
+
+/// The keys of the model providers agents run on, one for all workspaces. They are not in a
+/// workspace's `.env`, because Gemini CLI and Qwen Code read that by themselves and would bill
+/// their own work to them.
+pub(crate) fn agent_keys_path() -> PathBuf {
+    home().join(AGENT_KEYS)
+}
+
+const AGENT_KEYS: &str = "agent-keys.env";
+
+/// Whether a file of this name holds keys: a workspace's `.env`, or the one for model providers. No
+/// agent that VeeCut starts may read it.
+pub(crate) fn names_keys(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    // macOS and Windows open `.ENV` as `.env`.
+    let name = name.to_lowercase();
+    name == ".env" || name.starts_with(".env.") || name == AGENT_KEYS
+}
+
+/// The key the person gave VeeCut for the model provider that knows it as `name`.
+pub(crate) fn agent_key(name: &str) -> Option<String> {
+    let text = std::fs::read_to_string(agent_keys_path()).ok()?;
+    let mut keys = parse_dotenv(&text).into_iter();
+    let (_, key) = keys.find(|(other, key)| other == name && !key.trim().is_empty())?;
+    Some(key.trim().to_owned())
+}
+
+pub(crate) fn save_agent_key(name: &str, value: &str) -> Result<()> {
+    std::fs::create_dir_all(home()).with_context(|| format!("creating {}", home().display()))?;
+    write_key(&agent_keys_path(), name, value)
+}
+
+pub(crate) fn remove_agent_key(name: &str) -> Result<()> {
+    drop_key(&agent_keys_path(), name)
+}
+
+/// Writes `NAME=value` into the dotenv file at `path`. The first `NAME=` line, live or commented
+/// out, is replaced in place; other lines stay. On Unix the file is readable only by its owner.
+fn write_key(path: &Path, name: &str, value: &str) -> Result<()> {
+    let value = value.trim();
     anyhow::ensure!(
         valid_key(value),
         "That does not look like a key. Copy it again."
     );
-    let path = root.join(".env");
-    let text = match std::fs::read_to_string(&path) {
+    let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e).with_context(|| format!("could not read {}", path.display())),
@@ -530,48 +598,34 @@ pub fn save_key(root: &Path, name: &str, value: &str) -> Result<()> {
     }
     let mut text = lines.join("\n");
     text.push('\n');
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        // Private before the key lands; the atomic replace keeps these mode bits.
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(&path)
-            .with_context(|| format!("could not create {}", path.display()))?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    }
-    crate::fsutil::write_atomic(&path, text.as_bytes())?;
-    set_key(Key {
-        name: name.to_owned(),
-        value: value.to_owned(),
-        saved: true,
-    });
-    Ok(())
+    crate::fsutil::write_private(path, text.as_bytes())
 }
 
 /// Removes every live `NAME=` line from `<root>/.env` and forgets the key for this run. A key in
 /// the environment is not VeeCut's to remove.
 pub fn remove_key(root: &Path, name: &str) -> Result<()> {
-    let path = root.join(".env");
-    match std::fs::read_to_string(&path) {
+    drop_key(&root.join(".env"), name)?;
+    KEYS.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|key| key.name != name);
+    Ok(())
+}
+
+fn drop_key(path: &Path, name: &str) -> Result<()> {
+    match std::fs::read_to_string(path) {
         Ok(text) => {
             let kept: String = text
                 .split_inclusive('\n')
                 .filter(|line| !assigns(line, name))
                 .collect();
             if kept != text {
-                crate::fsutil::write_atomic(&path, kept.as_bytes())?;
+                crate::fsutil::write_private(path, kept.as_bytes())?;
             }
+            Ok(())
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e).with_context(|| format!("could not read {}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("could not read {}", path.display())),
     }
-    KEYS.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .retain(|key| key.name != name);
-    Ok(())
 }
 
 /// Whether a dotenv line sets `name`.
@@ -640,26 +694,63 @@ mod tests {
     use super::*;
 
     #[test]
-    fn no_agent_is_used_until_the_person_connects_one() {
+    fn requests_go_to_connected_agents_in_order_and_to_a_billed_key_last() {
+        let deepseek = AgentKind::from_name("deepseek").unwrap();
+        let openai = AgentKind::from_name("openai").unwrap();
         let mut config = Config::default();
         assert!(config.agent.connected().is_empty());
-        assert_eq!(config.default_agent(), None);
-        assert!(!toml::to_string_pretty(&config).unwrap().contains("default"));
+        assert_eq!(config.first_agent(false), None);
 
-        // The first one gets the notes; connecting it again changes nothing.
-        config.connect_agent(AgentKind::Codex);
-        config.connect_agent(AgentKind::Hermes);
-        config.connect_agent(AgentKind::Codex);
-        config.agent.fallback = vec!["hermes".into(), "codex".into()];
+        // A key was first, and everybody who comes later still goes before it.
+        for kind in [
+            deepseek,
+            AgentKind::Codex,
+            openai,
+            AgentKind::Hermes,
+            AgentKind::Codex,
+        ] {
+            config.connect_agent(kind);
+        }
         let text = toml::to_string_pretty(&config).unwrap();
-        let mut config: Config = toml::from_str(&text).unwrap();
+        let mut config = Config::parse(&text).unwrap();
         assert_eq!(
             config.agent.connected(),
-            [AgentKind::Codex, AgentKind::Hermes]
+            [AgentKind::Codex, AgentKind::Hermes, deepseek, openai]
         );
-        assert_eq!(config.default_agent(), Some(AgentKind::Codex));
+        assert_eq!(config.first_agent(false), Some(AgentKind::Codex));
+        assert_eq!(
+            config.agent.fallback_for(AgentKind::Hermes),
+            [AgentKind::Codex, deepseek, openai]
+        );
 
-        // Disconnecting hands the notes to the next one and leaves no fallback behind.
+        // Unless the person puts it first.
+        config.put_first(deepseek);
+        config.connect_agent(AgentKind::Claude);
+        let order = [
+            deepseek,
+            AgentKind::Codex,
+            AgentKind::Hermes,
+            AgentKind::Claude,
+            openai,
+        ];
+        assert_eq!(config.agent.connected(), order);
+        config.put_first(AgentKind::Grok);
+        assert_eq!(config.agent.connected(), order, "it is not connected");
+        // Free hand goes to the first that can have it, which a custom command cannot.
+        let free = |config: &Config| config.first_agent(true).unwrap();
+        let on_a_mac = |able| {
+            if cfg!(target_os = "macos") {
+                able
+            } else {
+                deepseek
+            }
+        };
+        assert_eq!(free(&config), on_a_mac(AgentKind::Codex));
+        config.agent.codex = Some(vec!["my-codex".into()]);
+        assert_eq!(free(&config), on_a_mac(AgentKind::Claude));
+        config.agent.codex = None;
+
+        // Disconnecting hands the requests to the next one.
         config.set_agent_selection(
             AgentKind::Codex,
             Selection {
@@ -667,78 +758,82 @@ mod tests {
                 effort: None,
             },
         );
-        config.disconnect_agent(AgentKind::Codex);
-        assert_eq!(config.default_agent(), Some(AgentKind::Hermes));
-        assert_eq!(config.agent.default.as_deref(), Some("hermes"));
-        assert_eq!(config.agent.fallback, ["hermes"]);
-        config.disconnect_agent(AgentKind::Hermes);
+        for kind in order {
+            config.disconnect_agent(kind);
+        }
         let text = toml::to_string_pretty(&config).unwrap();
-        let none: Config = toml::from_str(&text).unwrap();
+        let none = Config::parse(&text).unwrap();
         // The model saved for Codex stays and does not count as a connection.
-        assert_eq!(none.default_agent(), None);
-        assert!(none.agent.connected().is_empty());
+        assert_eq!(none.first_agent(false), None);
         assert!(none.agent.selection.contains_key("codex"));
     }
 
     #[test]
-    fn older_configs_keep_only_agents_their_owner_set_up() {
+    fn older_configs_keep_their_order_and_only_agents_their_owner_set_up() {
+        use AgentKind::*;
         let connected = |text: &str| {
-            let config: Config = toml::from_str(text).unwrap();
-            (config.agent.connected(), config.default_agent())
+            let config = Config::parse(text).unwrap();
+            // The old settings end with the first save, and change nothing by it.
+            let text = toml::to_string_pretty(&config).unwrap();
+            assert!(!text.contains("default =") && !text.contains("fallback"));
+            let saved = Config::parse(&text).unwrap().agent.connected();
+            assert_eq!(saved, config.agent.connected());
+            saved
         };
         // VeeCut wrote this line by itself.
-        assert_eq!(
-            connected("[agent]\ndefault = \"opencode\"\n"),
-            (vec![], None)
-        );
-        assert_eq!(connected(""), (vec![], None));
+        assert_eq!(connected("[agent]\ndefault = \"opencode\"\n"), []);
+        assert_eq!(connected(""), []);
         // Any of these was the person's doing.
-        assert_eq!(
-            connected("[agent]\ndefault = \"claude\"\n"),
-            (vec![AgentKind::Claude], Some(AgentKind::Claude))
-        );
+        assert_eq!(connected("[agent]\ndefault = \"claude\"\n"), [Claude]);
         assert_eq!(
             connected(
                 "[agent]\ndefault = \"opencode\"\n[agent.selection.opencode]\neffort = \"high\"\n"
             ),
-            (vec![AgentKind::OpenCode], Some(AgentKind::OpenCode))
+            [OpenCode]
         );
         assert_eq!(
             connected("[agent]\ndefault = \"opencode\"\nfallback = [\"codex\"]\n"),
-            (
-                vec![AgentKind::OpenCode, AgentKind::Codex],
-                Some(AgentKind::OpenCode)
-            )
+            [OpenCode, Codex]
         );
-        // A default that is not connected, or not known, gives way to one that is.
         assert_eq!(
-            connected("[agent]\ndefault = \"nope\"\ncodex = [\"my-codex\"]\n"),
-            (vec![AgentKind::Codex], Some(AgentKind::Codex))
+            connected(
+                "[agent]\ndefault = \"claude\"\nfallback = [\"opencode\"]\n[agent.selection.codex]\nmodel = \"gpt-6-astra\"\n"
+            ),
+            [Claude, OpenCode, Codex]
+        );
+        // The default went first, then its stand-ins. One that is not connected, or not known,
+        // connects nothing.
+        assert_eq!(
+            connected(
+                "[agent]\ndefault = \"claude\"\nconnected = [\"opencode\", \"claude\", \"codex\"]\nfallback = [\"codex\", \"hermes\", \"opencdoe\"]\n"
+            ),
+            [Claude, Codex, OpenCode]
         );
         assert_eq!(
             connected("[agent]\ndefault = \"claude\"\nconnected = [\"omp\"]\n"),
-            (vec![AgentKind::OhMyPi], Some(AgentKind::OhMyPi))
+            [OhMyPi]
+        );
+        // Without a default that counts, the first connected one went first.
+        assert_eq!(
+            connected(
+                "[agent]\nconnected = [\"claude\", \"opencode\", \"codex\"]\nfallback = [\"codex\"]\n"
+            ),
+            [Claude, Codex, OpenCode]
         );
     }
 
     #[test]
-    fn changing_an_older_config_disconnects_nobody() {
-        let mut config = Config::parse(
-            "[agent]\ndefault = \"claude\"\nfallback = [\"opencode\"]\n[agent.selection.codex]\nmodel = \"gpt-6-astra\"\n",
-        )
-        .unwrap();
-        let connected = [AgentKind::Claude, AgentKind::Codex, AgentKind::OpenCode];
-        assert_eq!(config.agent.connected(), connected);
-        // Each of these was the only sign of one of them.
-        config.agent.default = Some("codex".into());
-        config.agent.fallback.clear();
-        config.set_agent_selection(AgentKind::Codex, Selection::default());
-        let saved = Config::parse(&toml::to_string_pretty(&config).unwrap()).unwrap();
-        assert_eq!(saved.agent.connected(), connected);
-        assert_eq!(saved.default_agent(), Some(AgentKind::Codex));
-        // The line VeeCut wrote by itself still connects nothing.
-        let mine = Config::parse("[agent]\ndefault = \"opencode\"\n").unwrap();
-        assert_eq!(mine.agent.connected, None);
+    fn choosing_a_model_connects_nobody() {
+        let mut config = Config::default();
+        let model = Selection {
+            model: Some("deepseek/deepseek-v4.1-flash".into()),
+            effort: None,
+        };
+        config.set_agent_selection(AgentKind::OpenCode, model);
+        let text = toml::to_string_pretty(&config).unwrap();
+        let saved = Config::parse(&text).unwrap();
+        assert!(saved.agent.selection.contains_key("opencode"));
+        assert_eq!(saved.agent.connected(), []);
     }
 
     #[test]
@@ -830,75 +925,31 @@ mod tests {
     }
 
     #[test]
-    fn the_fallback_chain_round_trips_and_skips_unknown_names() {
-        let mut config = Config::default();
-        assert!(config.agent.fallback.is_empty());
-        assert!(
-            !toml::to_string_pretty(&config)
-                .unwrap()
-                .contains("fallback")
-        );
-        config.agent.fallback = ["codex", "Claude Code", "opencdoe", "codex", "opencode"]
-            .map(String::from)
-            .into();
-        config.set_agent_selection(
-            AgentKind::Claude,
-            Selection {
-                model: Some("opus".into()),
-                effort: None,
-            },
-        );
-        // The list is a plain value, written before the selection tables.
-        let text = toml::to_string_pretty(&config).unwrap();
-        let loaded: Config = toml::from_str(&text).unwrap();
-        assert_eq!(loaded, config);
-        assert_eq!(
-            loaded.agent.fallback_for(AgentKind::Claude),
-            [AgentKind::Codex, AgentKind::OpenCode]
-        );
-        assert_eq!(
-            loaded.agent.fallback_for(AgentKind::OpenCode),
-            [AgentKind::Codex, AgentKind::Claude]
-        );
-        // Configs written before the key existed still load, with no chain.
-        let old: Config = toml::from_str("[agent]\ndefault = \"claude\"\n").unwrap();
-        assert!(old.agent.fallback.is_empty());
-        assert!(old.agent.fallback_for(AgentKind::Claude).is_empty());
-    }
-
-    #[test]
-    fn omp_and_acp_commands_default_and_fallback_round_trip() {
-        let mut config: Config = toml::from_str(
-            "[agent]\ndefault = \"omp\"\nacp = [\"grok\", \"agent\", \"stdio\"]\nfallback = [\"oh-my-pi\", \"acp\", \"claude\"]\n",
-        )
-        .unwrap();
-        assert_eq!(config.default_agent(), Some(AgentKind::OhMyPi));
+    fn omp_and_acp_commands_round_trip() {
+        let mut config: Config =
+            toml::from_str("[agent]\nacp = [\"other\", \"agent\", \"stdio\"]\n").unwrap();
+        assert_eq!(config.first_agent(false), Some(AgentKind::Acp));
         assert_eq!(config.agent.command(AgentKind::OhMyPi), None);
         assert_eq!(
             config.agent.command(AgentKind::Acp),
-            Some(&["grok".to_string(), "agent".into(), "stdio".into()][..])
-        );
-        assert_eq!(
-            config.agent.fallback_for(AgentKind::Claude),
-            [AgentKind::OhMyPi, AgentKind::Acp]
+            Some(&["other".to_string(), "agent".into(), "stdio".into()][..])
         );
         config.agent.omp = Some(vec!["my-omp".into()]);
-        config.agent.default = Some(AgentKind::Acp.name().into());
         let text = toml::to_string_pretty(&config).unwrap();
-        assert!(text.contains("omp = [\"my-omp\"]") && text.contains("default = \"acp\""));
+        assert!(text.contains("omp = [\"my-omp\"]"));
         let loaded: Config = toml::from_str(&text).unwrap();
         assert_eq!(loaded, config);
-        assert_eq!(loaded.default_agent(), Some(AgentKind::Acp));
-        // Both names serialize the way config.toml spells them; the label also reads back.
-        assert_eq!(
-            serde_json::to_string(&AgentKind::OhMyPi).unwrap(),
-            "\"omp\""
-        );
-        assert_eq!(serde_json::to_string(&AgentKind::Acp).unwrap(), "\"acp\"");
+        // Every name is written the way config.toml spells it; the label also reads back.
+        for kind in AgentKind::ALL {
+            let json = serde_json::to_string(&kind).unwrap();
+            assert_eq!(json, format!("\"{}\"", kind.name()));
+            assert_eq!(serde_json::from_str::<AgentKind>(&json).unwrap(), kind);
+        }
         assert_eq!(
             serde_json::from_str::<AgentKind>("\"oh-my-pi\"").unwrap(),
             AgentKind::OhMyPi
         );
+        assert!(serde_json::from_str::<AgentKind>("\"nobody\"").is_err());
     }
 
     #[test]

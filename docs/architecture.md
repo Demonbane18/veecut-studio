@@ -563,7 +563,8 @@ What a clip's sound can go through, beside the mix.
   count-in, during which the microphone is open already. Dropped without `stop`, it leaves no file.
   The header is written anew every second, so `recover` can finish a take that a crash cut off. A
   take with sound that cannot be saved stays as `.recording-*`, the error says where, and `recover`
-  tries again. It deletes only a file that holds no sound.
+  tries again. It discards only zero-byte files and leaves unreadable recordings alone. FFmpeg
+  converts to a temporary WAV beside the recording before VeeCut gives it its final name.
   macOS gives an app without permission silence and no error, so `problem` tells after one second of
   perfect silence. `headphones` says whether the voice would be recorded together with the video;
   it is for a warning, never a refusal. `next_file` and `place` put a take in the project's
@@ -1792,8 +1793,9 @@ The editor, the CLI and agents write the same files, so every save follows these
   folder is flushed after the rename where the system allows. A file system that cannot flush
   (some network shares) is not an error. Only a real I/O error fails the save.
 - **Finished files.** Clips, masks, sounds, recordings and exports get their name through
-  `fsutil::put_in_place`. Windows refuses a rename while another program holds the new file (os error
-  32), so it tries for two seconds. Every other error fails at once.
+  `fsutil::put_in_place`, and `write_atomic` renames with `fsutil::rename`. Windows refuses a rename
+  while another program holds the new file (os error 32), so both try for two seconds. Every other
+  error fails at once.
 - **One writer per project.** `save_project_if`, `edit_project`, `undo` and `redo` hold an
   exclusive lock on `projects/<slug>/.project.lock`. A lock that cannot be taken is an error
   before anything is read or changed; only a file system without locks saves unlocked. The lock

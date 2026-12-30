@@ -406,38 +406,57 @@ impl Tape {
     fn finish(self) -> Result<Take> {
         let problem = self.problem();
         let seconds = self.seconds();
-        let written = self
-            .writer
+        let Tape {
+            heard,
+            writer,
+            rate,
+            part,
+            path,
+        } = self;
+        let written = writer
             .join()
-            .map_err(|_| anyhow!("The recording crashed."))?;
-        if !self.heard.sound.load(Relaxed) || seconds == 0.0 {
+            .unwrap_or_else(|_| Err(anyhow!("The recording crashed.")));
+        if !heard.sound.load(Relaxed) || seconds == 0.0 {
             bail!(problem.unwrap_or_else(|| "The recording ended before it began.".into()));
         }
-        written?;
-        if self.rate != RATE {
-            convert(&self.part, &self.path)?;
-        } else {
-            (self.part.persist(&self.path))
-                .with_context(|| format!("saving {}", self.path.display()))?;
+        let failed = match written {
+            Err(error) => Some((error, part)),
+            Ok(()) if rate != RATE => convert(&part, &path).err().map(|error| (error, part)),
+            Ok(()) => fsutil::put_in_place(part, |part| part.persist(&path))
+                .err()
+                .map(|refused| {
+                    let saving = format!("saving {}", path.display());
+                    (anyhow!(refused.error).context(saving), refused.path)
+                }),
+        };
+        if let Some((error, mut part)) = failed {
+            // Nobody can say it again the same way. `recover` finishes it another time.
+            part.disable_cleanup(true);
+            return Err(error.context(format!(
+                "Could not finish the recording. What was heard is kept in {}",
+                part.display()
+            )));
         }
-        Ok(Take {
-            path: self.path,
-            seconds,
-        })
+        Ok(Take { path, seconds })
     }
 }
 
-/// Saves the recording `from` at 48 kHz as `to`.
+/// Saves the recording `from` at 48 kHz as `to`, or leaves nothing there.
 fn convert(from: &Path, to: &Path) -> Result<()> {
     let mut cmd = media::ffmpeg_command()?;
     cmd.args(["-y", "-i"]).arg(from);
     cmd.args(["-ar", &RATE.to_string(), "-c:a", "pcm_s16le"]);
-    media::run(cmd.arg(to)).context("saving the recording")?;
+    media::run(cmd.arg(to))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(to);
+        })
+        .context("saving the recording")?;
     Ok(())
 }
 
 /// Finishes the recordings of a project that were cut off, by a computer that went off or a VeeCut
-/// that crashed, and returns them as takes. One that somebody still makes is left alone.
+/// that crashed, or could not be saved, and returns them as takes. One that somebody still makes is
+/// left alone, and so is one that cannot be saved this time either.
 pub fn recover(project_dir: &Path) -> Vec<Take> {
     let cut_off = |path: &Path| {
         let name = path.file_name()?.to_str()?;
@@ -457,30 +476,30 @@ pub fn recover(project_dir: &Path) -> Vec<Take> {
         .filter(|path| cut_off(path).is_some())
         .collect();
     found.sort();
-    let save = |part: &PathBuf| {
-        let wav = hound::WavReader::open(part)?;
-        let (rate, samples) = (wav.spec().sample_rate, wav.duration());
-        drop(wav);
-        ensure!(samples > 0, "nothing was recorded");
+    let save = |part: PathBuf| {
+        // One that cannot even be opened now may be fine the next time.
+        let file = std::io::BufReader::new(std::fs::File::open(&part).ok()?);
+        let heard = hound::WavReader::new(file)
+            .map(|wav| (wav.spec().sample_rate, wav.duration()))
+            .ok()
+            .filter(|&(_, samples)| samples > 0);
+        let Some((rate, samples)) = heard else {
+            let _ = std::fs::remove_file(&part);
+            return None;
+        };
         let path = next_file(project_dir);
         if rate == RATE {
-            std::fs::rename(part, &path)?;
+            std::fs::rename(&part, &path).ok()?;
         } else {
-            convert(part, &path)?;
+            convert(&part, &path).ok()?;
+            let _ = std::fs::remove_file(&part);
         }
-        Ok(Take {
+        Some(Take {
             path,
             seconds: f64::from(samples) / f64::from(rate),
         })
     };
-    found
-        .iter()
-        .filter_map(|part| {
-            let take: Result<Take> = save(part);
-            let _ = std::fs::remove_file(part);
-            take.ok()
-        })
-        .collect()
+    found.into_iter().filter_map(save).collect()
 }
 
 /// The file the next voice-over of a project is recorded into.
@@ -669,6 +688,64 @@ mod tests {
         let takes = recover(dir.path());
         assert_eq!(takes.len(), 1);
         assert_eq!(takes[0].seconds, 1.25);
+        assert_eq!(files(dir.path()), ["voice-over-1.wav"]);
+    }
+
+    /// Makes the unfinished recordings of a project as old as after a restart.
+    fn a_minute_later(dir: &Path) {
+        for name in files(dir).iter().filter(|name| name.starts_with(PART)) {
+            let file = fs::File::options()
+                .write(true)
+                .open(dir.join("media").join(name))
+                .unwrap();
+            let earlier = std::time::SystemTime::now() - Duration::from_secs(60);
+            file.set_modified(earlier).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_recording_that_cannot_get_its_name_is_kept_for_the_next_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tape, ear) = tape(dir.path(), 48_000);
+        ear.hear(std::iter::repeat_n(0.3, 2 * 48_000));
+        drop(ear);
+        // Nothing can take the name of a folder with something in it.
+        let taken = dir.path().join("media/take.wav");
+        fs::create_dir_all(taken.join("full")).unwrap();
+        let error = format!("{:#}", tape.finish().unwrap_err());
+        assert!(error.contains("is kept in"), "{error}");
+        fs::remove_dir_all(&taken).unwrap();
+        a_minute_later(dir.path());
+        let takes = recover(dir.path());
+        assert_eq!((takes.len(), takes[0].seconds), (1, 1.0));
+        assert_eq!(files(dir.path()), ["voice-over-1.wav"]);
+    }
+
+    /// Converting fails through a link to a folder that is not there, as it would on a full disk.
+    #[cfg(unix)]
+    #[test]
+    fn a_recording_that_cannot_be_converted_is_kept_for_the_next_time() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (tape, ear) = tape(dir.path(), 16_000);
+        ear.hear(std::iter::repeat_n(0.3, 2 * 16_000));
+        drop(ear);
+        let blocked = |name: &str| {
+            let link = dir.path().join("media").join(name);
+            std::os::unix::fs::symlink(dir.path().join("gone/x.wav"), link).unwrap();
+        };
+        blocked("take.wav");
+        let error = format!("{:#}", tape.finish().unwrap_err());
+        assert!(error.contains("is kept in"), "{error}");
+        a_minute_later(dir.path());
+        blocked("voice-over-1.wav");
+        assert!(recover(dir.path()).is_empty());
+        let left = files(dir.path());
+        assert!(left.len() == 1 && left[0].starts_with(PART), "{left:?}");
+        let takes = recover(dir.path());
+        assert_eq!((takes.len(), takes[0].seconds), (1, 1.0));
         assert_eq!(files(dir.path()), ["voice-over-1.wav"]);
     }
 

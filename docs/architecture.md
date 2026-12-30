@@ -409,6 +409,8 @@ Without a lock to ask (files 0.2.0 left, drives without locks) only what nobody 
 day goes.
 Where macOS cannot rename without replacing (exFAT and FAT drives), a draft first takes its name
 with a new empty file, which only one writer can create, and then replaces that.
+An export that is finished and cannot get its name, as on Windows while a player has the earlier
+file open, is saved beside it (`NAME-2.mp4`), and the error says so.
 Studio labels these stages "Making the picture", "Finishing the sound" and "Saving".
 After a click on Stop, Studio shows "Stopping" until the worker returns.
 Export measures the finished file's loudness once, without decoding the picture, and
@@ -559,7 +561,9 @@ What a clip's sound can go through, beside the mix.
   already). `Recording::start` opens a microphone and writes a 48 kHz mono WAV, at the microphone's
   own rate first when it cannot do 48 kHz. `level` is for a meter, `pause` for breaks and for the
   count-in, during which the microphone is open already. Dropped without `stop`, it leaves no file.
-  The header is written anew every second, so `recover` can finish a take that a crash cut off.
+  The header is written anew every second, so `recover` can finish a take that a crash cut off. A
+  take with sound that cannot be saved stays as `.recording-*`, the error says where, and `recover`
+  tries again. It deletes only a file that holds no sound.
   macOS gives an app without permission silence and no error, so `problem` tells after one second of
   perfect silence. `headphones` says whether the voice would be recorded together with the video;
   it is for a warning, never a refusal. `next_file` and `place` put a take in the project's
@@ -1787,6 +1791,9 @@ The editor, the CLI and agents write the same files, so every save follows these
 - **Flushing.** `F_BARRIERFSYNC` on Apple systems, then `fsync`, and `sync_all` elsewhere; the
   folder is flushed after the rename where the system allows. A file system that cannot flush
   (some network shares) is not an error. Only a real I/O error fails the save.
+- **Finished files.** Clips, masks, sounds, recordings and exports get their name through
+  `fsutil::put_in_place`. Windows refuses a rename while another program holds the new file (os error
+  32), so it tries for two seconds. Every other error fails at once.
 - **One writer per project.** `save_project_if`, `edit_project`, `undo` and `redo` hold an
   exclusive lock on `projects/<slug>/.project.lock`. A lock that cannot be taken is an error
   before anything is read or changed; only a file system without locks saves unlocked. The lock

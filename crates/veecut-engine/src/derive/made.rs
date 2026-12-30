@@ -195,7 +195,12 @@ impl Part {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&part, fs::Permissions::from_mode(0o644))?;
         }
-        part.persist(file)
+        fsutil::put_in_place(part, |part| part.persist(file))
+            .map_err(|refused| {
+                // Its drop tidies up, also when the file is held a little longer.
+                self.0 = Some(refused.path);
+                refused.error
+            })
             .with_context(|| format!("saving {}", file.display()))
     }
 }

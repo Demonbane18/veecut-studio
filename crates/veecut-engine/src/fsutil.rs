@@ -6,6 +6,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use tempfile::{PathPersistError, TempPath};
 
 /// Replaces `path` with `bytes` so a reader or a crash sees the old file or the new one, never
 /// part of either: the bytes go to a uniquely named temp file in the same folder, reach the disk,
@@ -138,6 +139,31 @@ pub(crate) fn part_file(
     builder
         .tempfile_in(folder)
         .with_context(|| format!("creating a file in {}", folder.display()))
+}
+
+/// What Windows answers when another program has a file open and lets nobody rename it
+/// (`ERROR_SHARING_VIOLATION`). No other system fails a rename with this number.
+const HELD: i32 = 32;
+
+pub(crate) fn held(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(HELD)
+}
+
+/// Gives the finished file `part` its name through `persist`. On Windows a virus scanner, or an
+/// ffmpeg whose launcher has ended before it, can hold a new file for a moment, so this tries for
+/// two seconds. An error has the file in it, and dropping that deletes it.
+pub(crate) fn put_in_place(
+    mut part: TempPath,
+    persist: impl Fn(TempPath) -> Result<(), PathPersistError>,
+) -> Result<(), PathPersistError> {
+    for _ in 0..40 {
+        match persist(part) {
+            Err(refused) if held(&refused.error) => part = refused.path,
+            done => return done,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    persist(part)
 }
 
 /// Refuses a regular file marked read-only or one this user has no write access to. Replacing it
@@ -286,6 +312,36 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn a_finished_file_waits_for_a_program_that_holds_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("clip.mov");
+        let part = part_file(tmp.path(), ".making-", ".mov").unwrap();
+        fs::write(&part, "clip").unwrap();
+        let tries = std::cell::Cell::new(0);
+        // Refuses with `code` as often as `times` says, then gives the file its name.
+        let refuse = |code: i32, times: u32| {
+            let (tries, out) = (&tries, &out);
+            move |part: TempPath| {
+                tries.set(tries.get() + 1);
+                if tries.get() > times {
+                    return part.persist(out);
+                }
+                let error = io::Error::from_raw_os_error(code);
+                Err(PathPersistError { error, path: part })
+            }
+        };
+        // Access denied will not pass by waiting. The file is still there for the caller.
+        let refused = put_in_place(part.into_temp_path(), refuse(5, 1)).unwrap_err();
+        assert_eq!((tries.get(), out.exists()), (1, false));
+        assert_eq!(fs::read(&refused.path).unwrap(), b"clip");
+        tries.set(0);
+        put_in_place(refused.path, refuse(HELD, 3)).unwrap();
+        assert_eq!(tries.get(), 4);
+        assert_eq!(fs::read(&out).unwrap(), b"clip");
+        assert_eq!(names(tmp.path()), ["clip.mov"]);
     }
 
     #[test]

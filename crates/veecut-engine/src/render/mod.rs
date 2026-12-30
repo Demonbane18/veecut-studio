@@ -621,6 +621,8 @@ fn sweep(dir: &Path) {
 
 /// The publication itself, not just the path check before encoding, must respect
 /// the overwrite policy. Two callers may have picked the same free draft name.
+/// An export can take an hour, so one that cannot get its name, as on Windows while a player has
+/// the earlier one open, is kept beside it, and the error says where.
 fn publish(tmp: TempPath, out: &Path, replace_existing: bool) -> Result<()> {
     // Windows flushes only through a handle with write access.
     std::fs::OpenOptions::new()
@@ -638,17 +640,42 @@ fn publish(tmp: TempPath, out: &Path, replace_existing: bool) -> Result<()> {
         }
     }
     let saved = if replace_existing {
-        tmp.persist(out)
+        fsutil::put_in_place(tmp, |tmp| tmp.persist(out))
     } else {
-        tmp.persist_noclobber(out)
-            .or_else(|refused| claim(refused, out))
+        new_file(tmp, out)
     };
-    saved.map_err(|e| {
-        if !replace_existing && e.error.kind() == std::io::ErrorKind::AlreadyExists {
-            anyhow!("{} already exists. The earlier file is unchanged. Choose a new name or render again.", out.display())
-        } else {
-            anyhow!("writing {}: {}", out.display(), e.error)
+    let Err(PathPersistError { error, path: tmp }) = saved else {
+        return Ok(());
+    };
+    if !replace_existing && error.kind() == std::io::ErrorKind::AlreadyExists {
+        bail!(
+            "{} already exists. The earlier file is unchanged. Choose a new name or render again.",
+            out.display()
+        );
+    }
+    let stem = out.file_stem().unwrap_or_default().to_string_lossy();
+    let extension = out.extension().unwrap_or_default().to_string_lossy();
+    let beside = (2..)
+        .map(|n| out.with_file_name(format!("{stem}-{n}.{extension}")))
+        .find(|path| !path.exists())
+        .expect("one of the numbers is free");
+    match new_file(tmp, &beside) {
+        Ok(()) => bail!(
+            "writing {}: {error}. The export is finished and saved as {}",
+            out.display(),
+            beside.display()
+        ),
+        Err(_) => bail!("writing {}: {error}", out.display()),
+    }
+}
+
+/// Gives `tmp` the name `out` unless something has it.
+fn new_file(tmp: TempPath, out: &Path) -> Result<(), PathPersistError> {
+    fsutil::put_in_place(tmp, |tmp| tmp.persist_noclobber(out)).or_else(|refused| {
+        if fsutil::held(&refused.error) {
+            return Err(refused);
         }
+        claim(refused, out)
     })
 }
 
@@ -1512,6 +1539,22 @@ mod smoke {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         publish(encoded(b"explicit replacement"), &out, true).unwrap();
         assert_eq!(std::fs::read(out).unwrap(), b"explicit replacement");
+    }
+
+    #[test]
+    fn a_finished_export_that_cannot_get_its_name_is_saved_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        // Nothing can take the name of a folder with something in it.
+        let out = dir.path().join("edit-final.mp4");
+        std::fs::create_dir_all(out.join("full")).unwrap();
+        std::fs::write(dir.path().join("edit-final-2.mp4"), b"earlier").unwrap();
+        let error = publish(encoded_in(dir.path(), b"an hour of work"), &out, true).unwrap_err();
+        let saved = dir.path().join("edit-final-3.mp4");
+        assert!(error.to_string().contains(saved.to_str().unwrap()));
+        assert_eq!(std::fs::read(&saved).unwrap(), b"an hour of work");
+        let earlier = std::fs::read(dir.path().join("edit-final-2.mp4")).unwrap();
+        assert_eq!(earlier, b"earlier");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
     }
 
     #[test]

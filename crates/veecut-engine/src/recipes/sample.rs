@@ -14,6 +14,7 @@ use tiny_skia::{
     Rect, SpreadMode, Stroke, Transform,
 };
 
+use crate::fsutil;
 use crate::media;
 use crate::project::FaceSample;
 use crate::transcript::Transcript;
@@ -118,7 +119,7 @@ pub fn install(ws: &Workspace, progress: &mut dyn FnMut(&str)) -> Result<PathBuf
         .open(&tmp)
         .and_then(|f| f.sync_all())
         .with_context(|| format!("flushing {}", tmp.display()))?;
-    tmp.persist(&out)
+    fsutil::put_in_place(tmp, |tmp| tmp.persist(&out))
         .map_err(|e| e.error)
         .with_context(|| format!("saving {}", out.display()))?;
     Ok(out)

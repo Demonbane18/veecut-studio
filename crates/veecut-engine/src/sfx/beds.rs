@@ -190,7 +190,7 @@ pub fn bed(folder: &Path, bed: Bed, seconds: f64) -> Result<PathBuf> {
         Ok(())
     })?;
     wav.finalize()?;
-    part.persist(&path)
+    fsutil::put_in_place(part.into_temp_path(), |part| part.persist(&path))
         .with_context(|| format!("saving {}", path.display()))?;
     Ok(path)
 }

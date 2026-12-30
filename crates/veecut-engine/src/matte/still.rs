@@ -13,6 +13,7 @@ use super::filter::{Finish, Frame};
 use super::masks::light;
 use super::model::Finder;
 use crate::derive::Job;
+use crate::fsutil;
 
 /// Part of every file name: raise it when masks come out differently.
 const VERSION: u32 = 2;
@@ -70,7 +71,8 @@ pub(super) fn mask(job: &mut Job, file: &Path, finder: &dyn Finder) -> Result<Pa
         .suffix(".part")
         .tempfile_in(&folder)?;
     mask.write_to(&mut BufWriter::new(part.as_file()), image::ImageFormat::Png)?;
-    part.persist(&path).context("saving the mask")?;
+    fsutil::put_in_place(part.into_temp_path(), |part| part.persist(&path))
+        .context("saving the mask")?;
     job.step(1.0)?;
     Ok(path)
 }

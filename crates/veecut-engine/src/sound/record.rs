@@ -495,7 +495,7 @@ pub fn recover(project_dir: &Path) -> Vec<Take> {
         }
         let path = next_file(project_dir);
         if rate == RATE {
-            std::fs::rename(&part, &path).ok()?;
+            fsutil::rename(&part, &path).ok()?;
         } else {
             convert(&part, &path).ok()?;
             let _ = std::fs::remove_file(&part);

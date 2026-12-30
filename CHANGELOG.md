@@ -6,7 +6,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 - If a voice-over fails to save, VeeCut keeps the recording and shows its location. Reopen the project and go to **Audio > Record** to recover a readable take. Failed conversion leaves earlier takes alone.
 - If a finished export cannot replace an earlier file, VeeCut tries to save a numbered copy beside it. The error tells you where the copy went.
-- On Windows, VeeCut retries for up to two seconds when another program briefly holds a new clip or export open.
+- On Windows, VeeCut retries for up to two seconds when another program briefly holds a new clip, export or project file open.
 
 ## [0.6.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.6.0) - 2026-12-30
 

@@ -1793,8 +1793,9 @@ The editor, the CLI and agents write the same files, so every save follows these
   folder is flushed after the rename where the system allows. A file system that cannot flush
   (some network shares) is not an error. Only a real I/O error fails the save.
 - **Finished files.** Clips, masks, sounds, recordings and exports get their name through
-  `fsutil::put_in_place`. Windows refuses a rename while another program holds the new file (os error
-  32), so it tries for two seconds. Every other error fails at once.
+  `fsutil::put_in_place`, and `write_atomic` renames with `fsutil::rename`. Windows refuses a rename
+  while another program holds the new file (os error 32), so both try for two seconds. Every other
+  error fails at once.
 - **One writer per project.** `save_project_if`, `edit_project`, `undo` and `redo` hold an
   exclusive lock on `projects/<slug>/.project.lock`. A lock that cannot be taken is an error
   before anything is read or changed; only a file system without locks saves unlocked. The lock

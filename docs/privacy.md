@@ -19,7 +19,7 @@ VeeCut works on your computer and has no account. This page lists what leaves it
 | You connect Groq in **Connections**, or put its key in the workspace `.env` | The sound of your recordings, each time VeeCut turns speech into text | Groq |
 | You put a Gemini or ElevenLabs key in the workspace `.env` and pick one of their voices | The words of the voice-over. On Gemini's free tier, Google may use them to improve its products. Agents cannot pick one until you allow it | Google or ElevenLabs |
 | You connect a coding agent and send it a note | Your note and what the agent reads: the project's text and timing, such as the transcript, command output, and any frame it looks at or you share | The company behind the agent's model |
-| You connect a model provider with your key | The key, once to check it. Then the same as for a coding agent, whenever the provider gets a request | That provider |
+| You connect a model provider with your key | The key, to check it, and again when the provider refuses a request. Then the same as for a coding agent, whenever the provider gets a request | That provider |
 | You check a price or generate a picture, video, song or sound with Higgsfield | Your prompt, and a start picture or video if you add one, **even when you only check the price** | Higgsfield |
 | You ask the price of a Higgsfield voice, or have it read | The words of the voice-over, **even when you only check the price**. Agents can check it once you connect Higgsfield, and spend nothing until you allow it | Higgsfield, and ElevenLabs behind it |
 | You use `--generate-pictures` or **Make pictures with Higgsfield** | Script text, not your narration or local pictures | Higgsfield |

@@ -562,12 +562,8 @@ impl Services {
                 }
             }
             Some(Act::Disconnect) => {
-                // The key was given to VeeCut, so it goes too.
-                if let Some(Err(error)) = kind.provider().map(|provider| provider.forget_key()) {
-                    self.notice = Some((format!("Could not remove the key: {error:#}"), true));
-                    return;
-                }
-                let gone = self.update_config("the change", |config| config.disconnect_agent(kind));
+                let gone = self.forget_key(kind)
+                    && self.update_config("the change", |config| config.disconnect_agent(kind));
                 if gone {
                     self.forget_agent(kind);
                 }
@@ -625,7 +621,7 @@ impl Services {
                     self.agent_checks.request(kind);
                 }
             }
-            if !connected && ui.button("Cancel").clicked() {
+            if !connected && ui.button("Cancel").clicked() && self.forget_key(kind) {
                 self.forget_agent(kind);
             }
         });
@@ -711,10 +707,22 @@ impl Services {
         }
     }
 
-    /// Drops what Studio knows about an agent it no longer uses.
+    /// Removes the key of a provider that is not used any more: it was given to VeeCut. False when
+    /// that did not work, which the notice says.
+    fn forget_key(&mut self, kind: AgentKind) -> bool {
+        let gone = kind.provider().map_or(Ok(()), |it| it.forget_key());
+        if let Err(error) = &gone {
+            self.notice = Some((format!("Could not remove the key: {error:#}"), true));
+        }
+        gone.is_ok()
+    }
+
+    /// Drops what Studio knows about an agent it no longer uses. An answer about a key that is still
+    /// on its way then changes nothing.
     fn forget_agent(&mut self, kind: AgentKind) {
         self.connections.asked.remove(&kind);
         self.connections.anywhere.remove(&kind);
+        self.connections.keys.remove(&Card::Agent(kind));
         self.agent_checks.forget(kind);
         self.signing_in.remove(&kind);
         self.signed_out.remove(&kind);
@@ -1582,6 +1590,14 @@ esac
         assert_eq!(saved().first_agent(false), Some(AgentKind::Claude));
         assert_eq!(started(), ["claude auth status", "codex login status"]);
 
+        // One whose check failed is not tried first, and the window says who is.
+        assert_eq!(window.services.able(AgentKind::Claude), both);
+        let checked = &mut window.services.agents;
+        let claude = checked.iter_mut().find(|it| it.kind == AgentKind::Claude);
+        claude.unwrap().readiness = Readiness::CheckFailed;
+        assert_eq!(window.services.able(AgentKind::Claude), [AgentKind::Codex]);
+        assert_eq!(window.services.taker(), Some(AgentKind::Codex));
+
         window.click("Use first");
         assert_eq!(saved().first_agent(false), Some(AgentKind::Codex));
         assert_eq!(window.services.agent, Some(AgentKind::Codex));
@@ -1703,9 +1719,23 @@ esac
         // One that its provider no longer takes is asked for again.
         window.services.ran(kind, true);
         window.wait_for("DeepSeek did not accept your key. Paste a new one.");
+        let form = window.services.connections.keys.entry(card).or_default();
+        form.checking = Some("sk-late".into());
         window.choose("DeepSeek", "Disconnect");
-        assert!(!fs::read_to_string(&keys).unwrap().contains("sk-new"));
+        let kept = || fs::read_to_string(&keys).unwrap();
+        assert!(!kept().contains("sk-new"));
         assert!(!window.services.connected.contains(&kind));
+        // The answer about the new one comes too late.
+        let services = &mut window.services;
+        services.key_checked(&root, card, "sk-late", Ok(true));
+        assert!(!kept().contains("sk-late") && !services.uses(card));
+
+        // Nor does Cancel leave a key behind that was accepted before the check passed.
+        answer(&mut window, true);
+        assert!(kept().contains("sk-new"));
+        assert!(window.services.forget_key(kind));
+        window.services.forget_agent(kind);
+        assert!(!kept().contains("sk-new") && !window.services.uses(card));
     }
 
     #[test]

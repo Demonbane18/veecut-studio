@@ -3,7 +3,7 @@
 //! run. Its readiness check lists models, which needs a sign-in.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -13,7 +13,7 @@ use crate::config::Config;
 use super::models::{EffortChoice, ModelChoice, ModelCost, levels, model_name};
 use super::process::find_program;
 use super::protocol::Protocol;
-use super::readiness::{AgentStatus, CheckOutput, Readiness, check_command};
+use super::readiness::{AgentStatus, CheckOutput, Readiness, check_command, own_folder};
 use super::spec::{self, About, Probe, Scope, Spec};
 use super::{
     ANTIGRAVITY_ALLOW_FIX, ANTIGRAVITY_DEFAULT_MODEL, ANTIGRAVITY_HYDROGEN, ANTIGRAVITY_SETTINGS,
@@ -279,11 +279,10 @@ fn parse_models(text: &str) -> impl Iterator<Item = (&str, &str)> {
 }
 
 fn check_models(program: &Path) -> Result<CheckOutput> {
-    let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     check_command(
         program,
         &["models".into()],
-        &root,
+        &own_folder()?,
         // A first launch after an agy update took over 5 s on a MacBook Air; warm runs take 1-2 s.
         Duration::from_secs(15),
         64 * 1024,

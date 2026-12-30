@@ -129,9 +129,18 @@ fn take_key(kind: AgentKind, provider: Provider) -> Result<()> {
     if asks {
         eprintln!("{}", kind.about().account);
         eprintln!("Get a key at {}", provider.page());
-        eprint!("Paste your {label} key and press Enter: ");
+        // Ctrl+C would leave a terminal that hides what is typed.
+        let _ = ctrlc::set_handler(|| {
+            echo(true);
+            std::process::exit(130);
+        });
+        let shows = if echo(false) {
+            "stays hidden"
+        } else {
+            "will show here"
+        };
+        eprint!("Paste your {label} key and press Enter (it {shows}): ");
         let _ = std::io::stderr().flush();
-        echo(false);
     }
     let mut key = String::new();
     let read = stdin.read_line(&mut key);
@@ -156,13 +165,31 @@ fn take_key(kind: AgentKind, provider: Provider) -> Result<()> {
     provider.save_key(key)
 }
 
-/// Whether the terminal shows what is typed.
-/// ponytail: Windows has no `stty`, so there the key shows; switch it off with SetConsoleMode if
-/// people paste keys there instead of in Studio.
-fn echo(on: bool) {
-    if cfg!(unix) {
-        let mode = if on { "echo" } else { "-echo" };
-        let _ = std::process::Command::new("stty").arg(mode).status();
+/// Whether the terminal shows what is typed. False when it could not be told.
+#[cfg(unix)]
+fn echo(on: bool) -> bool {
+    let mode = if on { "echo" } else { "-echo" };
+    let told = std::process::Command::new("stty").arg(mode).status();
+    told.is_ok_and(|status| status.success())
+}
+
+#[cfg(windows)]
+fn echo(on: bool) -> bool {
+    use windows_sys::Win32::System::Console::{
+        ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
+    };
+    // SAFETY: the handle is this program's own input, and `mode` outlives the call that fills it.
+    unsafe {
+        let input = GetStdHandle(STD_INPUT_HANDLE);
+        let mut mode = 0;
+        if GetConsoleMode(input, &mut mode) == 0 {
+            return false;
+        }
+        let mode = match on {
+            true => mode | ENABLE_ECHO_INPUT,
+            false => mode & !ENABLE_ECHO_INPUT,
+        };
+        SetConsoleMode(input, mode) != 0
     }
 }
 
@@ -243,6 +270,13 @@ fn done(status: &AgentStatus, mut text: String, wiring: &[harness::Wiring]) -> R
             ),
             _ => " It gets your requests.".into(),
         });
+    }
+    if status.readiness == Readiness::NeedsModel {
+        let name = status.kind.name();
+        text.push_str(&format!(
+            "\nPick one in Studio, or write it into {} yourself:\n[agent.selection.{name}]\nmodel = \"...\"\n`veecut agent --models --with {name}` lists them.",
+            Config::path().display()
+        ));
     }
     if !wiring.is_empty() {
         text.push('\n');

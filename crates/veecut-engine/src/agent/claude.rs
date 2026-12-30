@@ -67,7 +67,9 @@ fn install_hint() -> &'static str {
 }
 
 /// What a run may do without asking, and it can ask nobody.
-const ALLOWED: &str = "Bash(veecut),Bash(veecut *),mcp__veecut,Read,Glob,Grep,Skill,TodoWrite";
+/// The three that read end at the workspace, links followed: a plain `Read` would allow any file.
+const ALLOWED: &str =
+    "Bash(veecut),Bash(veecut *),mcp__veecut,Read(./**),Glob(./**),Grep(./**),Skill,TodoWrite";
 const SAFE_SETTINGS: &str = r#"{"disableAllHooks":true,"disableSkillShellExecution":true}"#;
 
 /// Claude may use VeeCut's tools and the veecut command and read files, and nothing else:
@@ -133,7 +135,7 @@ fn prepare(argv: &mut Vec<String>, scope: &Scope) {
     if scope.free_hand
         && let Some(allowed) = after(argv, "--allowedTools")
     {
-        argv[allowed + 1].push_str(",Bash,Edit,Write");
+        argv[allowed + 1].push_str(",Bash,Edit,Write,Read,Glob,Grep");
     }
     if !scope.picks.hidden.is_empty()
         && let Some(settings) = after(argv, "--settings")

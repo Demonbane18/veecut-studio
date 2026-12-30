@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use crate::config::Config;
@@ -151,8 +151,9 @@ fn detect_kind(kind: AgentKind, config: std::result::Result<&Config, &str>) -> A
         }
     };
     let owned: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
-    let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    match check_command(&program, &owned, &root, Duration::from_secs(5), 64 * 1024) {
+    let checked = own_folder()
+        .and_then(|root| check_command(&program, &owned, &root, Duration::from_secs(5), 64 * 1024));
+    match checked {
         Ok(output) => auth_status(kind, &output),
         Err(error) => {
             let mut status = AgentStatus::new(
@@ -168,6 +169,14 @@ fn detect_kind(kind: AgentKind, config: std::result::Result<&Config, &str>) -> A
             status
         }
     }
+}
+
+/// VeeCut's own folder, where an agent's program runs for anything but a request. The folder VeeCut
+/// was started in can be a workspace from somebody else, with settings for the agent in it.
+pub(super) fn own_folder() -> Result<PathBuf> {
+    let home = crate::config::home();
+    std::fs::create_dir_all(&home).with_context(|| format!("creating {}", home.display()))?;
+    Ok(home)
 }
 
 #[derive(Debug)]
@@ -231,7 +240,10 @@ fn signed_in_status(kind: AgentKind, signed_in: bool) -> AgentStatus {
 /// name, and how it ended.
 fn opens_session(kind: AgentKind, program: &Path) -> (Vec<(String, String)>, Result<Outcome>) {
     let args = kind.default_command(&Selection::default()).split_off(1);
-    let root = std::env::temp_dir();
+    let root = match own_folder() {
+        Ok(root) => root,
+        Err(error) => return (Vec::new(), Err(error)),
+    };
     let spawn = Spawn {
         program,
         args: &args,
@@ -262,12 +274,18 @@ pub(super) fn session_models(kind: AgentKind) -> Result<Vec<ModelChoice>> {
     let program = find_program(kind.program())
         .ok_or_else(|| Unavailable::not_installed(kind, kind.program()))?;
     let (models, outcome) = opens_session(kind, &program);
-    outcome?;
+    if matches!(outcome?, Outcome::Stopped) {
+        bail!(no_answer(kind));
+    }
     let choice = |(id, name): (String, String)| ModelChoice {
         name,
         ..(kind.spec().model_choice)(&id, "")
     };
     Ok(models.into_iter().map(choice).collect())
+}
+
+fn no_answer(kind: AgentKind) -> String {
+    format!("{} did not answer within 20 seconds.", kind.label())
 }
 
 /// The status for how [`opens_session`] ended.
@@ -278,11 +296,7 @@ fn session_status(kind: AgentKind, outcome: Result<Outcome>) -> AgentStatus {
         _ if unavailable(&outcome).is_some_and(|failure| signed_out(failure.kind)) => {
             signed_in_status(kind, false)
         }
-        Ok(Outcome::Stopped) => AgentStatus::new(
-            kind,
-            Readiness::CheckFailed,
-            format!("{} did not answer within 20 seconds.", kind.label()),
-        ),
+        Ok(Outcome::Stopped) => AgentStatus::new(kind, Readiness::CheckFailed, no_answer(kind)),
         Err(error) => AgentStatus::new(kind, Readiness::CheckFailed, format!("{error:#}")),
     }
 }

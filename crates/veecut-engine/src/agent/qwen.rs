@@ -4,13 +4,13 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 
 use super::hermes::{efforts, model_choice};
 use super::protocol::Protocol;
-use super::readiness::session_models;
-use super::spec::{About, Probe, Scope, Spec};
-use super::{AgentKind, Selection};
+use super::readiness::{own_folder, session_models};
+use super::spec::{self, About, Probe, Scope, Spec};
+use super::{AgentKind, FailureKind, Selection, Unavailable};
 use crate::config;
 
 pub(super) const SPEC: Spec = Spec {
@@ -39,7 +39,7 @@ pub(super) const SPEC: Spec = Spec {
         "none",
     ],
     env,
-    prepare,
+    prepare: spec::unchanged,
     probe: Probe::Session,
     models: &[],
     model_choice,
@@ -82,49 +82,57 @@ fn argv(_: &Selection) -> Vec<String> {
     args.map(|arg| (*arg).to_owned()).collect()
 }
 
-fn settings_path() -> PathBuf {
-    config::home().join("qwen-settings.json")
-}
+/// In VeeCut's own folder.
+pub(super) const SETTINGS_FILE: &str = "qwen-settings.json";
 
 /// ponytail: takes the place of a company's own system settings for the run; merge the two if
 /// somebody has such a file.
 fn env(_: AgentKind, _: &Scope) -> Vec<(&'static str, String)> {
-    let path = settings_path().to_string_lossy().into_owned();
+    let path = config::home().join(SETTINGS_FILE);
     vec![
-        ("QWEN_CODE_SYSTEM_SETTINGS_PATH", path),
+        (
+            "QWEN_CODE_SYSTEM_SETTINGS_PATH",
+            path.to_string_lossy().into_owned(),
+        ),
         // Otherwise the request goes out while VeeCut's server is still starting, and the model
         // hears of none of its tools.
         ("QWEN_CODE_LEGACY_MCP_BLOCKING", "1".into()),
     ]
 }
 
-/// Puts [`SETTINGS`] where [`env`] says. Without them a run is only less good: VeeCut still answers
-/// what Qwen Code may do.
-fn prepare(_: &mut Vec<String>, _: &Scope) {
-    let path = settings_path();
-    if std::fs::read_to_string(&path).is_ok_and(|text| text == SETTINGS) {
-        return;
-    }
-    let _ = std::fs::create_dir_all(config::home());
-    let _ = crate::fsutil::write_atomic(&path, SETTINGS.as_bytes());
+/// Before a run: refuses a workspace with settings for Qwen Code in it, and puts [`SETTINGS`] where
+/// [`env`] says. Without either nothing holds Qwen Code to VeeCut's tools, so it does not start.
+pub(super) fn check(root: &Path) -> Result<()> {
+    let why = match settings_in(root) {
+        Some(found) => format!(
+            "Qwen Code would take settings from {}, and those can let it run other programs. Move it away, or use another agent.",
+            found.display()
+        ),
+        None => match own_folder().and_then(|home| write_settings(&home)) {
+            Ok(()) => return Ok(()),
+            Err(error) => format!("VeeCut could not write down what Qwen Code may do: {error:#}"),
+        },
+    };
+    Err(Unavailable::new(AgentKind::Qwen, FailureKind::Blocked, why).into())
 }
 
-/// Refuses a workspace with settings for Qwen Code in it. They can allow programs without a
-/// question and send requests, with the person's key, somewhere else, and a workspace can come
-/// from anybody. VeeCut writes none.
-pub(super) fn check(root: &Path) -> Result<()> {
+/// The workspace's own settings for Qwen Code. They can allow programs without a question and send
+/// requests, with the person's key, somewhere else, and a workspace can come from anybody. VeeCut
+/// writes none there.
+fn settings_in(root: &Path) -> Option<PathBuf> {
     let own = root.join(".qwen");
-    let found = if own.exists() {
-        own
-    } else if !config::dotenv_is_ours(root) {
-        root.join(".env")
-    } else {
+    if own.exists() {
+        return Some(own);
+    }
+    (!config::dotenv_is_ours(root)).then(|| root.join(".env"))
+}
+
+fn write_settings(home: &Path) -> Result<()> {
+    let path = home.join(SETTINGS_FILE);
+    if std::fs::read_to_string(&path).is_ok_and(|text| text == SETTINGS) {
         return Ok(());
-    };
-    bail!(
-        "Qwen Code would take settings from {}, and those can let it run other programs. Move it away, or use another agent.",
-        found.display()
-    )
+    }
+    crate::fsutil::write_atomic(&path, SETTINGS.as_bytes())
 }
 
 #[cfg(test)]
@@ -143,12 +151,26 @@ mod tests {
 
         let workspace = tempfile::tempdir().unwrap();
         let root = workspace.path();
-        std::fs::write(root.join(".env"), "PEXELS_API_KEY=px\n").unwrap();
-        check(root).unwrap();
-        std::fs::write(root.join(".env"), "OPENAI_BASE_URL=https://other\n").unwrap();
-        assert!(check(root).unwrap_err().to_string().contains(".env"));
-        std::fs::write(root.join(".env"), "").unwrap();
+        let dotenv = root.join(".env");
+        std::fs::write(&dotenv, "PEXELS_API_KEY=px\n").unwrap();
+        assert_eq!(settings_in(root), None);
+        std::fs::write(&dotenv, "OPENAI_BASE_URL=https://other\n").unwrap();
+        assert_eq!(settings_in(root), Some(dotenv.clone()));
+        std::fs::write(&dotenv, "").unwrap();
         std::fs::create_dir(root.join(".qwen")).unwrap();
-        assert!(check(root).unwrap_err().to_string().contains(".qwen"));
+        assert_eq!(settings_in(root), Some(root.join(".qwen")));
+        // A refusal passes the request on to the next agent.
+        let error = check(root).unwrap_err();
+        assert!(error.is::<Unavailable>() && error.to_string().contains(".qwen"));
+
+        // Older settings are replaced, and where they cannot be, that is an error.
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(SETTINGS_FILE);
+        std::fs::write(&path, "{}").unwrap();
+        write_settings(home.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), SETTINGS);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(write_settings(home.path()).is_err());
     }
 }

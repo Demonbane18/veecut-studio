@@ -551,6 +551,8 @@ pub fn run(spec: RunSpec<'_>) -> Result<Row> {
                     .map(PathBuf::as_path),
                 free_hand: false,
                 skills: &[],
+                // The model a trial is about, and no other.
+                saved_model: false,
             },
             selection,
             &stop,

@@ -23,7 +23,7 @@ veecut disconnect claude   # stop using one; its own sign-in stays
 
 There is no fixed default. A request goes to the first connected agent that can work, in the order you connected them. If that agent is signed out, at its limit or without its model, the next one goes on. To put another one first, choose it behind the agent's name in the prompt box, or press **Use first** on its card.
 
-The next agent starts only while the project is unchanged, so no edit is made twice. It uses its own model and gets the same request, including a frame you shared. Studio passes a request on only in projects of the open workspace.
+The next agent starts only while the project is unchanged, so no edit is made twice. It uses its own model, which may cost money, and gets the same request, including a frame you shared.
 
 ### With a key
 
@@ -52,7 +52,7 @@ It gets your note, the project's text and timing, and any frame it looks at. The
 
 It may change the project through VeeCut, and you can undo that. What else it can do depends on the agent:
 
-- Claude Code, Codex, OpenCode, Grok Build and Qwen Code, when VeeCut starts them, can change nothing else. The same goes for a provider with a key. They can read files in your workspace, and Codex can read others too.
+- Claude Code, Codex, OpenCode, Grok Build and Qwen Code, when VeeCut starts them, can change nothing else. The same goes for a provider with a key. They can read files in your workspace. Codex and Grok Build can read others on your computer too.
 - Antigravity, Gemini CLI, Hermes, oh-my-pi and any other agent have tools of their own and follow the rules you set in them.
 
 An agent that VeeCut starts, or that works through VeeCut's MCP tools, also cannot:
@@ -63,8 +63,8 @@ An agent that VeeCut starts, or that works through VeeCut's MCP tools, also cann
 - record from your microphone
 - install, add, update or remove skills
 - use a file from outside the workspace through VeeCut: a video, a picture, a sound, subtitles, a text, or a link that leads out. Put what it should use in `inbox/`
-- open a project outside the workspace
-- take the words of a video from a hidden file such as `.env`
+- open a project outside the workspace, or make a new workspace
+- take the words of a video from a hidden file such as `.env`. VeeCut starts no agent in a workspace with a link that leads to such a file or to a place with your keys
 - write files outside the workspace through VeeCut, or over your recordings and your own sounds
 - approve the rights of found footage
 
@@ -186,7 +186,7 @@ model = "haiku"
 effort = "low"
 ```
 
-Omit `effort` to use the agent's default. When one of OpenCode's free models that you saved is no longer offered, VeeCut goes on with a free one that keeps no prompts. It never replaces any other model you chose; then it asks you to pick another. Custom command overrides take precedence and run as written.
+Omit `effort` to use the agent's default. When one of OpenCode's free models that you saved is no longer offered, VeeCut goes on with a free one that keeps no prompts. It never replaces any other model, nor one you name with `--model`; then it asks you to pick another. Custom command overrides take precedence and run as written.
 
 **Claude's `ultracode` effort is the most expensive choice, roughly five times the tokens of a normal run.** It enables Claude's workflow planner, uses `max` effort, allows `Workflow` in headless mode and requires a model that supports `xhigh`.
 

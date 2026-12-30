@@ -25,7 +25,7 @@ const SANDBOX: &str = "/usr/bin/sandbox-exec";
 
 /// Files and folders of a workspace that an agent, an editor or git reads by itself later, outside
 /// the lock, and the person's own recordings, sounds and keys.
-const LOCKED: [&str; 23] = [
+const LOCKED: [&str; 24] = [
     "inbox",
     "my-sounds",
     ".envrc",
@@ -40,6 +40,7 @@ const LOCKED: [&str; 23] = [
     ".grok",
     ".opencode",
     ".pi",
+    ".qwen",
     ".vscode",
     ".mcp.json",
     ".env",
@@ -66,6 +67,12 @@ const SECRET: [&str; 12] = [
     "Library/Messages",
     "Library/Safari",
 ];
+
+/// Those places, and the keys the person gave VeeCut.
+pub(super) fn secrets(home: &Path) -> Vec<PathBuf> {
+    let places = SECRET.iter().map(|name| home.join(name));
+    places.chain([config::agent_keys_path()]).collect()
+}
 
 /// Programs that have something else start a program, which would then run without the lock.
 const LAUNCHERS: [&str; 7] = [
@@ -248,6 +255,8 @@ pub(super) fn lock(
             "connect.cmd",
             "programs",
             "voices",
+            super::opencode::SETTINGS_FOLDER,
+            super::qwen::SETTINGS_FILE,
         ]
         .map(|name| own_home.join(name)),
     );
@@ -278,11 +287,8 @@ pub(super) fn lock(
     };
     sort(&mut shut);
     sort(&mut held);
-    let secret: Vec<PathBuf> = SECRET
-        .iter()
-        .map(|name| home.join(name))
-        .chain([root.join(".env"), config::agent_keys_path()])
-        .collect();
+    let mut secret = secrets(&home);
+    secret.push(root.join(".env"));
 
     let mut params = Vec::new();
     let mut each = |filter: &str, paths: &[PathBuf]| -> String {
@@ -441,20 +447,27 @@ mod tests {
         assert!(!dirs::home_dir().unwrap().join(name).exists());
     }
 
+    /// The rules of a run of Claude, and what each of their names stands for.
+    fn rules(ws: &Workspace) -> (String, Vec<String>) {
+        let program = Path::new("/bin/sh");
+        let (_, args) = lock(ws, AgentKind::Claude, None, program, Vec::new()).unwrap();
+        let at = args.iter().position(|arg| arg == "-p").unwrap();
+        (args[at + 1].clone(), args)
+    }
+
+    fn names(args: &[String], part: &str, path: &Path) -> bool {
+        let path = path.canonicalize().unwrap_or(path.to_owned());
+        let mut named = args.iter().filter_map(|arg| arg.split_once('='));
+        named.any(|(name, value)| {
+            Path::new(value) == path && part.contains(&format!("(param \"{name}\")"))
+        })
+    }
+
     #[test]
     fn a_renewed_sign_in_can_be_saved() {
         let dir = tempfile::tempdir().unwrap();
         let ws = Workspace::init(dir.path()).unwrap();
-        let (_, args) = lock(
-            &ws,
-            AgentKind::Claude,
-            None,
-            Path::new("/bin/sh"),
-            Vec::new(),
-        )
-        .unwrap();
-        let home = dirs::home_dir().unwrap();
-        let rules = &args[args.iter().position(|arg| arg == "-p").unwrap() + 1];
+        let (rules, args) = rules(&ws);
         let allowed = rules
             .split("(allow file-write*")
             .nth(1)
@@ -465,16 +478,22 @@ mod tests {
             ".claude",
             ".claude.json",
         ] {
-            let path = home.join(own);
-            let path = path.canonicalize().unwrap_or(path);
-            let param = args
-                .iter()
-                .find_map(|arg| {
-                    let (name, value) = arg.split_once('=')?;
-                    (Path::new(value) == path).then_some(name)
-                })
-                .unwrap_or_else(|| panic!("{own}"));
-            assert!(allowed.contains(&format!("(param \"{param}\")")), "{own}");
+            let path = dirs::home_dir().unwrap().join(own);
+            assert!(names(&args, allowed, &path), "{own}");
         }
+    }
+
+    #[test]
+    fn a_free_hand_cannot_change_the_settings_of_later_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(dir.path()).unwrap();
+        let (rules, args) = rules(&ws);
+        // The first of these closes everything, before the folders that are open.
+        let locked = rules.split("(deny file-write*").nth(2).unwrap();
+        for own in ["config.toml", "agent-config", "qwen-settings.json"] {
+            assert!(names(&args, locked, &config::home().join(own)), "{own}");
+        }
+        let root = ws.root.canonicalize().unwrap();
+        assert!(names(&args, locked, &root.join(".qwen")));
     }
 }

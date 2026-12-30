@@ -3,12 +3,13 @@
 //! key in the environment of that run alone. Another provider is one more row in [`PROVIDERS`].
 
 use std::cmp::Reverse;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::json;
 
+use super::free_hand;
 use super::models::{ModelChoice, ModelCost};
 use super::opencode::{self, Listed};
 use super::process::find_program;
@@ -151,6 +152,8 @@ impl Provider {
         let reply = request
             .config()
             .http_status_as_error(false)
+            // The key is for this address alone, and a redirect would take it along.
+            .max_redirects(0)
             .timeout_global(Some(Duration::from_secs(20)))
             .build()
             .call()
@@ -193,16 +196,13 @@ impl Provider {
 
     /// The model a run starts on when the person chose none.
     pub(super) fn starting_model(self, program: &Path) -> Result<String> {
-        let (starts, models) = self.models(program, Duration::from_secs(15))?;
-        match models.into_iter().next() {
-            Some(model) if starts => Ok(model.id),
-            _ => Err(Unavailable::new(
-                self.kind(),
-                FailureKind::ModelUnavailable,
-                format!("Pick a model for {} first.", self.kind().label()),
-            )
-            .into()),
-        }
+        let label = self.kind().label();
+        let why = match self.models(program, Duration::from_secs(15)) {
+            Ok((true, models)) if !models.is_empty() => return Ok(models[0].id.clone()),
+            Ok(_) => format!("Pick a model for {label} first."),
+            Err(error) => format!("OpenCode could not list {label}'s models: {error:#}"),
+        };
+        Err(Unavailable::new(self.kind(), FailureKind::ModelUnavailable, why).into())
     }
 
     /// Its models as OpenCode lists them: the one to start on, then the newest first. Without a
@@ -212,8 +212,6 @@ impl Provider {
         // OpenCode lists a provider once its variable is set, and asks nobody about the key.
         let env = [
             (row.variable, "listing".to_owned()),
-            ("OPENCODE_DISABLE_PROJECT_CONFIG", "1".into()),
-            ("OPENCODE_PURE", "1".into()),
             (
                 "OPENCODE_CONFIG_CONTENT",
                 json!({ "enabled_providers": [row.id] }).to_string(),
@@ -255,6 +253,40 @@ fn in_order(mut listed: Vec<Listed>, id: &str, families: &[&str]) -> (bool, Vec<
     }
     let models = listed.into_iter().map(|one| one.model).collect();
     (start.is_some(), models)
+}
+
+/// A link in the workspace to a place with keys, or to a folder around one. An agent reads the
+/// workspace, some also through its links, and a workspace can come from anybody.
+pub(super) fn link(root: &Path) -> Option<PathBuf> {
+    let home = dirs::home_dir().unwrap_or_default();
+    let secrets = free_hand::secrets(&home).into_iter();
+    // The system knows them by their real names.
+    let secrets = secrets.filter_map(|place| place.canonicalize().ok());
+    link_to(root, &secrets.collect::<Vec<_>>())
+}
+
+fn link_to(root: &Path, secrets: &[PathBuf]) -> Option<PathBuf> {
+    let leads_to_keys = |link: &Path| {
+        // No agent may read a file that is called like one with keys, so that link is harmless.
+        !config::names_keys(link)
+            && link.canonicalize().is_ok_and(|there| {
+                let near =
+                    |secret: &PathBuf| there.starts_with(secret) || secret.starts_with(&there);
+                config::names_keys(&there) || secrets.iter().any(near)
+            })
+    };
+    let mut folders = vec![root.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => folders.push(path),
+                Ok(kind) if kind.is_symlink() && leads_to_keys(&path) => return Some(path),
+                _ => {}
+            }
+        }
+    }
+    None
 }
 
 /// Takes these keys out of the environment of a `veecut` command that an agent runs. It inherits
@@ -394,6 +426,41 @@ mod tests {
         }
         let pro = status(kind, Some("deepseek/deepseek-v4-pro"), false, &models);
         assert!(pro.can_run() && pro.detail.contains("V4 Pro"), "{pro:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_keys_is_found_wherever_it_is_and_whatever_it_is_called() {
+        use std::os::unix::fs::symlink;
+        let (workspace, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (root, home) = (workspace.path(), home.path().canonicalize().unwrap());
+        let keys = home.join(".veecut/agent-keys.env");
+        for folder in [".veecut", ".ssh", "Movies"] {
+            std::fs::create_dir(home.join(folder)).unwrap();
+        }
+        for file in [&keys, &home.join(".ssh/id"), &root.join(".env")] {
+            std::fs::write(file, "").unwrap();
+        }
+        std::fs::create_dir_all(root.join("projects/cut")).unwrap();
+        let find = || link_to(root, &[home.join(".ssh"), keys.clone()]);
+        // A folder of recordings elsewhere, a link that leads nowhere and a shared `.env` are fine:
+        // an agent cannot read the last one by its own name either.
+        symlink(home.join("Movies"), root.join("recordings")).unwrap();
+        symlink(home.join("gone"), root.join("gone")).unwrap();
+        symlink(&keys, root.join("projects/.env")).unwrap();
+        assert_eq!(find(), None);
+        for (name, target) in [
+            ("notes.txt", keys.clone()),
+            ("talk.srt", root.join(".env")),
+            ("letter", home.join(".ssh/id")),
+            ("shoot", home.join(".ssh")),
+            ("home", home.clone()),
+        ] {
+            let planted = root.join("projects/cut").join(name);
+            symlink(target, &planted).unwrap();
+            assert_eq!(find().as_ref(), Some(&planted));
+            std::fs::remove_file(planted).unwrap();
+        }
     }
 
     #[test]

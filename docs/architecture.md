@@ -1395,6 +1395,7 @@ pub struct Config { .. }    // Config::load(), save(); skills, agent commands an
 // VeeCut checks, starts and offers only these. Config.agent.connected() reads it; connect_agent(kind) adds one at the end, but
 // before the providers that bill a key; put_first(kind) and disconnect_agent(kind) change it; fallback_for(first) is the others.
 // first_agent(free_hand) gets a request that names nobody, with a free hand the first that can have it; None until there is one.
+// takes(kind, free_hand) says whether an agent can have one: no custom command can.
 // `default` and `fallback` of 0.5 and before are only read, for their place in that order.
 // [higgsfield] connected = true lets Studio start the Higgsfield CLI.
 // [speak] voice = "Ximena": the voice of a script that names none, in the languages it speaks.
@@ -1435,7 +1436,7 @@ impl Everywhere { // "Use in any folder": `veecut mcp` in the agent's own user s
 }
 pub struct Stop; // Clone + Default; one per run or run_with_fallback call. stop() ends the running agent's process group/job and keeps later agents of the call from starting.
 pub enum Outcome { Finished(std::process::ExitStatus), Stopped }
-pub enum FailureKind { NotInstalled, SignedOut, Limit, ModelUnavailable, Refused /* an error of the model's provider with no kind of its own */ }
+pub enum FailureKind { NotInstalled, SignedOut, Limit, ModelUnavailable, Refused /* an error of the model's provider with no kind of its own */, Blocked /* not started in this workspace */ }
 pub struct Unavailable { pub agent: AgentKind, pub kind: FailureKind, pub message: String } // travels inside anyhow::Error; downcast_ref::<Unavailable>()
 pub struct Selection { pub model: Option<String>, pub effort: Option<String> }
 pub struct Usage { pub input_tokens: u64, pub output_tokens: u64, pub cached_tokens: u64, pub first_request_input_tokens: Option<u64>, pub cost_usd: Option<f64>, pub free_plan_quota: bool, pub turns: Option<u64>, pub context_tokens: Option<u64>, pub context_capacity: Option<u64>, pub model: Option<String> /* the one that answered, as Claude and ACP agents name it */ }
@@ -1459,13 +1460,16 @@ pub enum Output {
     Plan(Vec<PlanItem>),
     Switched { to: AgentKind, after: Unavailable }, // run_with_fallback gave up on after.agent; what follows comes from `to`
 }
-pub struct Request<'a> { pub prompt: &'a str, pub project: Option<&'a Path> } // From<&str>; the project goes to every command and MCP server of the run
+pub struct Request<'a> { pub prompt: &'a str, pub words: &'a str, pub project: Option<&'a Path>, pub free_hand: bool, pub skills: &'a [String],
+    pub saved_model: bool } // From<&str>; the project goes to every command and MCP server of the run; saved_model: a retired free model may give way
 pub fn run(ws: &Workspace, kind: AgentKind, request: Request<'_>, selection: &Selection, stop: &Stop, on_output: &mut dyn FnMut(Output)) -> Result<Outcome>;
 pub fn run_with_fallback(ws: &Workspace, kind: AgentKind, request: Request<'_>, selection: &Selection, fallback: &[AgentKind], stop: &Stop, on_output: &mut dyn FnMut(Output)) -> Result<Outcome>;
-pub fn sign_in(kind: AgentKind) -> Result<std::process::ExitStatus>; // the CLI's own sign-in in this terminal; AgentKind::sign_in_command() names it
+pub fn sign_in(kind: AgentKind) -> Result<std::process::ExitStatus>; // the CLI's own sign-in in this terminal, run in home(); AgentKind::sign_in_command() names it
 pub const AGENT_RUN_ENV: &str = "VEECUT_AGENT_RUN"; // set in every agent `run` starts, "mcp" in `veecut mcp` of any other
 pub const AGENT_PROJECT_ENV: &str = "VEECUT_AGENT_PROJECT"; // the folder of the run's project, when it has one
 pub fn run_project() -> Option<PathBuf>;
+pub const AGENT_WORKSPACE_ENV: &str = "VEECUT_AGENT_WORKSPACE"; // the run's workspace, the only one its commands open
+pub fn run_workspace() -> Option<PathBuf>;
 pub fn end_with_the_run(server: bool); // called by main: ends this program once the person stopped the run it belongs to
 pub fn in_agent_run() -> bool;       // either of them
 pub fn started_by_veecut() -> bool;  // "1": nobody can answer its questions
@@ -1535,7 +1539,9 @@ Claude, Codex and Antigravity readiness includes read-only sign-in checks. Antig
 `agy models` with a 15-second timeout. Hermes runs `hermes acp --check` (20 seconds), which proves
 that it can talk to VeeCut and nothing about its provider. Grok Build and Qwen Code have no such
 command, so VeeCut opens an ACP session without a server or a prompt and ends it (20 seconds): a
-signed-out agent refuses it. The same session names their models.
+signed-out agent refuses it. The same session names their models. Checks, model lists and sign-ins
+run in `~/.veecut`, never in the folder VeeCut was started in: that can be a workspace from somebody
+else, with settings for the agent in it.
 
 Nothing picks an agent for the person. Until `[agent] connected` lists one, `veecut agent` without
 `--with` names the choices and stops, and `doctor`, a bare `connect` and Studio start none.
@@ -1555,9 +1561,10 @@ config selection and apply per-run overrides before calling `run`; an absent eff
 means the agent's default. Without a chosen model, OpenCode runs on the first of
 `opencode/hy4-flash-free` and `opencode/deepseek-v4.1-flash-free` that its session offers: free
 models whose providers keep no prompts. OpenCode's own free models come and go, so a saved one that
-is gone gives way to these two (`Setup::gives_way`). When it offers neither, or not any other chosen
-model, the run fails before the prompt goes out, never on a model nobody chose. OpenCode readiness runs `opencode models`
-(5 s bound) and reports `needs a model` when the one a run would use is not listed; a slow, failing
+is gone gives way to these two (`Setup::gives_way`); one named for the run with `--model`, or for a
+trial of `veecut-eval`, does not. When it offers neither, or not any other chosen model, the run
+fails before the prompt goes out, never on a model nobody chose. OpenCode readiness runs `opencode
+models` (5 s bound) and reports `needs a model` when the one a run would use is not listed; a slow, failing
 or empty list stays `unverified`, which can run. Antigravity defaults to `gemini-4-hydrogen-medium`;
 other agents use their CLI defaults. A custom command vector takes precedence and runs unchanged,
 without added context, model, effort or output flags. A failure the CLI itself reports is the run's
@@ -1566,8 +1573,8 @@ error: the next step first, then the CLI's own words, 600 characters at most. Ve
 JSON-RPC errors, and Antigravity's final `result`. Assistant text, tool output, plain-output drivers
 and custom commands are never read for this, so a reply that quotes "rate limit" cannot fail a run.
 When the kind is certain the error is `Unavailable`: `NotInstalled`, `SignedOut` (also a rejected
-saved sign-in or key), `Limit`, `ModelUnavailable`, or `Refused` for any other error of the model's
-provider. OpenCode 1 has one name for all of these, `APIError`, so after one in a provider's run
+saved sign-in or key), `Limit`, `ModelUnavailable`, `Refused` for any other error of the model's
+provider, or `Blocked` when VeeCut does not start the agent in this workspace. OpenCode 1 has one name for all of these, `APIError`, so after one in a provider's run
 VeeCut asks the provider whether it still knows the key. Anything else stays an ordinary error, and an
 exit with no reported failure stays `Finished(status)`. The default OpenCode driver also ends the
 attempt at once on a used-up free allowance or an unavailable model and keeps the usage received so
@@ -1577,26 +1584,31 @@ names the command lines its permission check refused.
 
 `run_with_fallback` is `run`, then each agent in `fallback`, each with its own saved selection.
 The next agent starts only when the last attempt ended `Unavailable`, the caller's Stop was not
-used, the next agent's program is found, and every `projects/*/project.json`, `my-style.toml`
-and `my-rules.md` is byte for byte what it was before that attempt, so no agent repeats
-another's edit. If the project changed, no other agent starts and the error says so; if its
+used, the next agent is still connected and installed, and every `projects/*/project.json`, the
+request's own `project.json`, `my-style.toml` and `my-rules.md` is byte for byte what it was before
+that attempt, so no agent repeats another's edit. If the project changed, no other agent starts and the error says so; if its
 state cannot be read, the failed attempt's error is returned as it is. `Output::Switched` goes
-out just before the next agent starts; a fallback agent that fails without any output ends
-the call with "could not start".
+out just before the next agent starts; a fallback agent that fails without any output and is not
+`Unavailable` ends the call with "could not start".
 `Output::Usage` stays a running total for the call: an attempt that used no tokens adds
 nothing, and when two attempts both used tokens the summed cost is unknown. When the chain
-runs out, the error is the last started agent's. The callers pass the other connected agents;
-`--no-fallback`, and Studio in a project outside `projects/`, pass none. `veecut-eval` calls `run`, so
-an evaluation always measures the named agent.
+runs out, the error is the last started agent's. The callers pass the other connected agents, Studio
+those whose last check passed; `--no-fallback` passes none. `veecut-eval` calls `run`, so an
+evaluation always measures the named agent.
+
+No agent starts in a workspace with a link to a place with keys or to a folder around one
+(`keys::link`: `.env`, `agent-keys.env`, and what Free hand keeps secret, such as `.ssh`). OpenCode
+and Grok Build read through links, and a workspace can come from anybody.
 
 Every agent `run` starts has `VEECUT_AGENT_RUN` set, to the path of the run's file. The `veecut mcp`
 that VeeCut registers for a run of Claude, Codex or an ACP agent has `1`, because some agents pass
-their MCP servers no environment. `VEECUT_AGENT_PROJECT` goes the same two ways. Claude waits up to an
+their MCP servers no environment. `VEECUT_AGENT_PROJECT` goes the same two ways, and
+`VEECUT_AGENT_WORKSPACE` to the agent: a command of the run opens no other workspace. Claude waits up to an
 hour for a command and has no background tasks, monitors or wake-ups, because a `-p` run ends with its turn.
 A `veecut mcp` without it was started by the person's own agent and sets `mcp` for itself, since only
 agents call it. `veecut studio` takes it off: a person sits at the window. With either value:
 
-- `veecut agent` and `veecut connect` refuse to run.
+- `veecut agent`, `veecut connect` and `veecut init` refuse to run, and `veecut doctor` checks no agents.
 - `veecut skills install`, `add`, `update` and `remove` refuse, and a catalog refresh never
   installs updates, whatever `auto_update` says. A skill's instructions steer every later run, so
   only a person changes them.
@@ -1655,8 +1667,8 @@ sent only for a method that uses credentials already saved (omp's `agent`, or `c
 interactive sign-in is never started.
 
 Permission requests are answered by one rule that mirrors Claude's allowed tools: `allow_once`
-for VeeCut's MCP tools, a shell command that runs `veecut` alone, and reading a file other than
-`.env` and `agent-keys.env`; `reject_once` (or `cancelled` when it is not offered) for everything else, and never an
+for VeeCut's MCP tools, a shell command that runs `veecut` alone, and reading a file of the
+workspace, links followed, other than `.env`; `reject_once` (or `cancelled` when it is not offered) for everything else, and never an
 "always" option. A refusal is a failed step and the run's error, ahead of any error the agent
 reports after it. The rule reads the agent's own description of the call, so it is not a
 sandbox. omp 18.8.3 asks only for `bash`, `edit`, `delete` and `move`; its MCP device writes and
@@ -1677,11 +1689,11 @@ credentials are not changed. Custom command overrides bypass these restrictions.
 
 | Agent | Per-run settings | Limits |
 | --- | --- | --- |
-| Claude | `--permission-mode dontAsk` with an allow list, unpicked skills off, `--setting-sources project,local --strict-mcp-config`, explicit VeeCut-only `--mcp-config`, `--settings` with hooks and skill shell lines off, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` | May use VeeCut's MCP tools and the `veecut` command and read files, `.env` and `agent-keys.env` aside; anything else is refused. User settings, plugins, hooks, skills and `CLAUDE.md` are excluded. User-level `apiKeyHelper`, environment and provider settings are also excluded. OAuth login stays available; VeeCut does not use API-key-only `--bare`. |
-| OpenCode | Deny rules for all but VeeCut's tools, the `veecut` command and reading, and workspace `.agents/skills`, through `OPENCODE_CONFIG_CONTENT`; `OPENCODE_DISABLE_CLAUDE_CODE=1`, `OPENCODE_DISABLE_EXTERNAL_SKILLS=1`, `OPENCODE_DISABLE_PROJECT_CONFIG=1`, `OPENCODE_PURE=1`; `XDG_CONFIG_HOME=<workspace>/.veecut/agent-config` | Global and workspace config, plugins and MCP servers are excluded; VeeCut's MCP comes in `session/new`. Sign-in data stays in its original data directory; credentials are not copied. Providers defined only in global config are unavailable. A `veecut` command with `$`, `<` or `>` is refused, because the shell would put a key from the environment into it or write a file, and so is `grep`, which shows `.env`. |
+| Claude | `--permission-mode dontAsk` with an allow list, unpicked skills off, `--setting-sources project,local --strict-mcp-config`, explicit VeeCut-only `--mcp-config`, `--settings` with hooks and skill shell lines off, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` | May use VeeCut's MCP tools and the `veecut` command and read the workspace's files, links followed, `.env` aside; anything else is refused. User settings, plugins, hooks, skills and `CLAUDE.md` are excluded. User-level `apiKeyHelper`, environment and provider settings are also excluded. OAuth login stays available; VeeCut does not use API-key-only `--bare`. |
+| OpenCode | Deny rules for all but VeeCut's tools, the `veecut` command and reading, and workspace `.agents/skills`, through `OPENCODE_CONFIG_CONTENT`; `OPENCODE_DISABLE_CLAUDE_CODE=1`, `OPENCODE_DISABLE_EXTERNAL_SKILLS=1`, `OPENCODE_DISABLE_PROJECT_CONFIG=1`, `OPENCODE_PURE=1`; `XDG_CONFIG_HOME=~/.veecut/agent-config`, a folder nobody but OpenCode writes to. `opencode models` gets the last three too | Global and workspace config, plugins and MCP servers are excluded; VeeCut's MCP comes in `session/new`. Sign-in data stays in its original data directory; credentials are not copied. Providers defined only in global config are unavailable. A `veecut` command with `$`, `<` or `>` is refused, because the shell would put a key from the environment into it or write a file, and so is `grep`, which shows `.env`. |
 | Provider with a key | OpenCode as above, `enabled_providers` with this one alone, and its key in the one variable OpenCode reads it from | The model is the person's choice, or the newest of a family that costs little (`keys.rs`), as `opencode models --verbose` lists them. No other agent gets the key, and `veecut` takes it out of its own environment before it starts a program. No free hand: a program could read the key. |
-| Grok Build | `--permission-mode default`, `--deny` for `Bash`, `Grep` and reading `.env` and `agent-keys.env`, `--no-subagents --disable-web-search --no-memory --no-auto-update`, `agent --no-leader stdio` | No shell and no search, because Grok runs reading commands without asking and could read any key with them. A folder the person has not trusted in Grok gives it no settings, servers, hooks or `AGENTS.md`, so the prompt names that file. |
-| Qwen Code | `--approval-mode default --allowed-mcp-server-names veecut --extensions none`, `QWEN_CODE_SYSTEM_SETTINGS_PATH` with `~/.veecut/qwen-settings.json`, `QWEN_CODE_LEGACY_MCP_BLOCKING=1` | The settings file switches off its shell, search, file changes, subagents, hooks and 35 tools that move the mouse and type, and puts VeeCut's tools straight in the list. The variable makes it wait for VeeCut's server before the first request. A workspace with `.qwen/` or other settings in `.env` is refused: they can allow programs without a question. |
+| Grok Build | `--permission-mode default`, `--deny` for `Bash`, `Grep` and reading `.env` and `agent-keys.env`, `--no-subagents --disable-web-search --no-memory --no-auto-update`, `agent --no-leader stdio` | No shell and no search, because Grok runs reading commands without asking and could read any key with them. It reads files anywhere on the computer without asking, those two names aside, and no option holds it to the workspace. Its code tool goes by the same rules and has no network. A folder the person has not trusted in Grok gives it no settings, servers, hooks or `AGENTS.md`, so the prompt names that file. |
+| Qwen Code | `--approval-mode default --allowed-mcp-server-names veecut --extensions none`, `QWEN_CODE_SYSTEM_SETTINGS_PATH` with `~/.veecut/qwen-settings.json`, `QWEN_CODE_LEGACY_MCP_BLOCKING=1` | The settings file switches off its shell, search, file changes, subagents, hooks and 35 tools that move the mouse and type, and puts VeeCut's tools straight in the list. The variable makes it wait for VeeCut's server before the first request. Without the settings file, or in a workspace with `.qwen/` or other settings in `.env`, which can allow programs without a question, it does not start (`Blocked`). |
 | Codex | `--sandbox read-only`, `--ignore-user-config`, `-c skills.include_instructions=false`, `-c 'mcp_servers.veecut={command="veecut",args=["mcp"],default_tools_approval_mode="approve"}'`, developer instructions, and web search, apps, plugins and other features off | VeeCut's MCP tools make every change. Authentication remains available. The global skill catalog is omitted; workspace `AGENTS.md` points to the VeeCut skill by path. User config defaults, including model, network access and service tier, do not apply; `~/.codex/AGENTS.md` still loads. |
 | Antigravity | `--mode accept-edits`, `--settings '{"permissions": ...}'` | Keeps global settings. A headless shell command without an allow rule ends the run. A per-run `permissions.allow` replaces the saved list, so VeeCut passes the saved `permissions` object with `command(veecut)` added, for that run only. `~/.gemini/antigravity-cli/settings.json` is read, never written. If it cannot be parsed, VeeCut passes no settings and readiness asks for the rule. No helper commands are added. |
 | Hermes Agent | `hermes acp` as it is | VeeCut MCP comes in `session/new`. Hermes keeps its own provider, model and tools, which `~/.hermes/config.yaml` decides, so its card says it has tools of its own. ACP support is a separate part of its installation; readiness gives the command that adds it. |
@@ -2988,10 +3000,9 @@ newest seek waits. Looking around does not write a file, change the playhead or 
 
 A run that ends because the agent could not work pauses the queue and checks readiness again. While
 readiness is being checked, requests for an agent wait and built-in ones do not. The next connected
-agent may finish a request; its row then names the agent and model that did the work. That is off for
-a project opened from outside the workspace's `projects/` folder, which the replay check does not
-watch. "Send again", on a failed row, queues a copy and runs it next; the
-failed one and its undo stay as they were.
+agent may finish a request; its row then names the agent and model that did the work. An agent whose
+last check failed is not tried, so the first to start is the one the window names. "Send again", on a
+failed row, queues a copy and runs it next; the failed one and its undo stay as they were.
 
 ## Skills and look packs
 

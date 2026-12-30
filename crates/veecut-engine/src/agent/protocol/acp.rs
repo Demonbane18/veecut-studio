@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use super::{Common, Output, Reported, Stream, count, stdout_json};
 use crate::agent::decode::{StepDescription, StepKind, describe_tool, emit_plan, result_text};
 use crate::agent::{AGENT_PROJECT_ENV, AGENT_RUN_ENV, AgentKind, FailureKind, Unavailable, capped};
-use crate::config::AGENT_KEYS;
+use crate::config::names_keys;
 
 /// How much of the end of its stderr, in characters, the error of an agent that stops early
 /// can quote: as much as [`capped`] lets a message hold.
@@ -66,6 +66,8 @@ pub(super) struct State {
     waiting: Option<(u64, Call)>,
     /// What `session/new` carries, kept to ask again after `authenticate`.
     session_params: Value,
+    /// The workspace, the only place where the agent may read.
+    root: PathBuf,
     setup: Setup,
     /// The model [`State::configure`] asked for last, to tell a refused switch from a new one.
     asked_model: Option<String>,
@@ -144,6 +146,7 @@ impl State {
             vec![server]
         };
         self.session_params = json!({"cwd": root.to_string_lossy(), "mcpServers": servers});
+        self.root = root.to_owned();
         self.setup = setup;
         self.prompt = prompt.to_owned();
         // No file system or terminal capability, so the agent uses its own tools.
@@ -205,7 +208,7 @@ impl State {
             return Ok(());
         }
         anyhow::bail!(capped(format!(
-            "VeeCut refused {} permission for {}. In VeeCut runs an agent may use VeeCut's own tools, run `veecut` commands on their own and read files.",
+            "VeeCut refused {} permission for {}. In VeeCut runs an agent may use VeeCut's own tools, run `veecut` commands on their own and read the workspace's files.",
             self.label(),
             self.refused.join(", ")
         )))
@@ -382,7 +385,7 @@ impl State {
                 .find(|option| option["kind"] == kind && option["optionId"].is_string())
                 .map(|option| option["optionId"].clone())
         };
-        let allow = if self.setup.free_hand || tool.allowed() {
+        let allow = if self.setup.free_hand || tool.allowed(&self.root) {
             offered("allow_once")
         } else {
             None
@@ -645,33 +648,42 @@ impl Tool {
     }
 
     /// Whether VeeCut lets the call go ahead, as Claude's allowed tools do: VeeCut's MCP tools,
-    /// a shell command that runs `veecut` alone, and reading a file that holds no keys. Only
-    /// structured fields count, never the title the agent wrote.
+    /// a shell command that runs `veecut` alone, and reading a file of the workspace in `root` that
+    /// holds no keys. Only structured fields count, never the title the agent wrote.
     ///
     /// ponytail: these fields are the agent's own report, not a sandbox; an agent can mislabel a
     /// call or run it without asking. The agent's approval policy and VeeCut's MCP server stay
     /// the real boundary.
-    fn allowed(&self) -> bool {
+    fn allowed(&self, root: &Path) -> bool {
         if self.veecut_tool().is_some() {
             return true;
         }
         match (self.kind.as_deref(), self.name.as_deref()) {
             (Some("execute"), _) => self.input["command"].as_str().is_some_and(veecut_command),
             (Some("read"), _) | (_, Some("read" | "Read")) => {
-                self.input["command"].is_null() && !self.names_keys()
+                self.input["command"].is_null() && self.reads_in(root)
             }
             _ => false,
         }
     }
 
-    /// Whether the call names a `.env` or the file with the person's keys for model providers.
-    fn names_keys(&self) -> bool {
-        let texts = self.input.as_object().into_iter().flatten();
-        texts.filter_map(|(_, value)| value.as_str()).any(|text| {
-            let name = Path::new(text).file_name();
-            let name = name.unwrap_or_default().to_string_lossy();
-            name == ".env" || name.starts_with(".env.") || name == AGENT_KEYS
-        })
+    /// Whether every file the call names is in `root` and holds no keys, links followed.
+    fn reads_in(&self, root: &Path) -> bool {
+        let Ok(inside) = root.canonicalize() else {
+            return false;
+        };
+        let ours = |path: &str| {
+            let path = root.join(path);
+            path.canonicalize().is_ok_and(|file| {
+                file.starts_with(&inside) && !names_keys(&file) && !names_keys(&path)
+            })
+        };
+        let named = ["path", "file_path", "filePath"];
+        let mut named = named
+            .iter()
+            .filter_map(|key| self.input[*key].as_str())
+            .peekable();
+        named.peek().is_some() && named.all(ours)
     }
 
     /// The step this call shows as. VeeCut's tools and `veecut` commands read as they do from
@@ -977,6 +989,8 @@ fn error_kind(error: &Value) -> Option<FailureKind> {
         (_, Some(402 | 429)) => Some(FailureKind::Limit),
         (Some(-32003), _) if quota => Some(FailureKind::Limit),
         (_, Some(400..)) => Some(FailureKind::Refused),
+        // All OpenCode 1 says of a refused key, an empty account or an outage.
+        _ if data["errorName"] == "APIError" => Some(FailureKind::Refused),
         _ => None,
     }
 }
@@ -998,8 +1012,6 @@ fn tagged_kind(data: &Value) -> Option<FailureKind> {
                 Some(FailureKind::Limit)
             }
             "provider.auth" | "ProviderAuthError" => Some(FailureKind::SignedOut),
-            // All OpenCode 1 says of a refused key, an empty account or an outage.
-            "APIError" => Some(FailureKind::Refused),
             _ => None,
         })
 }
@@ -1418,7 +1430,12 @@ mod tests {
     #[test]
     fn grok_and_qwen_name_their_tools_and_count_their_tokens_in_places_of_their_own() {
         let options = options();
+        let workspace = tempfile::tempdir().unwrap();
+        for name in ["AGENTS.md", ".env"] {
+            std::fs::write(workspace.path().join(name), "").unwrap();
+        }
         let mut run = Run::open();
+        run.state.root = workspace.path().into();
         run.common.agent = Some(AgentKind::Grok);
         let call = |name: &str| json!({"toolCallId": name, "kind": "other", "title": name, "rawInput": {"variant": "MCPTool", "tool_name": name, "tool_input": {"action": "cut the pauses"}}});
         run.send(ask(7, call("veecut-app__do"), &options));
@@ -1452,15 +1469,9 @@ mod tests {
                 14,
                 "read_file",
                 "read",
-                json!({"file_path": "/w/AGENTS.md"}),
+                json!({"file_path": workspace.path().join("AGENTS.md")}),
             ),
-            (15, "read_file", "read", json!({"file_path": "/w/.env"})),
-            (
-                16,
-                "read_file",
-                "read",
-                json!({"file_path": "/home/a/.veecut/agent-keys.env"}),
-            ),
+            (15, "read_file", "read", json!({"file_path": ".env"})),
         ] {
             run.send(ask(id, call(name, kind, input), &options));
         }
@@ -1470,7 +1481,7 @@ mod tests {
             .map(|answer| answer["result"]["outcome"]["optionId"] == "yes")
             .collect();
         let grok = [true, false, false];
-        let qwen = [true, true, false, false, true, false, false];
+        let qwen = [true, true, false, false, true, false];
         assert_eq!(answers, [&grok[..], &qwen].concat());
 
         let tokens = |usage: &Usage| (usage.input_tokens, usage.output_tokens, usage.cached_tokens);
@@ -1490,6 +1501,50 @@ mod tests {
                 .iter()
                 .any(|output| matches!(output, Output::Answer(_)))
         );
+    }
+
+    #[test]
+    fn an_agent_reads_only_files_of_the_workspace_and_none_with_keys() {
+        let (workspace, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (root, home) = (workspace.path(), home.path());
+        std::fs::create_dir(root.join("projects")).unwrap();
+        for file in [
+            root.join("projects/a.srt"),
+            home.join("agent-keys.env"),
+            home.join("a.txt"),
+        ] {
+            std::fs::write(file, "").unwrap();
+        }
+        #[cfg(unix)]
+        for name in ["a.txt", "agent-keys.env"] {
+            std::os::unix::fs::symlink(home.join(name), root.join(format!("link to {name}")))
+                .unwrap();
+        }
+        let reads = |input: Value| {
+            let tool = Tool {
+                kind: Some("read".into()),
+                input,
+                ..Tool::default()
+            };
+            tool.allowed(root)
+        };
+        assert!(reads(json!({"path": "projects/a.srt"})));
+        assert!(reads(
+            json!({"filePath": root.join("projects/a.srt"), "limit": 10})
+        ));
+        for input in [
+            json!({"path": home.join("a.txt")}),
+            json!({"path": "projects/a.srt", "file_path": home.join("a.txt")}),
+            json!({"path": root.join("projects/../..").join(home).join("a.txt")}),
+            json!({"path": home.join("agent-keys.env")}),
+            json!({"path": "link to a.txt"}),
+            json!({"path": "link to agent-keys.env"}),
+            json!({"path": "gone.srt"}),
+            json!({"paths": ["projects/a.srt"]}),
+            json!({"path": "projects/a.srt", "command": "cat"}),
+        ] {
+            assert!(!reads(input.clone()), "{input}");
+        }
     }
 
     #[test]
@@ -1763,7 +1818,10 @@ mod tests {
 
     #[test]
     fn veecut_tools_commands_and_reads_are_allowed_once() {
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::write(workspace.path().join("notes.md"), "").unwrap();
         let mut run = Run::open();
+        run.state.root = workspace.path().into();
         // An agent may name the tool in its tool call and leave the name out of the permission
         // request.
         let call = json!({"sessionUpdate": "tool_call", "toolCallId": "m1", "title": "Bigger captions", "name": "mcp__veecut_ops", "kind": "other", "status": "pending", "rawInput": {"project": "edit", "ops": []}});
@@ -1857,7 +1915,7 @@ mod tests {
         assert_eq!(
             run.state.finish().unwrap_err().to_string(),
             format!(
-                "VeeCut refused {label} permission for `rm -rf build`, `veecut ops && rm -rf ~`, `mcp__veecutx_ops`, `write`, `Delete notes.md`, `veecut status`, `Read notes.md`. In VeeCut runs an agent may use VeeCut's own tools, run `veecut` commands on their own and read files."
+                "VeeCut refused {label} permission for `rm -rf build`, `veecut ops && rm -rf ~`, `mcp__veecutx_ops`, `write`, `Delete notes.md`, `veecut status`, `Read notes.md`. In VeeCut runs an agent may use VeeCut's own tools, run `veecut` commands on their own and read the workspace's files."
             )
         );
     }
@@ -2095,6 +2153,11 @@ mod tests {
             (
                 json!({"code": -32603, "message": "Internal error: Provider request failed", "data": {"httpStatus": 404}}),
                 Some(FailureKind::Refused),
+            ),
+            // A status says more than that name.
+            (
+                json!({"code": -32603, "message": "Internal error", "data": {"errorName": "APIError", "status": 429}}),
+                Some(FailureKind::Limit),
             ),
             // omp's busy session shares the quota code.
             (

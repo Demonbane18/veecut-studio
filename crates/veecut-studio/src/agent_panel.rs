@@ -751,10 +751,8 @@ impl Services {
         }
         let why = if self.connected.len() < 2 {
             "Connect another agent to have one that goes on."
-        } else if self.project_guarded {
-            "None of your other agents can have a free hand."
         } else {
-            "Another agent goes on only in a project from this workspace."
+            "None of your other agents can have a free hand."
         };
         format!("If it can't work: stop. {why}")
     }

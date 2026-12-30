@@ -27,7 +27,7 @@ Type it in the box under the picture. VeeCut does these by itself, free:
 - "lagyan ng music tapos big yellow captions"
 - "split here", "undo", "export it"
 
-For bigger ideas, connect an AI agent you already use, such as Claude Code, Codex or OpenCode:
+For bigger ideas, connect an AI agent you already use, such as Claude Code, Codex, Antigravity, Grok Build or OpenCode with a free model. A key from DeepSeek, OpenRouter, OpenAI and others works too:
 
 - "make the middle part funnier"
 

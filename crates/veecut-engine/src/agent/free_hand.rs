@@ -15,7 +15,7 @@ use crate::config;
 use crate::project::PROJECT_FILE;
 use crate::workspace::Workspace;
 
-use super::AgentKind;
+use super::{AgentKind, readiness};
 
 /// What the agent is told, also `reference/free-hand.md` of the veecut skill for agents a person
 /// starts. It goes into the prompt whole, because an older workspace does not have the file.
@@ -255,11 +255,11 @@ pub(super) fn lock(
             "connect.cmd",
             "programs",
             "voices",
-            super::opencode::SETTINGS_FOLDER,
-            super::qwen::SETTINGS_FILE,
+            ".env",
         ]
         .map(|name| own_home.join(name)),
     );
+    shut.push(readiness::own_folder());
     if let Some(project) = project {
         let project = real(project);
         let others = ws.list_projects()?.into_iter().map(|(_, dir)| real(&dir));
@@ -490,7 +490,7 @@ mod tests {
         let (rules, args) = rules(&ws);
         // The first of these closes everything, before the folders that are open.
         let locked = rules.split("(deny file-write*").nth(2).unwrap();
-        for own in ["config.toml", "agent-config", "qwen-settings.json"] {
+        for own in ["config.toml", "agent-config", ".env"] {
             assert!(names(&args, locked, &config::home().join(own)), "{own}");
         }
         let root = ws.root.canonicalize().unwrap();

@@ -239,6 +239,8 @@ struct KeyForm {
     text: String,
     /// The key its service is being asked about. An answer about any other one is ignored.
     checking: Option<String>,
+    /// One was accepted and saved here, not in a terminal before.
+    saved: bool,
     problem: Option<String>,
 }
 
@@ -287,9 +289,7 @@ impl Services {
     /// Opens the window, at `card` with its terms showing unless it is already connected. Looks for
     /// the agents' programs and starts none.
     pub(crate) fn open_connections(&mut self, card: Option<Card>) {
-        if let Ok(config) = config::Config::load() {
-            self.adopt(config);
-        }
+        self.reread();
         // ponytail: a few hundred file lookups on the UI thread, about a millisecond; a worker if
         // PATH ever holds a slow network folder.
         let mut agents: Vec<_> = AgentKind::ALL
@@ -621,8 +621,8 @@ impl Services {
                     self.agent_checks.request(kind);
                 }
             }
-            if !connected && ui.button("Cancel").clicked() && self.forget_key(kind) {
-                self.forget_agent(kind);
+            if !connected && ui.button("Cancel").clicked() {
+                self.cancel_connect(kind);
             }
         });
     }
@@ -703,6 +703,14 @@ impl Services {
             };
             self.notice = Some((format!("Connected {}. {notes}", kind.label()), false));
         } else {
+            self.forget_agent(kind);
+        }
+    }
+
+    /// The person changed their mind before `kind` was connected. A key they gave on the way goes.
+    fn cancel_connect(&mut self, kind: AgentKind) {
+        let form = self.connections.keys.get(&Card::Agent(kind));
+        if !form.is_some_and(|form| form.saved) || self.forget_key(kind) {
             self.forget_agent(kind);
         }
     }
@@ -1053,6 +1061,7 @@ impl Services {
         match saved {
             Ok(()) => {
                 form.text.clear();
+                form.saved = true;
                 match card {
                     Card::Agent(kind) => {
                         self.signed_out.remove(&kind);
@@ -1730,12 +1739,16 @@ esac
         services.key_checked(&root, card, "sk-late", Ok(true));
         assert!(!kept().contains("sk-late") && !services.uses(card));
 
-        // Nor does Cancel leave a key behind that was accepted before the check passed.
+        // Nor does Cancel leave a key behind that was accepted before the check passed. One given
+        // in a terminal before stays.
         answer(&mut window, true);
         assert!(kept().contains("sk-new"));
-        assert!(window.services.forget_key(kind));
-        window.services.forget_agent(kind);
+        window.services.cancel_connect(kind);
         assert!(!kept().contains("sk-new") && !window.services.uses(card));
+        fs::write(&keys, "DEEPSEEK_API_KEY=sk-before\n").unwrap();
+        window.services.start_agent_check(kind);
+        window.services.cancel_connect(kind);
+        assert!(kept().contains("sk-before") && !window.services.uses(card));
     }
 
     #[test]

@@ -8,7 +8,7 @@ use anyhow::Result;
 
 use super::hermes::{efforts, model_choice};
 use super::protocol::Protocol;
-use super::readiness::{own_folder, session_models};
+use super::readiness::{made_own_folder, own_folder, session_models};
 use super::spec::{self, About, Probe, Scope, Spec};
 use super::{AgentKind, FailureKind, Selection, Unavailable};
 use crate::config;
@@ -82,13 +82,13 @@ fn argv(_: &Selection) -> Vec<String> {
     args.map(|arg| (*arg).to_owned()).collect()
 }
 
-/// In VeeCut's own folder.
-pub(super) const SETTINGS_FILE: &str = "qwen-settings.json";
+/// In [`own_folder`].
+const SETTINGS_FILE: &str = "qwen-settings.json";
 
 /// ponytail: takes the place of a company's own system settings for the run; merge the two if
 /// somebody has such a file.
 fn env(_: AgentKind, _: &Scope) -> Vec<(&'static str, String)> {
-    let path = config::home().join(SETTINGS_FILE);
+    let path = own_folder().join(SETTINGS_FILE);
     vec![
         (
             "QWEN_CODE_SYSTEM_SETTINGS_PATH",
@@ -108,7 +108,7 @@ pub(super) fn check(root: &Path) -> Result<()> {
             "Qwen Code would take settings from {}, and those can let it run other programs. Move it away, or use another agent.",
             found.display()
         ),
-        None => match own_folder().and_then(|home| write_settings(&home)) {
+        None => match made_own_folder().and_then(|own| write_settings(&own)) {
             Ok(()) => return Ok(()),
             Err(error) => format!("VeeCut could not write down what Qwen Code may do: {error:#}"),
         },
@@ -127,8 +127,8 @@ fn settings_in(root: &Path) -> Option<PathBuf> {
     (!config::dotenv_is_ours(root)).then(|| root.join(".env"))
 }
 
-fn write_settings(home: &Path) -> Result<()> {
-    let path = home.join(SETTINGS_FILE);
+fn write_settings(own: &Path) -> Result<()> {
+    let path = own.join(SETTINGS_FILE);
     if std::fs::read_to_string(&path).is_ok_and(|text| text == SETTINGS) {
         return Ok(());
     }
@@ -164,13 +164,13 @@ mod tests {
         assert!(error.is::<Unavailable>() && error.to_string().contains(".qwen"));
 
         // Older settings are replaced, and where they cannot be, that is an error.
-        let home = tempfile::tempdir().unwrap();
-        let path = home.path().join(SETTINGS_FILE);
+        let own = tempfile::tempdir().unwrap();
+        let path = own.path().join(SETTINGS_FILE);
         std::fs::write(&path, "{}").unwrap();
-        write_settings(home.path()).unwrap();
+        write_settings(own.path()).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), SETTINGS);
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
-        assert!(write_settings(home.path()).is_err());
+        assert!(write_settings(own.path()).is_err());
     }
 }

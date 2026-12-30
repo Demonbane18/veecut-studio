@@ -194,8 +194,11 @@ impl Provider {
         )
     }
 
-    /// The model a run starts on when the person chose none.
+    /// The model a run starts on when the person chose none. Without a key nobody is asked.
     pub(super) fn starting_model(self, program: &Path) -> Result<String> {
+        if !self.has_key() {
+            return Err(self.no_key().into());
+        }
         let label = self.kind().label();
         let why = match self.models(program, Duration::from_secs(15)) {
             Ok((true, models)) if !models.is_empty() => return Ok(models[0].id.clone()),
@@ -256,24 +259,33 @@ fn in_order(mut listed: Vec<Listed>, id: &str, families: &[&str]) -> (bool, Vec<
 }
 
 /// A link in the workspace to a place with keys, or to a folder around one. An agent reads the
-/// workspace, some also through its links, and a workspace can come from anybody.
+/// workspace, some also through its links, and a workspace can come from anybody. One that is itself
+/// around those places, such as the home folder, came from nobody and needs no link for that.
+/// ponytail: it looks at every folder, some 100,000 files a second; keep what was seen if somebody
+/// has a workspace where that takes long.
 pub(super) fn link(root: &Path) -> Option<PathBuf> {
     let home = dirs::home_dir().unwrap_or_default();
     let secrets = free_hand::secrets(&home).into_iter();
     // The system knows them by their real names.
     let secrets = secrets.filter_map(|place| place.canonicalize().ok());
-    link_to(root, &secrets.collect::<Vec<_>>())
+    let secrets: Vec<_> = secrets.collect();
+    let root = root.canonicalize().ok()?;
+    let around = secrets.iter().any(|secret| secret.starts_with(&root));
+    if around {
+        None
+    } else {
+        link_to(&root, &secrets)
+    }
 }
 
 fn link_to(root: &Path, secrets: &[PathBuf]) -> Option<PathBuf> {
     let leads_to_keys = |link: &Path| {
-        // No agent may read a file that is called like one with keys, so that link is harmless.
-        !config::names_keys(link)
-            && link.canonicalize().is_ok_and(|there| {
-                let near =
-                    |secret: &PathBuf| there.starts_with(secret) || secret.starts_with(&there);
-                config::names_keys(&there) || secrets.iter().any(near)
-            })
+        link.canonicalize().is_ok_and(|there| {
+            // No agent may read a file that is called like one with keys, so that link is harmless.
+            let harmless = config::names_keys(link) && there.is_file();
+            let near = |secret: &PathBuf| there.starts_with(secret) || secret.starts_with(&there);
+            !harmless && (config::names_keys(&there) || secrets.iter().any(near))
+        })
     };
     let mut folders = vec![root.to_owned()];
     while let Some(folder) = folders.pop() {
@@ -455,6 +467,7 @@ mod tests {
             ("letter", home.join(".ssh/id")),
             ("shoot", home.join(".ssh")),
             ("home", home.clone()),
+            (".env", home.join(".ssh")),
         ] {
             let planted = root.join("projects/cut").join(name);
             symlink(target, &planted).unwrap();

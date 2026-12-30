@@ -9,7 +9,7 @@ use crate::config::Config;
 
 use super::models::{EffortChoice, ModelChoice, ModelCost, model_name};
 use super::protocol::Protocol;
-use super::readiness::{AgentStatus, CheckOutput, Readiness, check_command, own_folder};
+use super::readiness::{AgentStatus, CheckOutput, Readiness, check_command, made_own_folder};
 use super::spec::{self, About, Probe, Spec};
 use super::{AgentKind, Selection};
 
@@ -64,7 +64,7 @@ fn probe(_: AgentKind, program: &Path, _: &Config) -> AgentStatus {
     // Hermes is a Python program that can take some seconds to start the first time.
     let wait = Duration::from_secs(20);
     let checked =
-        own_folder().and_then(|root| check_command(program, &args, &root, wait, 64 << 10));
+        made_own_folder().and_then(|root| check_command(program, &args, &root, wait, 64 << 10));
     status(checked.as_ref())
 }
 

@@ -3,7 +3,7 @@
 //! the person chose a model it runs on a free one that keeps their text private. It also runs the
 //! providers of [`super::keys`], each with the person's own key.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -14,7 +14,7 @@ use crate::config::{self, Config};
 use super::models::{EffortChoice, ModelChoice, ModelCost, known_models, levels, model_name};
 use super::process::find_program;
 use super::protocol::{Protocol, acp::Setup};
-use super::readiness::{AgentStatus, Readiness, check_command_with, own_folder};
+use super::readiness::{AgentStatus, Readiness, check_command_with, made_own_folder, own_folder};
 use super::spec::{self, About, Probe, Scope, Spec};
 use super::{AgentKind, Selection};
 
@@ -205,7 +205,7 @@ fn env(kind: AgentKind, scope: &Scope) -> Vec<(&'static str, String)> {
         rules["permission"]["edit"] = "allow".into();
         config::home().join("free-hand/opencode")
     } else {
-        settings_folder()
+        own_folder()
     };
     let key = match kind {
         AgentKind::Key(provider) => {
@@ -224,14 +224,6 @@ fn env(kind: AgentKind, scope: &Scope) -> Vec<(&'static str, String)> {
     env.extend(apart(&own_config));
     env.extend(key);
     env
-}
-
-/// OpenCode's settings folder in VeeCut's runs and checks, in VeeCut's own folder: one that OpenCode
-/// fills by itself and nobody else writes to.
-pub(super) const SETTINGS_FOLDER: &str = "agent-config";
-
-fn settings_folder() -> PathBuf {
-    config::home().join(SETTINGS_FOLDER)
 }
 
 /// Keeps out settings that can start programs or send the requests somewhere else, with the key in
@@ -347,8 +339,8 @@ pub(super) fn list(
     timeout: Duration,
     env: &[(&'static str, String)],
 ) -> Result<Vec<Listed>> {
-    let root = own_folder()?;
-    let env = [&apart(&settings_folder()), env].concat();
+    let root = made_own_folder()?;
+    let env = [&apart(&root), env].concat();
     let run = |args: &[&str]| {
         let args: Vec<String> = args.iter().map(|arg| (*arg).into()).collect();
         check_command_with(program, &args, &root, &env, timeout, 8 << 20)

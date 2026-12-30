@@ -13,7 +13,7 @@ use crate::config::Config;
 use super::models::{EffortChoice, ModelChoice, ModelCost, levels, model_name};
 use super::process::find_program;
 use super::protocol::Protocol;
-use super::readiness::{AgentStatus, CheckOutput, Readiness, check_command, own_folder};
+use super::readiness::{AgentStatus, CheckOutput, Readiness, check_command, made_own_folder};
 use super::spec::{self, About, Probe, Scope, Spec};
 use super::{
     ANTIGRAVITY_ALLOW_FIX, ANTIGRAVITY_DEFAULT_MODEL, ANTIGRAVITY_HYDROGEN, ANTIGRAVITY_SETTINGS,
@@ -282,7 +282,7 @@ fn check_models(program: &Path) -> Result<CheckOutput> {
     check_command(
         program,
         &["models".into()],
-        &own_folder()?,
+        &made_own_folder()?,
         // A first launch after an agy update took over 5 s on a MacBook Air; warm runs take 1-2 s.
         Duration::from_secs(15),
         64 * 1024,

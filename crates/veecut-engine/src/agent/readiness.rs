@@ -151,7 +151,7 @@ fn detect_kind(kind: AgentKind, config: std::result::Result<&Config, &str>) -> A
         }
     };
     let owned: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
-    let checked = own_folder()
+    let checked = made_own_folder()
         .and_then(|root| check_command(&program, &owned, &root, Duration::from_secs(5), 64 * 1024));
     match checked {
         Ok(output) => auth_status(kind, &output),
@@ -171,12 +171,19 @@ fn detect_kind(kind: AgentKind, config: std::result::Result<&Config, &str>) -> A
     }
 }
 
-/// VeeCut's own folder, where an agent's program runs for anything but a request. The folder VeeCut
-/// was started in can be a workspace from somebody else, with settings for the agent in it.
-pub(super) fn own_folder() -> Result<PathBuf> {
-    let home = crate::config::home();
-    std::fs::create_dir_all(&home).with_context(|| format!("creating {}", home.display()))?;
-    Ok(home)
+/// VeeCut's own folder for agents: the settings they get in VeeCut's runs are here, and their
+/// programs run here for anything but a request. The folder VeeCut was started in can be a workspace
+/// from somebody else, with settings for the agent in it. Only VeeCut and OpenCode write here; a
+/// free hand cannot.
+pub(super) fn own_folder() -> PathBuf {
+    crate::config::home().join("agent-config")
+}
+
+/// [`own_folder`], made when it is not there yet.
+pub(super) fn made_own_folder() -> Result<PathBuf> {
+    let folder = own_folder();
+    std::fs::create_dir_all(&folder).with_context(|| format!("creating {}", folder.display()))?;
+    Ok(folder)
 }
 
 #[derive(Debug)]
@@ -240,7 +247,7 @@ fn signed_in_status(kind: AgentKind, signed_in: bool) -> AgentStatus {
 /// name, and how it ended.
 fn opens_session(kind: AgentKind, program: &Path) -> (Vec<(String, String)>, Result<Outcome>) {
     let args = kind.default_command(&Selection::default()).split_off(1);
-    let root = match own_folder() {
+    let root = match made_own_folder() {
         Ok(root) => root,
         Err(error) => return (Vec::new(), Err(error)),
     };

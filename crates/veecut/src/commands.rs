@@ -3333,15 +3333,11 @@ pub fn doctor(workspace: Option<&Path>) -> Result<Out> {
         veecut_engine::matte::ready(),
         veecut_engine::matte::status(),
     );
-    let ws = workspace
-        .map(Path::to_path_buf)
-        .unwrap_or(std::env::current_dir()?);
     let mut wiring = Vec::new();
-    match Workspace::open(&ws) {
-        Ok(w) => {
-            config::load_dotenv(&w.root);
-            check("workspace", true, w.root.display().to_string());
-            wiring = veecut_engine::workspace::harness::check(&w);
+    match Ctx::open(workspace) {
+        Ok(Ctx { ws }) => {
+            check("workspace", true, ws.root.display().to_string());
+            wiring = veecut_engine::workspace::harness::check(&ws);
         }
         Err(_) => check(
             "workspace",

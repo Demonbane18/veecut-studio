@@ -9,10 +9,11 @@ use std::collections::BTreeMap;
 
 use crate::agent::{AgentKind, Selection};
 
-/// VeeCut's global folder: `VEECUT_HOME`, else `~/.veecut`.
+/// VeeCut's global folder: `VEECUT_HOME`, else `~/.veecut`. Always absolute: an agent that gets a
+/// path in it runs in another folder.
 pub fn home() -> PathBuf {
     match std::env::var_os("VEECUT_HOME") {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        Some(dir) if !dir.is_empty() => std::path::absolute(&dir).unwrap_or(dir.into()),
         _ => dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join(".veecut"),

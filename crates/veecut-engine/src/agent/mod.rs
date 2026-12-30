@@ -633,8 +633,7 @@ pub fn started_by_veecut() -> bool {
 /// The caller's Stop always gives `Ok(Outcome::Stopped)`, also when it came before the start.
 ///
 /// A run by OpenCode's default command also ends at once with an error when OpenCode says its free
-/// allowance is used up, and before anything is sent when the model is not on offer. No agent starts
-/// in a workspace with a link that leads to somebody's keys.
+/// allowance is used up, and before anything is sent when the model is not on offer.
 pub fn run(
     ws: &Workspace,
     kind: AgentKind,
@@ -659,16 +658,8 @@ pub fn run(
     if request.free_hand {
         free_hand::check(kind, custom.is_some())?;
     }
-    if let Some(link) = keys::link(&ws.root) {
-        anyhow::bail!(
-            "{} is a link to a place with keys, which an agent could read through it. Remove the link, then try again.",
-            link.display()
-        );
-    }
-    match kind {
-        AgentKind::Qwen if custom.is_none() => qwen::check(&ws.root)?,
-        AgentKind::Key(provider) if !provider.has_key() => return Err(provider.no_key().into()),
-        _ => {}
+    if kind == AgentKind::Qwen && custom.is_none() {
+        qwen::check(&ws.root)?;
     }
     let name = agent_program(&config, kind);
     let mut program = find_program(name).ok_or_else(|| Unavailable::not_installed(kind, name))?;
@@ -683,6 +674,12 @@ pub fn run(
             }
         }
     };
+    // Last, because a list of models takes a while and the person can take the key back meanwhile.
+    if let AgentKind::Key(provider) = kind
+        && !provider.has_key()
+    {
+        return Err(provider.no_key().into());
+    }
     let project = request.folder();
     // Without a named project the agent works on the one that was changed last.
     let latest = match project {
@@ -806,11 +803,14 @@ fn unless_stopped<T: Send + 'static>(
     stop: &Stop,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
+    if stop.is_stopped() {
+        return None;
+    }
     let (done, waiting) = std::sync::mpsc::channel();
     std::thread::spawn(move || done.send(work()));
     loop {
         match waiting.recv_timeout(Duration::from_millis(50)) {
-            Ok(result) => return Some(result),
+            Ok(result) => return (!stop.is_stopped()).then_some(result),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !stop.is_stopped() => {}
             Err(_) => return None,
         }
@@ -843,8 +843,10 @@ fn run_env(
         kind.lean_env(scope)
     };
     env.push((AGENT_RUN_ENV, mark));
-    let root = scope.root.to_string_lossy().into_owned();
-    env.push((AGENT_WORKSPACE_ENV, root));
+    // A name that is no text would come out as another one, in which no command may work.
+    if let Some(root) = scope.root.to_str() {
+        env.push((AGENT_WORKSPACE_ENV, root.to_owned()));
+    }
     env
 }
 
@@ -889,10 +891,13 @@ fn agent_program(config: &Config, kind: AgentKind) -> &str {
 /// a running total for the whole call. Its cost is unknown once two agents used tokens, or when
 /// the agent the call ends with reported no usage.
 ///
-/// When the chain runs out, the error is the [`Unavailable`] of the last agent that started;
+/// When the chain runs out, the error is the [`Unavailable`] of the last agent that was tried;
 /// the earlier failures went out in [`Output::Switched`]. It is the first agent's when none of the
-/// others could be started. A next agent that fails before or at its start for another reason ends
-/// the call with that error, which names the agent.
+/// others is there. A next agent that fails before or at its start for another reason ends the call
+/// with that error, which names the agent.
+///
+/// No agent is tried in a workspace with a link that leads to somebody's keys. That is
+/// [`FailureKind::Blocked`] for `kind`.
 pub fn run_with_fallback(
     ws: &Workspace,
     kind: AgentKind,
@@ -910,6 +915,18 @@ pub fn run_with_fallback(
                 && readiness::installed(agent, &config)
         })
     };
+    let root = ws.root.clone();
+    match unless_stopped(stop, move || keys::link(&root)) {
+        None => return Ok(Outcome::Stopped),
+        Some(None) => {}
+        Some(Some(link)) => {
+            let why = format!(
+                "{} is a link to a place with keys, which an agent could read through it. Remove the link, then try again.",
+                link.display()
+            );
+            return Err(Unavailable::new(kind, FailureKind::Blocked, why).into());
+        }
+    }
     let project = request.folder();
     fallback_loop(
         &|| project_state(ws, project.as_deref()),
@@ -1024,6 +1041,7 @@ fn fallback_loop(
             cost_usd: None,
             first_request_input_tokens: None,
             free_plan_quota: false,
+            model: None,
             ..done.unwrap_or_default()
         }));
     }
@@ -1124,8 +1142,7 @@ fn project_changed(failure: Unavailable) -> Unavailable {
 }
 
 /// Runs the agent CLI's own sign-in ([`AgentKind::sign_in_command`]) in this terminal with
-/// inherited input and output. It runs in VeeCut's own folder: a workspace can come from somebody
-/// else, with settings for the agent in it.
+/// inherited input and output, in [`readiness::own_folder`].
 /// Errors when the CLI is missing, when the agent has a custom command override (VeeCut cannot
 /// know how that command signs in) or when stdin is not a terminal. Never installs anything.
 /// Finds and starts the CLI the way [`run`] does, npm shims included.
@@ -1166,8 +1183,11 @@ pub fn sign_in(kind: AgentKind) -> Result<ExitStatus> {
         .skip(1)
         .map(str::to_owned)
         .collect();
+    let folder = readiness::made_own_folder()?;
     agent_command(&program, &args)
-        .current_dir(readiness::own_folder()?)
+        .current_dir(&folder)
+        // As in a run: OpenCode goes by this one.
+        .env("PWD", &folder)
         .status()
         .with_context(|| format!("starting {}", program.display()))
 }
@@ -1649,10 +1669,7 @@ mod output_tests {
             .iter()
             .find(|(key, _)| *key == "XDG_CONFIG_HOME")
             .expect("config home");
-        assert_eq!(
-            Path::new(config_home),
-            crate::config::home().join("agent-config")
-        );
+        assert_eq!(Path::new(config_home), readiness::own_folder());
         assert!(
             env.iter()
                 .all(|(key, _)| *key != "XDG_DATA_HOME" && *key != "HOME")

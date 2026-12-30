@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
-use veecut_engine::agent::{AGENT_PROJECT_ENV, AGENT_RUN_ENV};
+use veecut_engine::agent::{AGENT_PROJECT_ENV, AGENT_RUN_ENV, AGENT_WORKSPACE_ENV};
 use veecut_engine::ops::{self, Op};
 use veecut_engine::project::{Canvas, PROJECT_FILE, Project, VideoKind};
 
@@ -34,7 +34,8 @@ fn command(root: &Path) -> Command {
         // Never the real one, which spends money. A test that needs a CLI writes a fake here.
         .env("VEECUT_HIGGSFIELD", root.with_file_name("higgsfield"))
         .env_remove(AGENT_RUN_ENV)
-        .env_remove(AGENT_PROJECT_ENV);
+        .env_remove(AGENT_PROJECT_ENV)
+        .env_remove(AGENT_WORKSPACE_ENV);
     command
 }
 
@@ -170,6 +171,13 @@ done
         "OPENAI_API_KEY=sk-other\nDEEPSEEK_API_KEY=sk-deep\n",
     )
     .unwrap();
+    // Nor in a workspace that came with a way to the keys.
+    let planted = root.join("notes.txt");
+    std::os::unix::fs::symlink(temp.path().join("home/agent-keys.env"), &planted).unwrap();
+    refused(&run(), "notes.txt is a link to a place with keys");
+    assert!(!programs.join("opencode.started").exists());
+    std::fs::remove_file(planted).unwrap();
+
     let out = run();
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{said}");
@@ -191,6 +199,29 @@ done
         !seen.is_empty() && seen.lines().all(|line| line == "no key"),
         "{seen}"
     );
+}
+
+#[test]
+fn an_agent_works_only_in_the_workspace_it_was_started_in() {
+    let (temp, root) = setup();
+    let elsewhere = temp.path().join("elsewhere");
+    let person = |args: &[&str]| veecut(&root, false, args);
+    let out = person(&["init", elsewhere.to_str().unwrap()]);
+    assert!(out.status.success());
+    let agent = |workspace: &Path, args: &[&str]| {
+        let mut veecut = command(workspace);
+        veecut.args(args).stdin(Stdio::null());
+        veecut
+            .env(AGENT_RUN_ENV, "1")
+            .env(AGENT_WORKSPACE_ENV, &root);
+        veecut.output().unwrap()
+    };
+    for args in [&["status"][..], &["frames"], &["render"]] {
+        refused(&agent(&elsewhere, args), "is another workspace");
+    }
+    refused(&agent(&root, &["frames"]), "no projects yet");
+    refused(&agent(&root, &["init", "more"]), "inside an agent run");
+    assert!(!root.join("more").exists());
 }
 
 #[cfg(unix)]

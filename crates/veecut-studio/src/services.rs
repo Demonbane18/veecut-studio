@@ -678,6 +678,13 @@ impl Services {
         }
     }
 
+    /// Takes over what changed in `config.toml` meanwhile.
+    pub(crate) fn reread(&mut self) {
+        if let Ok(config) = Config::load() {
+            self.adopt(config);
+        }
+    }
+
     /// Goes by `config.toml` as it is on disk now. `veecut connect` and `veecut disconnect` change
     /// it too, so an agent that is new here gets its first check.
     fn adopt(&mut self, config: Config) {
@@ -728,7 +735,11 @@ impl Services {
     /// Who can work on a request for `kind` by the last checks, in the order they are tried. The
     /// first is the one the window names before the request goes out.
     pub(crate) fn able(&self, kind: AgentKind) -> Vec<AgentKind> {
-        let can = |kind: &AgentKind| self.readiness(*kind).is_some_and(AgentStatus::can_run);
+        let agent = &self.config.agent;
+        let can = |kind: &AgentKind| {
+            agent.takes(*kind, agent.free_hand)
+                && self.readiness(*kind).is_some_and(AgentStatus::can_run)
+        };
         let all = std::iter::once(kind).chain(self.fallback(kind));
         all.filter(can).collect()
     }

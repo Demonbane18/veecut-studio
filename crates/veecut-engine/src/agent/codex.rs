@@ -9,7 +9,7 @@ use anyhow::{Context, Result, ensure};
 use super::models::{EffortChoice, ModelChoice, ModelCost, level, levels, model_name};
 use super::process::find_program;
 use super::protocol::Protocol;
-use super::readiness::{CheckOutput, check_command, own_folder};
+use super::readiness::{CheckOutput, check_command, made_own_folder};
 use super::spec::{self, About, Probe, Scope, Spec};
 use super::{AgentKind, CODEX_VEECUT_MCP, PROMPT, Selection};
 
@@ -177,7 +177,7 @@ fn discover_models(_: AgentKind) -> Result<Vec<ModelChoice>> {
     let output = check_command(
         &program,
         &["debug".into(), "models".into()],
-        &own_folder()?,
+        &made_own_folder()?,
         Duration::from_secs(15),
         8 << 20,
     )?;

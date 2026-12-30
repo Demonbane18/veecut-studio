@@ -563,7 +563,8 @@ What a clip's sound can go through, beside the mix.
   count-in, during which the microphone is open already. Dropped without `stop`, it leaves no file.
   The header is written anew every second, so `recover` can finish a take that a crash cut off. A
   take with sound that cannot be saved stays as `.recording-*`, the error says where, and `recover`
-  tries again. It deletes only a file that holds no sound.
+  tries again. It discards only zero-byte files and leaves unreadable recordings alone. FFmpeg
+  converts to a temporary WAV beside the recording before VeeCut gives it its final name.
   macOS gives an app without permission silence and no error, so `problem` tells after one second of
   perfect silence. `headphones` says whether the voice would be recorded together with the video;
   it is for a warning, never a refusal. `next_file` and `place` put a take in the project's

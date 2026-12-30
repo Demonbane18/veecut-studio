@@ -7,22 +7,30 @@ on:
 
 permissions:
   contents: read
-  actions: read # the package that main built
 
 jobs:
   probe:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 80
+    env:
+      GGML_NATIVE: "OFF"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: choco install ffmpeg --no-progress -y
-      - name: Get 0.6.0 and the package of main at 595e9c9
+      - run: echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v1-any-cpu
+          shared-key: lock-probe
+      - run: cargo build --release --locked -p veecut --bin veecut
+      - name: Get 0.6.0
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           gh release download v0.6.0 -p veecut-windows-x64.zip -D old
-          gh run download 52721073089 -n veecut-windows-x64 -D new
           Expand-Archive old/veecut-windows-x64.zip old/app
-          Expand-Archive new/veecut-windows-x64.zip new/app
-      - run: ./scripts/lock-probe/probe.ps1 -Old "$PWD/old/app/veecut.exe" -New "$PWD/new/app/veecut.exe"
+      - run: ./scripts/lock-probe/probe.ps1 -Old "$PWD/old/app/veecut.exe" -New "$PWD/target/release/veecut.exe"

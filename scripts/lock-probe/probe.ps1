@@ -21,6 +21,7 @@ New-Item -ItemType Directory -Force $media | Out-Null
 $start = (Get-FileHash $json).Hash
 $source = (Get-FileHash "$ws\inbox\shaky.mp4").Hash
 $bad = @()
+$inUse = 'being used by another process'
 
 # Without its file the clip is really made again, not taken from the last run.
 function Clear-Made { Get-ChildItem $media -Force | Where-Object Name -Match 'steady|^\.making-' | Remove-Item -Force }
@@ -58,7 +59,7 @@ function Check($name, $result, [bool]$ok) {
 }
 
 $r = Held $Old 'Part' 800
-Check '0.6.0, clip held 0.8 s: fails' $r ($r.Holder -match 'held' -and $r.Code -ne 0 -and $r.Said -match 'os error 32' -and $r.Unchanged)
+Check '0.6.0, clip held 0.8 s: fails' $r ($r.Holder -match 'held' -and $r.Code -ne 0 -and $r.Said -match $inUse -and $r.Unchanged)
 
 $r = Held $New 'Part' 800
 Check 'fixed, clip held 0.8 s: saved' $r ($r.Holder -match 'released' -and $r.Code -eq 0 -and $r.Clip -eq 1 -and $r.Unfinished -eq 0 -and -not $r.Unchanged)
@@ -70,7 +71,7 @@ if ($r.Code -eq 0) {
 }
 
 $r = Held $New 'Part' -1
-Check 'fixed, clip held throughout: clean error' $r ($r.Code -ne 0 -and $r.Said -match 'os error 32' -and $r.Clip -eq 0 -and $r.Unchanged)
+Check 'fixed, clip held throughout: clean error' $r ($r.Holder -match 'held' -and $r.Code -ne 0 -and $r.Said -match $inUse -and $r.Clip -eq 0 -and $r.Unchanged)
 Clear-Made
 $r = Steady $New
 Check 'fixed, right after that: saved' $r ($r.Code -eq 0 -and $r.Clip -eq 1)
@@ -88,8 +89,11 @@ foreach ($i in 1..12) {
 $real = Get-ChildItem 'C:\ProgramData\chocolatey\lib\ffmpeg\tools' -Recurse -Filter ffmpeg.exe | Select-Object -First 1
 foreach ($run in @(@('0.6.0', $Old, $false), @('0.6.0', $Old, $true), @('fixed', $New, $false), @('fixed', $New, $true))) {
   $name, $bin, $direct = $run
-  $env:VEECUT_FFMPEG = if ($direct) { $real.FullName }
-  $env:VEECUT_FFPROBE = if ($direct) { "$($real.DirectoryName)\ffprobe.exe" }
+  Remove-Item Env:VEECUT_FFMPEG, Env:VEECUT_FFPROBE -ErrorAction Ignore
+  if ($direct) {
+    $env:VEECUT_FFMPEG = $real.FullName
+    $env:VEECUT_FFPROBE = "$($real.DirectoryName)\ffprobe.exe"
+  }
   $failed = 0; $why = ''
   foreach ($i in 1..$Repeats) {
     Clear-Made

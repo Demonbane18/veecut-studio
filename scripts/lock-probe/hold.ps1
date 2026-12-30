@@ -4,13 +4,23 @@
 param([string]$Media, [string]$Kind, [int]$Ms, [string]$Log, [string]$Stop)
 $ErrorActionPreference = 'Stop'
 $pattern = if ($Kind -eq 'Part') { '.making-*.mov' } else { '*.made.json.*.tmp' }
-'ready' | Set-Content $Log
-$held = $null
-while (-not $held -and -not [IO.File]::Exists($Stop)) {
-  foreach ($path in [IO.Directory]::GetFiles($Media, $pattern)) {
-    try { $held = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite'); break } catch { }
+# Compiled, because the record has its temporary name for only about a millisecond.
+Add-Type @'
+using System.IO;
+public static class Catcher {
+  public static FileStream Catch(string dir, string pattern, string stop) {
+    for (int i = 0; ; i++) {
+      foreach (var path in Directory.EnumerateFiles(dir, pattern)) {
+        try { return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite); } catch (IOException) { } catch (System.UnauthorizedAccessException) { }
+      }
+      if (i % 1000 == 0 && File.Exists(stop)) return null;
+    }
   }
 }
+'@
+'ready' | Set-Content $Log
+$held = [Catcher]::Catch($Media, $pattern, $Stop)
+$path = $held.Name
 if (-not $held) { 'never caught it' | Add-Content $Log; exit }
 "held $([IO.Path]::GetFileName($path))" | Add-Content $Log
 if ($Kind -eq 'Part') {

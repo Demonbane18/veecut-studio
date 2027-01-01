@@ -692,10 +692,16 @@ pub fn run(
     if request.free_hand {
         prompt.push_str(&free_hand::briefing(project.as_deref()));
     }
-    // Neither has a shell here, and Grok reads AGENTS.md by itself only in a folder it was told to
-    // trust.
-    if custom.is_none() && matches!(kind, AgentKind::Grok | AgentKind::Qwen) {
-        prompt.push_str("Read AGENTS.md in this folder first and follow it. You have no shell: where it or a skill names a `veecut` command, call VeeCut's tool for it.\n");
+    // None of these has a shell here, unless with a free hand, and Grok reads AGENTS.md by itself only
+    // in a folder it was told to trust.
+    if custom.is_none()
+        && !request.free_hand
+        && matches!(
+            kind,
+            AgentKind::OpenCode | AgentKind::Key(_) | AgentKind::Grok | AgentKind::Qwen
+        )
+    {
+        prompt.push_str("Read AGENTS.md in this folder first and follow it. You have no shell: where it or a skill names a `veecut` command, call VeeCut's tool for it. `veecut rules add` is `note` with rule=true. Where no tool does it, give the user the command to run.\n");
     }
     if !prompt.is_empty() {
         prompt.push('\n');

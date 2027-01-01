@@ -27,11 +27,11 @@ Save a rule with the rule written as an instruction, plus the user's own words:
 veecut rules add "Captions in the lower third on every video" --words "lagay mo lagi sa baba yung captions"
 ```
 
-It appends a line to `my-rules.md` with the rule, the user's words and the date. `veecut note "THE NOTE" --rule` pins the note and saves it as a rule in one step, but it stores the note as the rule word for word, so use `veecut rules add` when the note needs rewording.
+It appends a line to `my-rules.md` with the rule, the user's words and the date. `veecut note "THE NOTE" --rule` pins the note and saves it as a rule in one step, but it stores the note as the rule word for word, so use `veecut rules add` when the note needs rewording. Over MCP that is `note` with `"rule": true` and the rule as you word it.
 
 Then confirm in one line, in the user's language: "Got it, captions go in the lower third from now on." or "Noted, wala nang music sa lahat ng video mo."
 
-If the rule matches a style setting, change the style too, so recipes follow it from the start: `veecut style set captions.position lower`.
+If the rule matches a style setting, change the style too, so recipes follow it from the start: `veecut style set captions.position lower` (MCP `style` with `"key": "captions.position", "value": "lower"`).
 
 ## What wins
 

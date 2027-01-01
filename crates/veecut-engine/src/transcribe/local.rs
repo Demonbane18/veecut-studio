@@ -578,6 +578,18 @@ mod whisper {
         use super::*;
 
         #[test]
+        fn the_languages_it_hears_are_those_of_the_model() {
+            let codes: Vec<&str> = (0..100).filter_map(get_lang_str).collect();
+            assert!(codes.len() >= 99, "{}", codes.len());
+            for code in codes {
+                assert!(super::super::super::hears(code), "{code}");
+            }
+            for name in ["Taglish", "english", "EN", "", "xx"] {
+                assert!(!super::super::super::hears(name), "{name}");
+            }
+        }
+
+        #[test]
         fn a_trace_of_tagalog_in_english_means_taglish() {
             let mean = |likely: &[(&str, f32)]| {
                 let mut mean = vec![0.0; 100];

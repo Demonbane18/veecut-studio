@@ -50,7 +50,7 @@ For a provider that is not in the list, sign in to it in OpenCode itself with `o
 
 It gets your note, the project's text and timing, and any frame it looks at. These go to the company that runs its model. Your video files stay on your computer.
 
-It may change the project through VeeCut, and you can undo that. What else it can do depends on the agent:
+It may change the project through VeeCut, and you can undo that. When you ask for something in every video from now on, it also writes that to your `my-style.toml` or `my-rules.md`. Undo does not take that back; change it in those files. What else it can do depends on the agent:
 
 - Claude Code, Codex, OpenCode, Grok Build and Qwen Code, when VeeCut starts them, can change nothing else. The same goes for a provider with a key. They can read files in your workspace. Codex and Grok Build can read others on your computer too.
 - Antigravity, Gemini CLI, Hermes, oh-my-pi and any other agent have tools of their own and follow the rules you set in them.
@@ -68,7 +68,7 @@ An agent that VeeCut starts, or that works through VeeCut's MCP tools, also cann
 - write files outside the workspace through VeeCut, or over your recordings and your own sounds
 - approve the rights of found footage
 
-The styles and skills of a workspace are add-ons. Claude, Codex and OpenCode, when VeeCut starts them, are given only the ones you name in the request and the ones already on the edit, so what is installed never decides how your video looks. They can still list the others with `veecut skills list --installed`, to suggest one. When you name one, the prompt box lists what goes with it. `veecut skills recommend --for NAME` does the same in a terminal, and `veecut agent "..." --skill NAME` picks one for a run. Other agents, and one you start yourself, are asked to do the same, but VeeCut cannot enforce it there.
+The styles and skills of a workspace are add-ons. Claude, Codex and OpenCode, when VeeCut starts them, are given only the ones you name in the request and the ones already on the edit, so what is installed never decides how your video looks. They can still list the others, to suggest one. When you name one, the prompt box lists what goes with it. `veecut skills recommend --for NAME` does the same in a terminal, and `veecut agent "..." --skill NAME` picks one for a run. Other agents, and one you start yourself, are asked to do the same, but VeeCut cannot enforce it there.
 
 **These limits stop a mistaken or misled agent, not a hostile one.** If you start an agent yourself and it runs `veecut` in its own shell, VeeCut cannot tell its commands from yours, and that agent's own permission settings decide.
 
@@ -132,7 +132,7 @@ Free models have a usage limit that OpenCode doesn't publish. When it runs out, 
 
 **Codex.** Run `codex` in the workspace and say "edit this". It reads `AGENTS.md`, which points at the skill in `.agents/skills/veecut/`. Codex runs commands in a macOS sandbox that blocks the GPU, so inside Codex VeeCut transcribes on the CPU (slower, same result).
 
-**OpenCode** 1.x and 2.x both work. VeeCut talks to them over the [Agent Client Protocol](https://agentclientprotocol.com/protocol/v1/overview.md) (ACP).
+**OpenCode** 1.x and 2.x both work. VeeCut talks to them over the [Agent Client Protocol](https://agentclientprotocol.com/protocol/v1/overview.md) (ACP). Without Free hand it gives OpenCode no shell, only VeeCut's tools and reading files. A provider with a key runs the same way.
 
 **Grok Build.** Install it with `curl -fsSL https://x.ai/cli/unified/install.sh | bash`, then run `veecut connect grok`. It works with a Grok account; the [free plan](https://grok.com/pricing) has a limited number of requests. VeeCut talks to it over ACP and gives it no shell, only VeeCut's tools and reading files. We checked it with the real program and a stand-in for its model, not with an account.
 
@@ -207,7 +207,7 @@ Omit `effort` to use the agent's default. When one of OpenCode's free models tha
 These runs keep the workspace's instructions and skills and leave out unrelated user context where each CLI supports it. Existing OAuth sign-ins stay intact; VeeCut does not rewrite global agent settings.
 
 - Claude and Codex skip user settings and config and get VeeCut's MCP server explicitly; Codex omits the global skill catalog.
-- OpenCode gets VeeCut's MCP server and the workspace's own skills, and no other settings, neither yours nor the workspace's. Its sign-in data is untouched.
+- OpenCode gets VeeCut's MCP server and the workspace's own skills, and no other settings: not the workspace's, and not yours in `~/.config/opencode`, `~/.opencode` or `OPENCODE_*` variables. Its sign-in data is untouched.
 - Model and provider defaults you set in those agents may not apply.
 - Antigravity keeps global settings and gets `command(veecut)` allowed for that run only.
 - Grok Build and Qwen Code keep their own settings, except that they cannot run commands, search or change files by themselves.

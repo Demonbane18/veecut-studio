@@ -51,10 +51,27 @@ fn kept(path: &Path) -> Option<fs::Permissions> {
 }
 
 fn replace(path: &Path, bytes: &[u8], permissions: Option<fs::Permissions>) -> Result<()> {
-    let dir = match path.parent() {
+    let new = finished(path, bytes, permissions)?;
+    rename(&new, path).with_context(|| format!("saving {}", path.display()))?;
+    sync_dir(folder(path));
+    Ok(())
+}
+
+fn folder(path: &Path) -> &Path {
+    match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
-    };
+    }
+}
+
+/// The next version of `path`, complete and on the disk beside it, for a caller that gives it the
+/// name with [`rename_now`]. It goes when it is dropped.
+pub(crate) fn next_version(path: &Path, bytes: &[u8]) -> Result<TempPath> {
+    finished(path, bytes, kept(path))
+}
+
+fn finished(path: &Path, bytes: &[u8], permissions: Option<fs::Permissions>) -> Result<TempPath> {
+    let dir = folder(path);
     ensure_writable(path)?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let prefix = format!(".{name}.");
@@ -87,12 +104,7 @@ fn replace(path: &Path, bytes: &[u8], permissions: Option<fs::Permissions>) -> R
         .map_err(|e| e.error)
         .with_context(|| format!("saving {}", path.display()))?;
     drop(file);
-    if let Err(e) = rename(&kept, path) {
-        let _ = fs::remove_file(&kept);
-        return Err(e).with_context(|| format!("saving {}", path.display()));
-    }
-    sync_dir(dir);
-    Ok(())
+    TempPath::try_from_path(&kept).with_context(|| format!("saving {}", path.display()))
 }
 
 /// The bytes of a regular file that has at most `most` of them. A device or a pipe says that it is
@@ -152,6 +164,26 @@ pub(crate) fn held(error: &io::Error) -> bool {
     error.raw_os_error() == Some(HELD)
 }
 
+/// Whether another program has `path` open and lets nobody replace it. Windows answers a rename onto
+/// it with "access denied", as it does for a file the person may not change. Asked for the right to
+/// delete it, Windows says which of the two it is.
+#[cfg(windows)]
+pub fn in_use(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_OPEN_REPARSE_POINT};
+    fs::OpenOptions::new()
+        .access_mode(DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .is_err_and(|error| held(&error))
+}
+
+/// Only Windows keeps a file that is open from being replaced.
+#[cfg(not(windows))]
+pub fn in_use(_: &Path) -> bool {
+    false
+}
+
 /// Gives the finished file `part` its name through `persist`. On Windows a virus scanner, or an
 /// ffmpeg whose launcher has ended before it, can hold a new file for a moment, so this tries for
 /// two seconds. An error has the file in it, and dropping that deletes it.
@@ -169,15 +201,85 @@ pub(crate) fn put_in_place(
     persist(part)
 }
 
-/// `fs::rename` that waits as long as [`put_in_place`] does.
-pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
+/// Does `action` again, as long as [`put_in_place`] does, while another program holds its file.
+pub(crate) fn once_free(action: impl Fn() -> io::Result<()>) -> io::Result<()> {
     for _ in 0..TRIES {
-        match fs::rename(from, to) {
+        match action() {
             Err(e) if held(&e) => std::thread::sleep(PAUSE),
             done => return done,
         }
     }
-    fs::rename(from, to)
+    action()
+}
+
+/// `fs::rename` that waits while another program holds the new file `from`. It does not wait for one
+/// that has `to` open: that one may be writing, and most callers made `from` out of what `to` was.
+pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    once_free(|| fs::rename(from, to))
+}
+
+/// `fs::rename` as long as `to` is `same` as when the caller read it, for [`once_free`] and
+/// [`when_free`]: where it is not, or another program has it open, the error is one that [`held`]
+/// knows. A program that let go between the rename and the look at it leaves only "access denied", so
+/// that counts as a real refusal when it comes several times in a row.
+pub(crate) fn rename_now(
+    from: &Path,
+    to: &Path,
+    same: impl Fn() -> io::Result<bool>,
+) -> io::Result<()> {
+    const REFUSALS: u32 = 6;
+    let mut refused = 0;
+    loop {
+        if !same()? {
+            return Err(in_the_way());
+        }
+        match fs::rename(from, to) {
+            Err(error) if cfg!(windows) && error.kind() == ErrorKind::PermissionDenied => {
+                if in_use(to) {
+                    return Err(in_the_way());
+                }
+                refused += 1;
+                if refused == REFUSALS {
+                    return Err(error);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            done => return done,
+        }
+    }
+}
+
+/// The error for a file that another program holds.
+pub(crate) fn in_the_way() -> io::Error {
+    io::Error::from_raw_os_error(HELD)
+}
+
+/// Does all of `action` again, as long as [`put_in_place`] does, while another program has `file`
+/// open. After a wait `file` can be another one than before it, so what reads it, compares it and
+/// replaces it is one `action`, and nothing it read is used after a wait. An open file may be half
+/// written, so `action` never sees one.
+pub(crate) fn when_free<T>(file: &Path, mut action: impl FnMut() -> Result<T>) -> Result<T> {
+    let until = std::time::Instant::now() + PAUSE * TRIES;
+    loop {
+        let last = std::time::Instant::now() >= until;
+        let done = match in_use(file) {
+            true => Err(in_the_way()).with_context(|| format!("waiting for {}", file.display())),
+            false => action(),
+        };
+        match done {
+            Err(e) if !last && e.chain().any(|e| e.downcast_ref().is_some_and(held)) => {}
+            done => return done,
+        }
+        std::thread::sleep(PAUSE);
+    }
+}
+
+/// Puts the finished file `part` in the place of `to` and waits for programs that hold either, for a
+/// file that is replaced whatever it holds. It also replaces one that another program has open and
+/// lets others delete, which `persist` cannot on Windows. An error has the file in it.
+pub(crate) fn replace_with(part: TempPath, to: &Path) -> Result<(), PathPersistError> {
+    once_free(|| rename_now(&part, to, || Ok(true)))
+        .map_err(|error| PathPersistError { error, path: part })
 }
 
 /// Refuses a regular file marked read-only or one this user has no write access to. Replacing it
@@ -356,6 +458,46 @@ mod tests {
         assert_eq!(tries.get(), 4);
         assert_eq!(fs::read(&out).unwrap(), b"clip");
         assert_eq!(names(tmp.path()), ["clip.mov"]);
+    }
+
+    #[test]
+    fn only_a_held_file_is_worth_another_try() {
+        for (code, after) in [(HELD, 3), (5, 1)] {
+            let tries = std::cell::Cell::new(0);
+            let done = once_free(|| {
+                tries.set(tries.get() + 1);
+                match tries.get() < 3 {
+                    true => Err(io::Error::from_raw_os_error(code)),
+                    false => Ok(()),
+                }
+            });
+            assert_eq!((tries.get(), done.is_ok()), (after, code == HELD));
+        }
+    }
+
+    #[test]
+    fn all_of_a_save_is_done_again_after_a_wait() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("project.json");
+        fs::write(&path, "ours").unwrap();
+        let mut seen = Vec::new();
+        when_free(&path, || {
+            seen.push(fs::read_to_string(&path)?);
+            if seen.len() == 1 {
+                // Another program writes during the wait.
+                fs::write(&path, "theirs")?;
+                return Err(in_the_way()).context("saving").context("an edit");
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen, ["ours", "theirs"]);
+        let mut tries = 0;
+        let refused: Result<()> = when_free(&path, || {
+            tries += 1;
+            anyhow::bail!("no")
+        });
+        assert!(refused.is_err() && tries == 1);
     }
 
     #[test]
@@ -542,6 +684,76 @@ mod tests {
         drop(file);
         assert_eq!(fs::read(at("clip.json")).unwrap(), b"record");
         assert_eq!(fs::read(at("stuck.tmp")).unwrap(), b"new");
+    }
+
+    /// A program that has the file to replace open without delete sharing. Only a file that is
+    /// replaced whatever it holds is waited for; another save fails at once, as the program may write.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_is_really_held_is_replaced_once_it_is_free() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("project.json");
+        fs::write(&path, "old").unwrap();
+        let hold = || fs::OpenOptions::new().read(true).share_mode(3).open(&path);
+        assert!(!in_use(&path));
+        let file = hold().unwrap();
+        assert!(in_use(&path));
+        let start = std::time::Instant::now();
+        assert!(write_atomic(&path, b"newer").is_err());
+        assert!(start.elapsed() < std::time::Duration::from_millis(400));
+        let waiting = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            drop(file);
+        });
+        let new = || next_version(&path, b"new").unwrap();
+        replace_with(new(), &path).unwrap();
+        waiting.join().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+
+        let file = hold().unwrap();
+        let refused = replace_with(new(), &path).unwrap_err();
+        assert!(held(&refused.error));
+        drop((file, refused));
+        assert_eq!(names(tmp.path()), ["project.json"]);
+
+        // Nobody holds a folder in the way, so there is nothing to wait for.
+        let folder = tmp.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        let start = std::time::Instant::now();
+        assert!(!in_use(&folder) && replace_with(new(), &folder).is_err());
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    /// A program that opens and closes the file all the time, such as one that watches it.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_is_opened_again_and_again_is_replaced_every_time() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("project.json");
+        fs::write(&path, "old").unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let file = fs::OpenOptions::new().read(true).share_mode(3).open(&path);
+                    std::thread::sleep(std::time::Duration::from_micros(200));
+                    drop(file);
+                    std::thread::sleep(std::time::Duration::from_micros(200));
+                }
+            });
+            let replaced: Vec<_> = (0..100)
+                .map(|n: u32| {
+                    let new = next_version(&path, n.to_string().as_bytes()).unwrap();
+                    replace_with(new, &path).map_err(|refused| refused.error.to_string())
+                })
+                .collect();
+            done.store(true, Ordering::Relaxed);
+            assert_eq!(replaced, vec![Ok(()); 100]);
+        });
+        assert_eq!(fs::read(&path).unwrap(), b"99");
     }
 
     #[cfg(windows)]

@@ -555,6 +555,9 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
 }
 
 const UNFINISHED: &str = ".veecut-export-";
+/// In such a folder: the export is finished, and its file could not get a name outside. Nothing
+/// removes the folder then, because the person was told that the file is there.
+const KEPT: &str = "kept";
 
 /// The hidden folder an export works in, removed on drop. It is beside `out`, so the finished
 /// file only has to be renamed, and locked, so other exports see that this one still runs.
@@ -562,6 +565,14 @@ struct Unfinished {
     // Before `dir`: Windows keeps a folder while a file in it is open.
     _lock: Option<std::fs::File>,
     dir: tempfile::TempDir,
+}
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        if self.dir.path().join(KEPT).exists() {
+            self.dir.disable_cleanup(true);
+        }
+    }
 }
 
 impl Unfinished {
@@ -604,6 +615,9 @@ fn sweep(dir: &Path) {
             continue;
         }
         let path = entry.path();
+        if path.join(KEPT).exists() {
+            continue;
+        }
         let lock = std::fs::OpenOptions::new()
             .write(true)
             .open(path.join("lock"));
@@ -624,12 +638,16 @@ fn sweep(dir: &Path) {
 /// An export can take an hour, so one that cannot get its name, as on Windows while a player has
 /// the earlier one open, is kept beside it, and the error says where.
 fn publish(tmp: TempPath, out: &Path, replace_existing: bool) -> Result<()> {
-    // Windows flushes only through a handle with write access.
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(&tmp)
-        .and_then(|f| f.sync_all())
-        .with_context(|| format!("flushing {}", tmp.display()))?;
+    // Windows flushes only through a handle with write access, which a program that has just opened
+    // the new file can refuse. The export is finished all the same, so it still gets its name.
+    let flush = || {
+        let file = std::fs::OpenOptions::new().write(true).open(&tmp)?;
+        file.sync_all()
+    };
+    match fsutil::once_free(flush) {
+        Err(error) if fsutil::held(&error) => {}
+        flushed => flushed.with_context(|| format!("flushing {}", tmp.display()))?,
+    }
     if replace_existing && let Ok(metadata) = std::fs::metadata(out) {
         std::fs::set_permissions(&tmp, metadata.permissions())?;
     } else {
@@ -640,7 +658,7 @@ fn publish(tmp: TempPath, out: &Path, replace_existing: bool) -> Result<()> {
         }
     }
     let saved = if replace_existing {
-        fsutil::put_in_place(tmp, |tmp| tmp.persist(out))
+        fsutil::replace_with(tmp, out)
     } else {
         new_file(tmp, out)
     };
@@ -665,7 +683,15 @@ fn publish(tmp: TempPath, out: &Path, replace_existing: bool) -> Result<()> {
             out.display(),
             beside.display()
         ),
-        Err(_) => bail!("writing {}: {error}", out.display()),
+        Err(mut refused) => {
+            let _ = std::fs::write(refused.path.with_file_name(KEPT), "");
+            refused.path.disable_cleanup(true);
+            bail!(
+                "writing {}: {error}. The export is finished and kept as {}",
+                out.display(),
+                refused.path.display()
+            )
+        }
     }
 }
 
@@ -1526,6 +1552,25 @@ mod smoke {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
+    /// On Windows a program can hold the finished file itself, so that it gets no name at all.
+    #[test]
+    fn an_export_that_gets_no_name_is_kept_where_the_error_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("edit-final.mp4");
+        let unfinished = Unfinished::beside(&out).unwrap();
+        let tmp = unfinished.file("video", &out).unwrap();
+        std::fs::write(&tmp, b"an hour of work").unwrap();
+        let file = tmp.to_path_buf();
+        // No file can have a name in a folder that is not there.
+        let gone = dir.path().join("gone/edit-final.mp4");
+        let error = publish(tmp, &gone, true).unwrap_err().to_string();
+        assert!(error.contains(file.to_str().unwrap()), "{error}");
+        drop(unfinished);
+        // The next export removes what killed ones left, and not this.
+        drop(Unfinished::beside(&out).unwrap());
+        assert_eq!(std::fs::read(&file).unwrap(), b"an hour of work");
+    }
+
     #[test]
     fn competing_draft_publications_cannot_overwrite_the_winner() {
         let dir = tempfile::tempdir().unwrap();
@@ -1539,6 +1584,40 @@ mod smoke {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         publish(encoded(b"explicit replacement"), &out, true).unwrap();
         assert_eq!(std::fs::read(out).unwrap(), b"explicit replacement");
+    }
+
+    /// A virus scanner that opens the new file lets nobody write to it, and the flush needs that. The
+    /// earlier export is open in a player that lets nobody replace it.
+    #[cfg(windows)]
+    #[test]
+    fn an_export_waits_for_programs_that_hold_it_or_the_earlier_one() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("edit-final.mp4");
+        std::fs::write(&out, b"earlier").unwrap();
+        let held = |path: &Path, share: u32| {
+            let mut options = std::fs::OpenOptions::new();
+            let file = options.read(true).share_mode(share).open(path).unwrap();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                drop(file);
+            })
+        };
+        let new = encoded_in(dir.path(), b"new");
+        let programs = [held(&new, 1), held(&out, 3)];
+        publish(new, &out, true).unwrap();
+        for program in programs {
+            program.join().unwrap();
+        }
+        assert_eq!(std::fs::read(&out).unwrap(), b"new");
+        // One that reads the new file all the time and lets others rename it keeps only the flush away.
+        let new = encoded_in(dir.path(), b"newer");
+        let mut options = std::fs::OpenOptions::new();
+        let reader = options.read(true).share_mode(5).open(&new).unwrap();
+        publish(new, &out, true).unwrap();
+        drop(reader);
+        assert_eq!(std::fs::read(&out).unwrap(), b"newer");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

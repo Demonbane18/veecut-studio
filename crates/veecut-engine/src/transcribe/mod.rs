@@ -162,6 +162,15 @@ pub fn transcribe_if_ready(
     transcribe(media, "", &opts, progress, cancel).map(Some)
 }
 
+/// Whether speech in `language` can be written down: one of Whisper's codes, here and at Groq.
+pub(crate) fn hears(language: &str) -> bool {
+    const CODES: &str = "af am ar as az ba be bg bn bo br bs ca cs cy da de el en es et eu fa fi fo fr \
+         gl gu ha haw he hi hr ht hu hy id is it ja jw ka kk km kn ko la lb ln lo lt lv mg mi mk ml mn \
+         mr ms mt my ne nl nn no oc pa pl ps pt ro ru sa sd si sk sl sn so sq sr su sv sw ta te tg th tk \
+         tl tr tt uk ur uz vi yi yo yue zh";
+    CODES.split_whitespace().any(|code| code == language)
+}
+
 pub(crate) fn resolved_mode(opts: &TranscribeOptions) -> (Provider, bool) {
     let (provider, cpu_only) = execution_mode(
         opts,

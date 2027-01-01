@@ -380,7 +380,9 @@ impl PreviewMix { pub fn commands(self, dir: &Path) -> Result<Vec<Command>>; }
 // The voice and the ducked music reach the side-chain compressor in fixed 1,024-sample frames
 // (`asetnsamples`); fed whatever frames the threads delivered, ducked mixes differed run to run.
 // One run opens at most 100 files and its clips take at most 28,000 characters, so hundreds of clips
-// mix under macOS's 256 open files and Windows' 32,767-character commands. Longer edits first sum the
+// mix under macOS's 256 open files and Windows' 32,767-character commands. Where ffmpeg is a batch
+// file, such as a package manager's launcher, cmd.exe ends a command at 8,191 characters, and the
+// whole command of a run stays below that. Longer edits first sum the
 // most crowded `Bus` in batches, each into a float file that the last run mixes
 // like any clip. Clips start and end on whole samples, and a test holds a batched mix to within one
 // 16-bit step of a single run.
@@ -410,7 +412,9 @@ day goes.
 Where macOS cannot rename without replacing (exFAT and FAT drives), a draft first takes its name
 with a new empty file, which only one writer can create, and then replaces that.
 An export that is finished and cannot get its name, as on Windows while a player has the earlier
-file open, is saved beside it (`NAME-2.mp4`), and the error says so.
+file open, is saved beside it (`NAME-2.mp4`), and the error says so. Where the finished file itself is
+held it stays in its `.veecut-export-*` folder, which the error names; a file `kept` in there keeps the
+next export from removing it.
 Studio labels these stages "Making the picture", "Finishing the sound" and "Saving".
 After a click on Stop, Studio shows "Stopping" until the worker returns.
 Export measures the finished file's loudness once, without decoding the picture, and
@@ -1697,7 +1701,7 @@ credentials are not changed. Custom command overrides bypass these restrictions.
 | Agent | Per-run settings | Limits |
 | --- | --- | --- |
 | Claude | `--permission-mode dontAsk` with an allow list, unpicked skills off, `--setting-sources project,local --strict-mcp-config`, explicit VeeCut-only `--mcp-config`, `--settings` with hooks and skill shell lines off, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` | May use VeeCut's MCP tools and the `veecut` command and read the workspace's files, links followed, `.env` aside; anything else is refused. User settings, plugins, hooks, skills and `CLAUDE.md` are excluded. User-level `apiKeyHelper`, environment and provider settings are also excluded. OAuth login stays available; VeeCut does not use API-key-only `--bare`. |
-| OpenCode | Deny rules for all but VeeCut's tools, the `veecut` command and reading, and workspace `.agents/skills`, through `OPENCODE_CONFIG_CONTENT`; `OPENCODE_DISABLE_CLAUDE_CODE=1`, `OPENCODE_DISABLE_EXTERNAL_SKILLS=1`, `OPENCODE_DISABLE_PROJECT_CONFIG=1`, `OPENCODE_PURE=1`; `XDG_CONFIG_HOME=~/.veecut/agent-config`, a folder no workspace reaches and no free hand can write to. `opencode models` gets the last three too | Global and workspace config, plugins and MCP servers are excluded; VeeCut's MCP comes in `session/new`. Sign-in data stays in its original data directory; credentials are not copied. Providers defined only in global config are unavailable. A `veecut` command with `$`, `<` or `>` is refused, because the shell would put a key from the environment into it or write a file, and so is `grep`, which shows `.env`. |
+| OpenCode | Deny rules for all but VeeCut's tools and reading, and workspace `.agents/skills`, through `OPENCODE_CONFIG_CONTENT`; the same rules once more for its own agent `veecut`, the `default_agent`; `OPENCODE_DISABLE_CLAUDE_CODE=1`, `OPENCODE_DISABLE_EXTERNAL_SKILLS=1`, `OPENCODE_DISABLE_PROJECT_CONFIG=1`, `OPENCODE_PURE=1`; `XDG_CONFIG_HOME=~/.veecut/agent-config`, a folder no workspace reaches and no free hand can write to. `OPENCODE_TEST_HOME` is that folder too, or OpenCode 1.x would load `~/.opencode`; no other `OPENCODE_*` of VeeCut's environment but the sign-in, the password of its local server, the data and the program (`left_out`). `opencode models` gets all that but the rules | Global and workspace config, plugins and MCP servers are excluded; VeeCut's MCP comes in `session/new`. Sign-in data stays in its original data directory; credentials are not copied. Providers defined only in global config are unavailable. It has no shell, also not for `veecut`, and no `grep`, which shows `.env`. |
 | Provider with a key | OpenCode as above, `enabled_providers` with this one alone, and its key in the one variable OpenCode reads it from | The model is the person's choice, or the newest of a family that costs little (`keys.rs`), as `opencode models --verbose` lists them. No other agent gets the key, and `veecut` takes it out of its own environment before it starts a program. No free hand: a program could read the key. |
 | Grok Build | `--permission-mode default`, `--deny` for `Bash`, `Grep` and reading `.env` and `agent-keys.env`, `--no-subagents --disable-web-search --no-memory --no-auto-update`, `agent --no-leader stdio` | No shell and no search, because Grok runs reading commands without asking and could read any key with them. It reads files anywhere on the computer without asking, those two names aside, and no option holds it to the workspace. Its code tool goes by the same rules and has no network. A folder the person has not trusted in Grok gives it no settings, servers, hooks or `AGENTS.md`, so the prompt names that file. |
 | Qwen Code | `--approval-mode default --allowed-mcp-server-names veecut --extensions none`, `QWEN_CODE_SYSTEM_SETTINGS_PATH` with `~/.veecut/agent-config/qwen-settings.json`, `QWEN_CODE_LEGACY_MCP_BLOCKING=1` | The settings file switches off its shell, search, file changes, subagents, hooks and 35 tools that move the mouse and type, and puts VeeCut's tools straight in the list. The variable makes it wait for VeeCut's server before the first request. Without the settings file, or in a workspace with `.qwen/` or other settings in `.env`, which can allow programs without a question, it does not start (`Blocked`). |
@@ -1796,6 +1800,16 @@ The editor, the CLI and agents write the same files, so every save follows these
   `fsutil::put_in_place`, and `write_atomic` renames with `fsutil::rename`. Windows refuses a rename
   while another program holds the new file (os error 32), so both try for two seconds. Every other
   error fails at once.
+- **A project that another program has open.** Windows then refuses to replace it with "access denied"
+  (5), as it does for a file the person may not change; `fsutil::in_use` tells them apart. That program
+  may be writing, so save, undo and redo never wait between reading the file and replacing it:
+  `fsutil::when_free` does all of it again, for two seconds at most. What the other one wrote is then a
+  `Conflict`, or the step to go back to. `edit_project` runs its closure once, on the file as it is when
+  it can be read, so an edit that changes nothing does not wait. Its save compares the file again after
+  every wait, and another version is a `Conflict`. `write_atomic` does not wait, because most of what it
+  writes was made from what it replaces. An export over an earlier one does (`replace_with`). Studio
+  saves on its window's thread, so its autosave asks `in_use` first, and tries again every two seconds
+  until the change is saved.
 - **One writer per project.** `save_project_if`, `edit_project`, `undo` and `redo` hold an
   exclusive lock on `projects/<slug>/.project.lock`. A lock that cannot be taken is an error
   before anything is read or changed; only a file system without locks saves unlocked. The lock
@@ -3570,7 +3584,7 @@ veecut fonts                          list caption and text fonts
 ```
 
 MCP tools: `status`, `add`, `copy_project`, `relink` (search folders inside the workspace only), `edit`, `do`, `actions`, `ops`, `schema`, `render`, `frame`, `frames`, `transcript`,
-`transcript_search`, `cut_phrase`, `captions`, `voices`, `say`, `note`, `undo`, `redo`, `skills_search`,
+`transcript_search`, `cut_phrase`, `captions`, `voices`, `say`, `note`, `style`, `undo`, `redo`, `skills_search`,
 `skills_installed`, `skills_check`, `skills_apply`, `skills_new`, `find_footage`,
 `fetch_footage`, `sources`, `cutout`, `verify_words`, `higgsfield_status`, `generate_models`,
 `generate_quote`, `generate`, `generate_wait`. Generation requires `[higgsfield] agents_may_spend`

@@ -2,6 +2,17 @@
 
 What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [0.6.2](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.6.2) - 2027-01-01
+
+Please update if you use OpenCode or pay a model provider with a key: this closes a security hole that every earlier version has. Edits you made before open and look the same.
+
+- **Security:** OpenCode, also for a provider with a key, works only through VeeCut's own tools now when VeeCut starts it. It has no shell of its own unless you turn on Free hand, and OpenCode settings in your home folder or your environment no longer change what it may do.
+- On Windows, edits with about 30 clips or more can be exported when `ffmpeg` on your PATH is a `.cmd` launcher. They failed with "The command line is too long."
+- Agents without a shell of their own can change your lasting style, with the new `style` tool.
+- On Windows, saving, undo, redo and an export over an earlier one wait up to two seconds while another program has the file open. They failed at once. Version 0.6.1 did this only for new files. What that program saved to your project during the wait is kept.
+- When the editor cannot save a change, it tries again by itself until it can. It used to wait for your next edit.
+- On Windows, a finished export is no longer lost when another program opens the new file for a moment just as it is done.
+
 ## [0.6.1](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.6.1) - 2026-12-30
 
 - If a voice-over fails to save, VeeCut keeps the recording and shows its location. Reopen the project and go to **Audio > Record** to recover a readable take. Failed conversion leaves earlier takes alone.

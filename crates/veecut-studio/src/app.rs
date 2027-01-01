@@ -151,6 +151,8 @@ pub(crate) struct Studio {
     notices: Notices,
     last_reload_error: Option<String>,
     autosave_failed: bool,
+    /// When that was.
+    save_tried: Instant,
     services: Services,
     notes: Notes,
     note_draft: Draft,
@@ -288,6 +290,7 @@ impl Studio {
             notices: Notices::default(),
             last_reload_error: None,
             autosave_failed: false,
+            save_tried: Instant::now(),
             services,
             notes: Notes::default(),
             note_draft: Draft::default(),

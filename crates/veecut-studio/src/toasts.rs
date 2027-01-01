@@ -59,6 +59,9 @@ pub(super) struct Notices {
 /// The least the middle of the tool row needs for a message.
 const LEAST: f32 = 380.0;
 
+/// How the message about a failed save begins.
+const NOT_SAVED: &str = "Could not save the project";
+
 /// Which message stands alone in the tool row.
 #[derive(Clone, Copy, PartialEq)]
 enum Line {
@@ -135,6 +138,12 @@ impl Notices {
         }
     }
 
+    /// What was said about a save that failed is no longer true.
+    pub(super) fn saved(&mut self) {
+        self.errors
+            .retain(|error| !error.all.starts_with(NOT_SAVED));
+    }
+
     /// The oldest error still showing, as it was said.
     pub(super) fn first_error(&self) -> Option<&str> {
         self.errors.front().map(|error| error.all.as_str())
@@ -164,6 +173,11 @@ impl Studio {
     pub(super) fn notice(&mut self, message: impl Into<String>) {
         let message = message.into();
         self.notices.error(plain(&message), message);
+    }
+
+    /// Says that the edit is not saved, until it is.
+    pub(super) fn not_saved(&mut self, error: &anyhow::Error) {
+        self.notice(format!("{NOT_SAVED}: {error:#}"));
     }
 
     /// Says `says` about something the engine refused. Copy has what it said itself.

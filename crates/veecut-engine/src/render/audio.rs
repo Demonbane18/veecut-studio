@@ -87,7 +87,8 @@ impl PreviewMix {
             }
         }
         let graph = |clips: &[Aud]| preview_graph(clips, self.seconds, &self.audio);
-        first.extend(runs(self.clips, MOST_CLIPS, dir, &out, graph)?);
+        let longest = longest_line(&media::ffmpeg()?);
+        first.extend(runs(self.clips, (MOST_CLIPS, longest), dir, &out, graph)?);
         Ok(first)
     }
 }
@@ -366,7 +367,8 @@ fn window_fades(
 fn run_mix(clips: Vec<Aud>, out: &Path, dur: f64, audio: &AudioMix) -> Result<()> {
     let batches = tempfile::tempdir().context("creating a temp folder for the mix")?;
     let whole = |clips: &[Aud]| graph(clips, dur, audio, "[out]");
-    for mut cmd in runs(clips, MOST_CLIPS, batches.path(), out, whole)? {
+    let most = (MOST_CLIPS, longest_line(&media::ffmpeg()?));
+    for mut cmd in runs(clips, most, batches.path(), out, whole)? {
         media::run(&mut cmd).with_context(|| format!("mixing audio to {}", out.display()))?;
     }
     Ok(())
@@ -377,26 +379,67 @@ fn run_mix(clips: Vec<Aud>, out: &Path, dur: f64, audio: &AudioMix) -> Result<()
 const MOST_CLIPS: usize = 100;
 const MOST_CHARS: usize = 28_000;
 
+/// The longest [`line`] `ffmpeg` takes. A batch file, such as the launcher some package managers put
+/// on the PATH, goes through cmd.exe, which ends a command at 8,191 characters: the one that starts
+/// the file, and the one in it, which names the real program. Both have room for that in the rest.
+/// Any other program has the limit of [`MOST_CHARS`].
+fn longest_line(ffmpeg: &Path) -> usize {
+    let batch = ffmpeg
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
+    if batch { 7_600 } else { usize::MAX }
+}
+
+/// How many characters a command has for cmd.exe: a space and quotes around everything, and a `%`
+/// or a quote in it takes more than one.
+fn line(cmd: &Command) -> usize {
+    std::iter::once(cmd.get_program())
+        .chain(cmd.get_args())
+        .map(|part| {
+            let part = part.to_string_lossy();
+            let longer = |c| match c {
+                '%' => 7,
+                '"' | '\\' => 1,
+                _ => 0,
+            };
+            3 + part.encode_utf16().count() + part.chars().map(longer).sum::<usize>()
+        })
+        .sum()
+}
+
 /// The ffmpeg runs, in order, that mix `clips` into the WAV `out`. As long as there are more than
-/// one run takes, the most crowded [`Bus`] is first summed in batches, each into
-/// a file in `dir`, which is one more clip to the last run and its whole `graph`. The files hold
-/// floats, and every clip starts and ends on its own sample, so batches do not change the sound.
+/// one run takes, `most` files and a [`line`] as long as `longest`, the most crowded [`Bus`] is first
+/// summed in batches, each into a file in `dir`, which is one more clip to the last run and its whole
+/// `graph`. The files hold floats, and every clip starts and ends on its own sample, so batches do
+/// not change the sound.
 fn runs(
     mut clips: Vec<Aud>,
-    most: usize,
+    (most, longest): (usize, usize),
     dir: &Path,
     out: &Path,
     graph: impl Fn(&[Aud]) -> String,
 ) -> Result<Vec<Command>> {
     let mut runs = Vec::new();
     let files = |c: &Aud| 1 + usize::from(c.wet.is_some());
-    while clips.iter().map(files).sum::<usize>() > most
-        || clips.iter().map(chars).sum::<usize>() > MOST_CHARS
-    {
-        let crowded = [Bus::Voice, Bus::OwnVoice, Bus::Ducked, Bus::Dry]
+    loop {
+        let (crowded, many) = [Bus::Voice, Bus::OwnVoice, Bus::Ducked, Bus::Dry]
             .into_iter()
-            .max_by_key(|b| clips.iter().filter(|c| c.bus == *b).count())
+            .map(|b| (b, clips.iter().filter(|c| c.bus == b).count()))
+            .max_by_key(|(_, many)| *many)
             .expect("there are four");
+        if clips.iter().map(files).sum::<usize>() <= most
+            && clips.iter().map(chars).sum::<usize>() <= MOST_CHARS
+        {
+            let mut last = read(&clips)?;
+            last.args(["-filter_complex", &graph(&clips), "-map", "[out]"])
+                .args(WAV)
+                .arg(out);
+            // With one clip in each there is nothing left to sum.
+            if many < 2 || line(&last) <= longest {
+                runs.push(last);
+                return Ok(runs);
+            }
+        }
         let (mut crowd, rest): (Vec<_>, Vec<_>) = clips.into_iter().partition(|c| c.bus == crowded);
         crowd.sort_by_key(|c| c.at);
         clips = rest;
@@ -407,18 +450,28 @@ fn runs(
                 open += files(c);
                 size <= MOST_CHARS && open <= most
             });
-            let batch: Vec<Aud> = crowd.drain(..fit.count().max(1)).collect();
+            let mut fit = fit.count().max(1);
             let file = dir.join(format!("batch-{}.w64", runs.len()));
-            let from = batch[0].at;
-            let until = batch.iter().fold(0, |t, c| t.max(c.at + c.samples));
-            let mut parts = Vec::new();
-            let all = (0..batch.len()).collect();
-            let lanes = lane_streams(&mut parts, &batch, all, "l", (from, until));
-            let sum = mix_into(&mut parts, &lanes, "sum").expect("a batch has a clip");
-            let mut cmd = read(&batch)?;
-            cmd.args(["-filter_complex", &parts.join(";"), "-map", &sum])
-                .args(["-f", "w64", "-c:a", "pcm_f32le"])
-                .arg(&file);
+            let from = crowd[0].at;
+            let (until, cmd) = loop {
+                let batch = &crowd[..fit];
+                let until = batch.iter().fold(0, |t, c| t.max(c.at + c.samples));
+                let mut parts = Vec::new();
+                let all = (0..batch.len()).collect();
+                let lanes = lane_streams(&mut parts, batch, all, "l", (from, until));
+                let sum = mix_into(&mut parts, &lanes, "sum").expect("a batch has a clip");
+                let mut cmd = read(batch)?;
+                cmd.args(["-filter_complex", &parts.join(";"), "-map", &sum])
+                    .args(["-f", "w64", "-c:a", "pcm_f32le"])
+                    .arg(&file);
+                let long = line(&cmd);
+                if fit == 1 || long <= longest {
+                    break (until, cmd);
+                }
+                // About as many as fit, and always fewer.
+                fit = (fit * longest / long).clamp(1, fit - 1);
+            };
+            crowd.drain(..fit);
             runs.push(cmd);
             clips.push(Aud {
                 path: file,
@@ -439,12 +492,6 @@ fn runs(
             });
         }
     }
-    let mut last = read(&clips)?;
-    last.args(["-filter_complex", &graph(&clips), "-map", "[out]"])
-        .args(WAV)
-        .arg(out);
-    runs.push(last);
-    Ok(runs)
 }
 
 /// What a clip takes of a command: its filters, its path and the options around them.
@@ -1738,7 +1785,8 @@ mod preview_tests {
     }
 
     /// Speech cut with crossfades, cleaned up and ducking the music, with sounds on top: mixed
-    /// four clips at a time it is, to the rounding of the last bit, what one run makes of it.
+    /// four clips at a time, or in short commands, it is, to the rounding of the last bit, what one
+    /// run makes of it.
     #[test]
     fn a_mix_in_batches_is_the_mix_of_one_run() {
         if media::ffmpeg().is_err() {
@@ -1783,21 +1831,38 @@ mod preview_tests {
                 clip.fade_out = 0.07;
             }
         }
-        let mixed = |most: usize| {
+        let mixed = |most: (usize, usize)| {
             let (out, seconds) = (dir.path().join("mix.wav"), project.duration());
             let clips = collect(&project, dir.path(), 0.0, seconds).unwrap();
             let whole = |clips: &[Aud]| graph(clips, seconds, &project.audio, "[out]");
             let runs = runs(clips, most, dir.path(), &out, whole).unwrap();
-            let count = runs.len();
+            let (count, long) = (runs.len(), runs.iter().map(line).max());
+            assert!(long <= Some(most.1), "a command has {long:?} characters");
             run_all(runs);
             (samples(&out), count)
         };
-        let ((one, single), (batched, many)) = (mixed(100), mixed(4));
-        assert!(single == 1 && many > 5, "{single} and {many} runs");
-        assert_eq!(one.len(), batched.len());
-        let worst = one.iter().zip(&batched).map(|(a, b)| a.abs_diff(*b)).max();
-        assert!(worst <= Some(1), "off by {worst:?}");
+        let (one, single) = mixed((100, usize::MAX));
+        assert_eq!(single, 1);
         assert!(one.iter().any(|s| s.unsigned_abs() > 3_000), "a silent mix");
+        for most in [(4, usize::MAX), (100, 3_000)] {
+            let (batched, many) = mixed(most);
+            assert!(many > 3, "{many} runs");
+            assert_eq!(one.len(), batched.len());
+            let worst = one.iter().zip(&batched).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(worst <= Some(1), "off by {worst:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_batch_file_has_the_short_limit_of_cmd() {
+        for name in ["C:/tools/ffmpeg.cmd", "ffmpeg.CMD", "ffmpeg.bat"] {
+            assert!(longest_line(Path::new(name)) < 8_191, "{name}");
+        }
+        for name in ["C:/tools/ffmpeg.exe", "/opt/homebrew/bin/ffmpeg"] {
+            assert_eq!(longest_line(Path::new(name)), usize::MAX, "{name}");
+        }
+        let long = |path: &str| line(Command::new("ffmpeg.cmd").args(["-i", path]));
+        assert_eq!(long("100% mine.mp4"), long("100 mine.mp4") + 8);
     }
 
     #[test]

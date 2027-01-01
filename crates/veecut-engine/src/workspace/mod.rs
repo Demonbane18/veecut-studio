@@ -682,9 +682,15 @@ impl Workspace {
         let _lock = lock_project(project_dir)?;
         let file = project_dir.join(PROJECT_FILE);
         refuse_link(&file)?;
-        let bytes =
-            fs::read(&file).with_context(|| format!("reading project {}", file.display()))?;
-        let (mut project, access) = parse_checked(&file, &bytes)?;
+        let read = || {
+            let bytes =
+                fs::read(&file).with_context(|| format!("reading project {}", file.display()))?;
+            let (project, access) = parse_checked(&file, &bytes)?;
+            Ok((bytes, project, access))
+        };
+        // A program that only reads the file is in the way of a save, not of an edit that changes
+        // nothing. What one has half written is no project yet, and is waited for.
+        let (bytes, mut project, access) = read().or_else(|_| fsutil::when_free(&file, read))?;
         if let Access::ReadOnly { field } = access {
             return Err(ReadOnly { path: file, field }.into());
         }
@@ -1207,42 +1213,98 @@ fn parse_checked(file: &Path, bytes: &[u8]) -> Result<(Project, Access)> {
 
 /// [`Workspace::save_project_if`] for a caller that holds the project's lock. The previous
 /// version becomes an undo step before the new one is written, and redo is cleared only after,
-/// so a failed save leaves the project and both stacks as they were.
+/// so a failed save leaves the project and both stacks as they were. While another program has the
+/// file open this waits, and then reads and compares it again.
 fn save_locked(project_dir: &Path, project: &Project, base: Option<&[u8; 32]>) -> Result<[u8; 32]> {
     let file = project_dir.join(PROJECT_FILE);
     refuse_link(&file)?;
     let json = project.to_json()?;
     let digest = sha256(json.as_bytes());
-    let old = read_project(&file)?;
-    if old.as_deref() == Some(json.as_bytes()) {
+    if fs::read(&file).is_ok_and(|now| now == json.as_bytes()) {
         return Ok(digest);
-    }
-    if let Some(base) = base
-        && old.as_deref().map(sha256).as_ref() != Some(base)
-    {
-        return Err(Conflict { path: file }.into());
-    }
-    let Some(old) = old else {
-        fsutil::write_atomic(&file, json.as_bytes())?;
-        return Ok(digest);
-    };
-    if let Ok(text) = std::str::from_utf8(&old)
-        && let Some(field) = Project::dropped_on_save(&file, text)?
-    {
-        return Err(ReadOnly { path: file, field }.into());
     }
     let history = project_dir.join(".history");
-    let snapshot = add_snapshot(&history, &old, &file)?;
-    if let Err(error) = fsutil::write_atomic(&file, json.as_bytes()) {
-        // Take the undo step out again, so a retry adds it once.
-        let _ = fs::remove_file(&snapshot);
-        return Err(error);
+    // Kept from one try to the next: a virus scanner looks at every new file, and is done with these
+    // some time.
+    let mut new: Option<tempfile::TempPath> = None;
+    let mut undo = UndoStep::default();
+    let saved = fsutil::when_free(&file, || {
+        let old = read_project(&file)?;
+        if old.as_deref() == Some(json.as_bytes()) {
+            return Ok(digest);
+        }
+        if let Some(base) = base
+            && old.as_deref().map(sha256).as_ref() != Some(base)
+        {
+            return Err(Conflict { path: file.clone() }.into());
+        }
+        if let Some(text) = old.as_deref().and_then(|old| std::str::from_utf8(old).ok())
+            && let Some(field) = Project::dropped_on_save(&file, text)?
+        {
+            let path = file.clone();
+            return Err(ReadOnly { path, field }.into());
+        }
+        let new: &Path = match &mut new {
+            Some(new) => new,
+            none => none.insert(fsutil::next_version(&file, json.as_bytes())?),
+        };
+        if fsutil::in_use(new) {
+            return Err(fsutil::in_the_way()).context(format!("saving {}", file.display()));
+        }
+        undo.keep(&history, old.as_deref(), &file)?;
+        swap(new, &file, old.as_deref()).with_context(|| format!("saving {}", file.display()))?;
+        fsutil::sync_dir(project_dir);
+        if old.is_some() {
+            // The save is done and every version is still on disk, so a failure from here on leaves at
+            // most a stale redo step or an extra old snapshot, and the next save tries both again.
+            let _ = fs::remove_dir_all(history.join("redo"));
+            let _ = prune(&history);
+        }
+        Ok(digest)
+    });
+    if saved.is_err() {
+        undo.take_out();
     }
-    // The save is done and every version is still on disk, so a failure from here on leaves at
-    // most a stale redo step or an extra old snapshot, and the next save tries both again.
-    let _ = fs::remove_dir_all(history.join("redo"));
-    let _ = prune(&history);
-    Ok(digest)
+    saved
+}
+
+/// The snapshot of the version that a save or an undo replaces. Such a change can take several
+/// tries, and has one step all the same: a step that a virus scanner holds cannot be removed, so it
+/// is used again.
+#[derive(Default)]
+struct UndoStep(Option<(Vec<u8>, PathBuf)>);
+
+impl UndoStep {
+    /// Has `old`, the bytes of the project `file`, as the newest snapshot in `dir`, and no other of
+    /// this change.
+    fn keep(&mut self, dir: &Path, old: Option<&[u8]>, file: &Path) -> Result<()> {
+        if self.0.as_ref().map(|(of, _)| &of[..]) != old {
+            self.take_out();
+            if let Some(old) = old {
+                self.0 = Some((old.to_vec(), add_snapshot(dir, old, file)?));
+            }
+        }
+        Ok(())
+    }
+
+    /// For a change that did not happen.
+    fn take_out(&mut self) {
+        if let Some((_, step)) = self.0.take() {
+            let _ = fsutil::once_free(|| fs::remove_file(&step));
+        }
+    }
+}
+
+/// Gives `new` the name of the project `file`, which held `seen` when the caller read it. Writing the
+/// undo step took a while, so it looks again before every try: for a file that has changed the caller
+/// begins again.
+fn swap(new: &Path, file: &Path, seen: Option<&[u8]>) -> Result<()> {
+    let same = || match fs::read(file) {
+        Ok(bytes) => Ok(Some(&bytes[..]) == seen),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(seen.is_none()),
+        Err(error) => Err(error),
+    };
+    Ok(fsutil::rename_now(new, file, same)?)
 }
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {
@@ -1255,18 +1317,37 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
 /// `Project::validate` refuses) are skipped and kept, so a damaged one cannot hide the older ones;
 /// the error names them when nothing readable is left. Like a save, it refuses to replace a
 /// project from a newer VeeCut or one with a key this build does not know; a damaged project.json
-/// is replaced, since undo is how it is recovered.
+/// is replaced, since undo is how it is recovered. While another program has the file open this waits
+/// and begins again, so what that one wrote becomes the step to go back to, and never half of it.
 fn step(project_dir: &Path, from: &Path, to: &Path, what: &str) -> Result<Project> {
     let file = project_dir.join(PROJECT_FILE);
     refuse_link(&file)?;
     fsutil::ensure_writable(&file)?;
-    let current = read_project(&file)?;
+    let mut pushed = UndoStep::default();
+    let done = fsutil::when_free(&file, || {
+        step_now(project_dir, &file, from, (to, &mut pushed), what)
+    });
+    if done.is_err() {
+        pushed.take_out();
+    }
+    done
+}
+
+fn step_now(
+    project_dir: &Path,
+    file: &Path,
+    from: &Path,
+    (to, pushed): (&Path, &mut UndoStep),
+    what: &str,
+) -> Result<Project> {
+    let current = read_project(file)?;
     if let Some(text) = current
         .as_deref()
         .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        && let Some(field) = Project::dropped_on_save(&file, text)?
+        && let Some(field) = Project::dropped_on_save(file, text)?
     {
-        return Err(ReadOnly { path: file, field }.into());
+        let path = file.to_path_buf();
+        return Err(ReadOnly { path, field }.into());
     }
     let mut damaged = Vec::new();
     let mut found = None;
@@ -1294,16 +1375,9 @@ fn step(project_dir: &Path, from: &Path, to: &Path, what: &str) -> Result<Projec
             damaged.join("; ")
         );
     };
-    let pushed = match &current {
-        Some(current) => Some(add_snapshot(to, current, &file)?),
-        None => None,
-    };
-    if let Err(error) = fs::rename(&snapshot, &file) {
-        if let Some(pushed) = &pushed {
-            let _ = fs::remove_file(pushed);
-        }
-        return Err(error).with_context(|| format!("restoring {}", file.display()));
-    }
+    pushed.keep(to, current.as_deref(), file)?;
+    swap(&snapshot, file, current.as_deref())
+        .with_context(|| format!("restoring {}", file.display()))?;
     fsutil::sync_dir(project_dir);
     fsutil::sync_dir(from);
     let _ = prune(to);
@@ -1661,6 +1735,105 @@ mod tests {
             error.contains("talk-2026-12-11") && error.contains("talk-2026-12-12"),
             "{error}"
         );
+    }
+
+    /// The other program lets nobody replace the file while it writes: half at once, the rest later.
+    #[cfg(windows)]
+    #[test]
+    fn what_another_program_writes_during_the_wait_is_never_lost() {
+        use std::io::Write;
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let kind = VideoKind::Podcast;
+        let (dir, mut ours) = ws
+            .create_project("ours", kind, Canvas::landscape())
+            .unwrap();
+        let file = dir.join(PROJECT_FILE);
+        let on_disk = || Project::load(&file).unwrap().name;
+        let theirs = |name: &str| {
+            let mut project = Project::load(&file).unwrap();
+            project.name = name.into();
+            let json = project.to_json().unwrap().into_bytes();
+            let mut options = fs::OpenOptions::new();
+            let mut open = options.write(true).share_mode(3).open(&file).unwrap();
+            open.set_len(0).unwrap();
+            let (begin, rest) = json.split_at(json.len() / 2);
+            open.write_all(begin).unwrap();
+            let rest = rest.to_vec();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                open.write_all(&rest).unwrap();
+            })
+        };
+
+        let base = ws.load_project(&dir).unwrap().revision;
+        ours.name = "ours 1".into();
+        let writing = theirs("theirs 1");
+        let error = ws.save_project_if(&dir, &ours, Some(&base)).unwrap_err();
+        writing.join().unwrap();
+        assert!(error.downcast_ref::<Conflict>().is_some(), "{error:#}");
+        assert_eq!(on_disk(), "theirs 1");
+
+        let writing = theirs("theirs 2");
+        ws.save_project(&dir, &ours).unwrap();
+        writing.join().unwrap();
+        assert_eq!(on_disk(), "ours 1");
+
+        // Undo goes back to what was saved over, and what they write now can be brought back.
+        let writing = theirs("theirs 3");
+        assert_eq!(ws.undo(&dir).unwrap().name, "theirs 2");
+        writing.join().unwrap();
+        let writing = theirs("theirs 4");
+        assert_eq!(ws.redo(&dir).unwrap().name, "theirs 3");
+        writing.join().unwrap();
+        assert_eq!(ws.undo(&dir).unwrap().name, "theirs 4");
+
+        let writing = theirs("theirs 5");
+        ws.edit_project(&dir, |project| {
+            project.name.push_str(" and ours");
+            Ok(())
+        })
+        .unwrap();
+        writing.join().unwrap();
+        assert_eq!(on_disk(), "theirs 5 and ours");
+        let left = fs::read_dir(&dir).unwrap().flatten();
+        let mut left = left.map(|entry| entry.file_name().to_string_lossy().into_owned());
+        assert!(!left.any(|name| name.ends_with(".tmp")));
+
+        // One that only reads the file is in the way of a change, and not of none.
+        let steps = ws.snapshots(&dir).unwrap();
+        let mut options = fs::OpenOptions::new();
+        let reader = options.read(true).share_mode(3).open(&file).unwrap();
+        let start = std::time::Instant::now();
+        ws.edit_project(&dir, |_| Ok(())).unwrap();
+        ws.save_project(&dir, &ws.load_project(&dir).unwrap().project)
+            .unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        assert!(ws.save_project(&dir, &ours).is_err());
+        drop(reader);
+        assert_eq!(ws.snapshots(&dir).unwrap(), steps);
+    }
+
+    #[test]
+    fn a_change_that_takes_several_tries_has_one_undo_step() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dir, file) = (tmp.path().join(".history"), tmp.path().join(PROJECT_FILE));
+        fs::write(&file, "one").unwrap();
+        let held = || -> Vec<Vec<u8>> {
+            let steps = snapshots(&dir).unwrap();
+            steps.iter().map(|step| fs::read(step).unwrap()).collect()
+        };
+        let mut step = UndoStep::default();
+        for _ in 0..3 {
+            step.keep(&dir, Some(b"one"), &file).unwrap();
+        }
+        assert_eq!(held(), [b"one"]);
+        // Another program saved meanwhile.
+        step.keep(&dir, Some(b"two"), &file).unwrap();
+        assert_eq!(held(), [b"two"]);
+        step.take_out();
+        assert!(held().is_empty());
     }
 
     #[test]

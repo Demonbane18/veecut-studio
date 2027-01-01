@@ -1,6 +1,6 @@
 //! The open project and its undo history. Saves and reloads go through here because the CLI and
 //! agents edit the same file.
-use veecut_engine::{derive, project::Access, workspace::Conflict};
+use veecut_engine::{derive, fsutil, project::Access, workspace::Conflict};
 
 use super::*;
 use crate::services::StyleShot;
@@ -185,6 +185,13 @@ impl Studio {
     }
 
     pub(super) fn save(&mut self) -> Result<()> {
+        self.save_edit()?;
+        self.autosave_failed = false;
+        self.notices.saved();
+        Ok(())
+    }
+
+    fn save_edit(&mut self) -> Result<()> {
         self.reload_external(false)?;
         let Some(doc) = &mut self.document else {
             return Ok(());
@@ -200,7 +207,6 @@ impl Studio {
                 doc.base = base;
                 doc.modified = mtime(&doc.path);
                 doc.dirty = None;
-                self.autosave_failed = false;
                 Ok(())
             }
             // Someone saved between the check above and this save. Take theirs and keep this
@@ -211,6 +217,18 @@ impl Studio {
     }
 
     pub(super) fn reload_external(&mut self, force: bool) -> Result<()> {
+        self.reload(force)?;
+        // The file is there and can be read, and nothing waits to be saved: another program's version
+        // took the edit's place, or the file is back.
+        let settled = |doc: &Document| doc.dirty.is_none() && doc.modified.is_some();
+        if self.autosave_failed && self.document.as_ref().is_some_and(settled) {
+            self.autosave_failed = false;
+            self.notices.saved();
+        }
+        Ok(())
+    }
+
+    fn reload(&mut self, force: bool) -> Result<()> {
         let Some(doc) = &mut self.document else {
             return Ok(());
         };
@@ -283,19 +301,42 @@ impl Studio {
         self.queue_waveforms();
     }
 
-    /// Saves 800 ms after the last edit. After a failure it waits for the next edit instead of
-    /// retrying every frame.
+    /// Saves 800 ms after the last edit. What could not be saved is said once and tried again every
+    /// two seconds. A save waits for a program that has the file open, and would hold up the window,
+    /// so this looks first and leaves it alone meanwhile.
     pub(super) fn autosave(&mut self, ctx: &egui::Context) {
-        let dirty = self.document.as_ref().and_then(|doc| doc.dirty);
-        let Some(dirty) = dirty.filter(|_| !self.autosave_failed) else {
-            return;
+        const SOON: Duration = Duration::from_millis(800);
+        const AGAIN: Duration = Duration::from_secs(2);
+        let Some(doc) = &self.document else { return };
+        let failed = self.autosave_failed;
+        let Some(edited) = doc.dirty else { return };
+        let wait = match failed {
+            true => AGAIN.saturating_sub(self.save_tried.elapsed()),
+            false => SOON.saturating_sub(edited.elapsed()),
         };
-        let wait = Duration::from_millis(800).saturating_sub(dirty.elapsed());
         if !wait.is_zero() {
             ctx.request_repaint_after(wait);
-        } else if let Err(error) = self.save() {
+            return;
+        }
+        let in_use = fsutil::in_use(&doc.path);
+        // Most programs are done with it in a moment.
+        if in_use && !failed && edited.elapsed() < SOON + AGAIN {
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        }
+        let saved = match in_use {
+            true => Err(anyhow::anyhow!(
+                "another program has its file open. VeeCut saves your change when that is done"
+            )),
+            false => self.save(),
+        };
+        if let Err(error) = saved {
             self.autosave_failed = true;
-            self.notice(format!("Could not save the project: {error:#}"));
+            self.save_tried = Instant::now();
+            ctx.request_repaint_after(AGAIN);
+            if !failed {
+                self.not_saved(&error);
+            }
         }
     }
 }
@@ -380,6 +421,99 @@ mod tests {
         assert_eq!(doc.project, before);
         assert!(doc.undo(false));
         assert_eq!(doc.project.name, "One");
+    }
+
+    #[test]
+    fn a_change_that_could_not_be_saved_is_saved_later_without_another_edit() {
+        let name = "a_change_that_could_not_be_saved_is_saved_later_without_another_edit";
+        if !crate::services::isolated(module_path!(), name) {
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let ws = Workspace::init(&home.join("videos")).unwrap();
+        let kind = VideoKind::TalkingHeadShort;
+        let (dir, _) = ws
+            .create_project("Before", kind, Canvas::vertical())
+            .unwrap();
+        let file = dir.join(PROJECT_FILE);
+        let mut rig = super::super::tests::Rig::on(file.clone());
+        let on_disk = || Project::load(&file).unwrap().name;
+        let read_only = |on| {
+            let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+            permissions.set_readonly(on);
+            std::fs::set_permissions(&file, permissions).unwrap();
+        };
+        let until = |rig: &mut super::super::tests::Rig, failed: bool| {
+            let start = Instant::now();
+            while rig.studio.autosave_failed != failed {
+                assert!(start.elapsed() < Duration::from_secs(10), "{failed}");
+                rig.frame(vec![]);
+            }
+            rig.frame(vec![]);
+        };
+        read_only(true);
+        let value = json!("After");
+        let path = "/name".into();
+        assert!(rig.studio.apply(vec![Op::Set { path, value }]));
+        until(&mut rig, true);
+        assert!(rig.sees("Not saved"));
+        assert!(rig.studio.notices.first_error().is_some());
+        assert_eq!(on_disk(), "Before");
+        read_only(false);
+        until(&mut rig, false);
+        assert!(rig.sees("Saved") && !rig.sees("Not saved"));
+        // What is no longer true is no longer said, and nothing is said instead.
+        assert_eq!(rig.studio.notices.first_error(), None);
+        assert_eq!(on_disk(), "After");
+        assert!(rig.studio.document.as_ref().unwrap().dirty.is_none());
+
+        // Another program changes the project before the next try: where the edit went stays on screen.
+        read_only(true);
+        let value = json!("Ours");
+        let path = "/name".into();
+        assert!(rig.studio.apply(vec![Op::Set { path, value }]));
+        until(&mut rig, true);
+        read_only(false);
+        let mut theirs = Project::load(&file).unwrap();
+        theirs.name = "Theirs".into();
+        std::thread::sleep(Duration::from_millis(20));
+        ws.save_project(&dir, &theirs).unwrap();
+        until(&mut rig, false);
+        assert_eq!(rig.studio.notices.first_error(), None);
+        let says = |part: &crate::testing::Part| part.name.contains("Your unsaved edit is in");
+        assert!(rig.parts.iter().any(says), "the warning is gone");
+        assert_eq!(
+            (on_disk(), rig.project().name.as_str()),
+            ("Theirs".into(), "Theirs")
+        );
+
+        // The same with Save pressed: it was not saved, so it does not say so.
+        let save = |rig: &mut super::super::tests::Rig| {
+            let ctx = rig.ctx.clone();
+            rig.studio
+                .run_command(super::super::shortcuts::Command::Save, &ctx);
+            rig.frame(vec![]);
+        };
+        let value = json!("Ours again");
+        let path = "/name".into();
+        assert!(rig.studio.apply(vec![Op::Set { path, value }]));
+        theirs.name = "Theirs again".into();
+        std::thread::sleep(Duration::from_millis(20));
+        ws.save_project(&dir, &theirs).unwrap();
+        save(&mut rig);
+        assert!(rig.parts.iter().any(says), "Save hides where the edit went");
+
+        // Without the file nothing is saved, also when there is no edit to save.
+        let away = dir.join("away.json");
+        std::fs::rename(&file, &away).unwrap();
+        save(&mut rig);
+        for _ in 0..5 {
+            rig.frame(vec![]);
+        }
+        assert!(rig.sees("Not saved"));
+        std::fs::rename(&away, &file).unwrap();
+        until(&mut rig, false);
+        assert!(!rig.sees("Not saved"));
     }
 
     #[test]

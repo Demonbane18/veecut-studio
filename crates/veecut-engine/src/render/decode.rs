@@ -773,8 +773,19 @@ pub fn canvas_rect(
     duration: f64,
     r: Rect,
 ) -> Rect {
-    let (scale, view) = math::view_at(clip, local, duration);
-    let canvas = math::lying(clip, canvas);
+    let view = math::view_at(clip, local, duration);
+    let seen = layer_rect(clip, src, math::lying(clip, canvas), view, r);
+    math::mirrored(math::turned(seen, clip.turn), clip)
+}
+
+/// [`canvas_rect`] before the picture is turned and mirrored, zoomed by `scale` at `view`.
+pub(super) fn layer_rect(
+    clip: &Clip,
+    src: (u32, u32),
+    canvas: (u32, u32),
+    (scale, view): (f32, Point),
+    r: Rect,
+) -> Rect {
     let (dec_w, dec_h) = math::decode_size(clip, canvas.0, canvas.1);
     let (map, _) = video_map(
         clip.fit,
@@ -794,13 +805,12 @@ pub fn canvas_rect(
     };
     let (x0, y0) = corner(r.x, r.y);
     let (x1, y1) = corner(r.x + r.w, r.y + r.h);
-    let seen = Rect {
+    Rect {
         x: x0,
         y: y0,
         w: x1 - x0,
         h: y1 - y0,
-    };
-    math::mirrored(math::turned(seen, clip.turn), clip)
+    }
 }
 
 fn frame_image(req: &FrameReq) -> Result<(Vec<u8>, FocusMap)> {

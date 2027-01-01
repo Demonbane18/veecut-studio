@@ -16,7 +16,9 @@ const LEGACY_PROJECT_VERSION: u32 = 1;
 const COMPOSITING_PROJECT_VERSION: u32 = 2;
 const ANCHORED_NOTES_VERSION: u32 = 3;
 const STYLE_SOURCES_VERSION: u32 = 4;
-pub const PROJECT_VERSION: u32 = 5;
+const EDITOR_PROJECT_VERSION: u32 = 5;
+/// With [`Project::hidden`]: an older build would show what is covered.
+pub const PROJECT_VERSION: u32 = 6;
 pub const PROJECT_FILE: &str = "project.json";
 pub(crate) const MAX_MOTION_KEYS: usize = 64;
 /// Largest canvas side in pixels. Every frame is drawn in memory at the canvas size; VeeCut's own
@@ -2469,6 +2471,84 @@ pub struct FaceSample {
     pub h: f32,
 }
 
+/// Text on the screen of recordings that is covered in the video. `veecut do hide_text` reads the
+/// recordings and writes it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Hidden {
+    /// `names`, `links`, `handles`, `emails`, `numbers`, or a text as it is on the screen.
+    pub what: Vec<String>,
+    /// The places by asset id, for every recording that was read. Each is six whole numbers: from
+    /// and to in milliseconds of the recording, then left, top, width and height in ten thousandths
+    /// of its picture. A semicolon ends it.
+    #[serde(default, with = "packed")]
+    #[schemars(with = "BTreeMap<String, String>")]
+    pub spots: BTreeMap<String, Vec<Spot>>,
+}
+
+/// A place in a recording's picture, in fractions of it, for some seconds of the recording.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spot {
+    pub from: f64,
+    pub to: f64,
+    pub place: Rect,
+}
+
+/// Thousands of spots as one line for each recording: pretty JSON would take ten for each spot.
+mod packed {
+    use super::{BTreeMap, Deserialize, Rect, Serialize, Spot};
+    use serde::{Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(
+        spots: &BTreeMap<String, Vec<Spot>>,
+        to: S,
+    ) -> Result<S::Ok, S::Error> {
+        let pack = |spot: &Spot| {
+            let (from, until) = ((spot.from * 1e3).floor(), (spot.to * 1e3).ceil());
+            let Rect { x, y, w, h } = spot.place;
+            let [x, y, w, h] = [x, y, w, h].map(|v| (v * 1e4).round());
+            format!("{from} {until} {x} {y} {w} {h};")
+        };
+        let all: BTreeMap<&str, String> = (spots.iter())
+            .map(|(id, spots)| (id.as_str(), spots.iter().map(pack).collect()))
+            .collect();
+        all.serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<BTreeMap<String, Vec<Spot>>, D::Error> {
+        let unpack = |text: &str| {
+            let numbers: Option<Vec<i64>> = text
+                .split_whitespace()
+                .map(|number| number.parse().ok())
+                .collect();
+            let [from, to, x, y, w, h] = numbers?.try_into().ok()?;
+            let part = |v: i64| v as f32 / 1e4;
+            Some(Spot {
+                from: from as f64 / 1e3,
+                to: to as f64 / 1e3,
+                place: Rect {
+                    x: part(x),
+                    y: part(y),
+                    w: part(w),
+                    h: part(h),
+                },
+            })
+        };
+        let all = BTreeMap::<String, String>::deserialize(from)?;
+        (all.into_iter())
+            .map(|(id, text)| {
+                let spots: Option<Vec<Spot>> = text.split_terminator(';').map(unpack).collect();
+                // What cannot be read would not be covered.
+                let spots = spots.ok_or_else(|| {
+                    D::Error::custom(format!("the hidden spots of {id} are damaged"))
+                })?;
+                Ok((id, spots))
+            })
+            .collect()
+    }
+}
+
 /// Who to look at in a recording that shows several people or changes its camera, or in one of
 /// several cameras of the same talk.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -2592,6 +2672,8 @@ pub struct Project {
     /// Who speaks when in the recordings, and how far apart several cameras started, by asset id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cameras: BTreeMap<String, Camera>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<Hidden>,
     /// Provenance and licence of found files, by asset id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sources: BTreeMap<String, Source>,
@@ -2611,6 +2693,7 @@ impl Serialize for Project {
             + usize::from(!self.markers.is_empty())
             + usize::from(!self.faces.is_empty())
             + usize::from(!self.cameras.is_empty())
+            + usize::from(self.hidden.is_some())
             + usize::from(!self.sources.is_empty())
             + usize::from(!self.fonts.is_empty())
             + usize::from(self.style.is_some())
@@ -2633,6 +2716,9 @@ impl Serialize for Project {
         }
         if !self.cameras.is_empty() {
             state.serialize_field("cameras", &self.cameras)?;
+        }
+        if let Some(hidden) = &self.hidden {
+            state.serialize_field("hidden", hidden)?;
         }
         if !self.sources.is_empty() {
             state.serialize_field("sources", &self.sources)?;
@@ -2693,6 +2779,7 @@ impl Project {
             ],
             markers: Vec::new(),
             faces: BTreeMap::new(),
+            hidden: None,
             cameras: BTreeMap::new(),
             sources: BTreeMap::new(),
             fonts: Vec::new(),
@@ -2807,8 +2894,11 @@ impl Project {
     }
 
     pub(crate) fn save_version(&self) -> u32 {
-        if self.needs_v5() {
+        if self.hidden.is_some() {
             return PROJECT_VERSION;
+        }
+        if self.needs_v5() {
+            return EDITOR_PROJECT_VERSION;
         }
         if !self.style_parts.is_empty() {
             return STYLE_SOURCES_VERSION;

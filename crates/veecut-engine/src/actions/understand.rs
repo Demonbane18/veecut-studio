@@ -1310,7 +1310,9 @@ impl Reader<'_> {
         }
         let ways = [Way::Usual, Way::AllText, Way::Sticker];
         let mut ways = ways.into_iter().filter_map(|way| self.read(words, way));
-        let found = ways.find_map(|clause| self.matches(clause, verb, topic, comma));
+        let found = asks::hide_text(self.scene.project, words)
+            .map(|inputs| (vec![self.matched("hide_text", inputs)], None))
+            .or_else(|| ways.find_map(|clause| self.matches(clause, verb, topic, comma)));
         let Some(found) = found else {
             let found = self.taken_off(words).or_else(|| self.shorter_for(words));
             return found.map(|found| (found, None));
@@ -3260,8 +3262,8 @@ impl Reader<'_> {
                     ask.rest.insert("BIG");
                 }
             }
-            // Read before anything else, by `respelled`.
-            "fix_word" => return None,
+            // Read in word order by `respelled` and `hide_text`, never by the example patterns.
+            "fix_word" | "hide_text" => return None,
             "add_hook" => {
                 ask.take("ATSTART");
                 let text = ask.pull(|s| matches!(s, Slot::Quote(_) | Slot::Written(_)));

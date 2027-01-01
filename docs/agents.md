@@ -231,6 +231,8 @@ veecut do cut_pauses pace=tight            # the same by name; veecut do --list 
 veecut do "long pauses lang ang tanggalin" # cut_pauses pace=calm, about 1.5 seconds or longer
 veecut do "cut less"                       # bring back short, quiet gaps without restoring words
 veecut do "full screen yung video"         # put the captions back on the recording
+veecut do "blur the names"                 # names on a screen recording; also links, emails, phone numbers
+veecut do hide_text text="Maria Santos, Order 1234"   # words as they are on the screen
 veecut do "blur the background" from=0:16 to=0:26    # inputs go with both
 ```
 

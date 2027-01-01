@@ -142,6 +142,10 @@ pub fn fcpxml(project: &Project, project_dir: &Path) -> Result<Handoff> {
     if project.canvas.backdrop.is_some() {
         writer.leave_all("background behind the picture");
     }
+    if project.hidden.is_some() {
+        // The other editor gets the recordings themselves.
+        writer.leave_all("cover over names, links and other text, which can be read there");
+    }
     let end = rate.frame(project.duration());
     if end == 0 {
         bail!("there is nothing in this edit to hand over yet");

@@ -261,6 +261,64 @@ use my b-roll | add_broll
 add some cutaways | add_broll
 lagyan ng b-roll | add_broll
 add drone.mp4 as b-roll | add_broll file=asset-3
+# Words in a screen recording, not a spot or a title
+blur the names | hide_text what=names
+i-blur yung mga pangalan | hide_text what=names
+hide people's names | hide_text what=names
+takpan ang mga pangalan | hide_text what=names
+censor all names on the screen | hide_text what=names
+blur the presenter's name | hide_text what=names
+hide the links | hide_text what=links
+hide the LinkedIn links | hide_text what=links
+i-blur yung mga link | hide_text what=links
+cover the URLs | hide_text what=links
+hide the usernames | hide_text what=handles
+blur the @names | hide_text what=handles
+itago mo ang mga username | hide_text what=handles
+hide the email addresses | hide_text what=emails
+takpan yung email | hide_text what=emails
+hide the phone numbers | hide_text what=numbers
+i-blur yung cellphone number | hide_text what=numbers
+hide "Maria Santos" | hide_text text=Maria Santos
+blur the name Maria Santos | hide_text text=Maria Santos
+hide Syra Velasco | hide_text text=Syra Velasco
+takpan yung "Order 1234" | hide_text text=Order 1234
+hide the words "Project Falcon" | hide_text text=Project Falcon
+hide Maria Santos and Syra Velasco | hide_text text=Maria Santos, Syra Velasco
+itago mo si Maria Santos at Syra Velasco | hide_text text=Maria Santos, Syra Velasco
+hide "Maria Santos" and "Syra Velasco" | hide_text text=Maria Santos, Syra Velasco
+show the names again | hide_text text=names what=nothing
+unblur the names | hide_text text=names what=nothing
+ipakita ulit yung mga pangalan | hide_text text=names what=nothing
+remove the blur from the names | hide_text text=names what=nothing
+show the links again | hide_text text=links what=nothing
+unblur the phone numbers | hide_text text=numbers what=nothing
+show the links | -
+Hide The Captions | remove_captions
+hide Angela | hide_text text=Angela
+hide MJ V and Angela | hide_text text=MJ V, Angela
+hide MJ V. | hide_text text=MJ V
+Hide Captions | remove_captions
+hide Frenzo Abad | hide_text text=Frenzo Abad
+hide Frenzo Abad and Syra Mark Velasco | hide_text text=Frenzo Abad, Syra Mark Velasco
+blur the names and add soft music | hide_text what=names ; add_music bed=pads
+blur this | -
+blur the left side from 4:00 to 4:20 | hide_this area=left from=240 to=260
+hide the comments from 3:00 to 3:20 | -
+hide the names from 1:00 to 2:00 | -
+hide the names at 0:08 | -
+hide "Maria Santos" for 4 seconds | -
+don't blur the names | -
+wag i-blur yung mga pangalan | -
+blur only the first name | -
+blur the name tag | -
+remove the name tag | remove what=name_tag
+make the names bigger | resize size=bigger what=name_tag
+hide Maria Santos and the comments | -
+hide all names except Maria Santos | -
+hide "names" | -
+show the names again from 0:04 to 0:07 | -
+
 blur the top right corner | hide_this area=top_right
 hide the bottom left | hide_this area=bottom_left
 blur the top left corner from 0:05 to 0:10 | hide_this area=top_left from=5 to=10

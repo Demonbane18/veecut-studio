@@ -115,6 +115,21 @@ fn requests_mean_what_people_say() {
 }
 
 #[test]
+fn a_presenters_name_can_be_an_added_title_or_name_tag() {
+    for add in ["add_title text=Maria Santos", "name_tag name=Maria Santos"] {
+        let mut desk = desk();
+        desk.keep(add);
+        let scene = desk.scene(0.0, &[]);
+        let steps = understand("blur the presenter's name", &scene);
+        assert!(!steps.iter().any(|step| step.action == "hide_text"));
+        assert_eq!(
+            written(&understand("blur all names on the screen", &scene)),
+            "hide_text what=names"
+        );
+    }
+}
+
+#[test]
 fn text_color_needs_one_kind_of_text() {
     let mut desk = desk();
     // The label a first cut puts on a fast stretch is not what "the text" means.

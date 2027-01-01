@@ -108,6 +108,10 @@ The 157 sticker pictures in `crates/veecut-engine/assets/stickers/` are the 3D s
 
 `crates/veecut-engine/assets/models/face_detection_yunet_2023mar.onnx` is YuNet by Shiqi Yu, Wei Wu, Hanyang Peng and others, MIT, copyright 2020 Shiqi Yu: the unmodified file of the [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/f12e12798e8314f7c074a6656816c048dcc95b7a/models/face_detection_yunet) at commit `f12e12798e8314f7c074a6656816c048dcc95b7a`, 232,589 bytes, SHA-256 `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4`. The license text is in `assets/models/LICENSE-yunet.txt`. VeeCut runs it in Rust; how the boxes are read from its output follows OpenCV's `FaceDetectorYN` (Apache-2.0).
 
+## First names
+
+`crates/veecut-engine/assets/names/first-names.txt` tells names on a screen recording from other words. It is the `propernames` list that comes with FreeBSD and macOS (`/usr/share/dict`), without names that are mostly other words, and with about 80 that are common in the Philippines.
+
 ## Cut-out model
 
 `veecut cutout` and blurring or removing a background use MODNet by Zhanghan Ke et al. ([github.com/ZHKKKe/MODNet](https://github.com/ZHKKKe/MODNet)), Apache-2.0, through the ONNX export [Xenova/modnet](https://huggingface.co/Xenova/modnet) (Apache-2.0 on its model card). VeeCut pins revision `fa2fa546052fba4c08921230a26cc69a333fca12`, file `onnx/model.onnx`, 25,888,640 bytes, SHA-256 `07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9`. The model is not bundled: it is downloaded on first use to `~/.veecut/models/` and checked against that size and hash.

@@ -1041,6 +1041,14 @@ fn layer(
     let (req, scale, focus) = clip_req(f, item, clip, t, size.0, size.1, pool)?;
     let scale = scale * zoom;
     let (mut alpha, content) = pool.fill_framed(&req, scale, focus, w, h, drawn)?;
+    if let Some(hidden) = &f.project.hidden
+        && let Some(asset) = f.project.asset(&clip.asset)
+    {
+        // Past the end of a recording its last frame stays.
+        let at = req.src_t.clamp(0.0, asset.duration.max(0.0));
+        let place = |r| decode::layer_rect(clip, (req.src_w, req.src_h), size, (scale, focus), r);
+        crate::hide::cover(hidden, asset, at, drawn, (w, h), place);
+    }
     // Before any colour work: the key colour was picked from the picture as shot.
     if let (Some(key), Some(content)) = (&clip.key, content) {
         grade_key::apply(drawn, w as usize, pixel_area(content, w, h), key);

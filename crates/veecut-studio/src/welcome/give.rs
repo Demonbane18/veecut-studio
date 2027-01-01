@@ -518,6 +518,7 @@ impl Studio {
         if kind.is_none_or(cut_by_speech) && !script {
             let paces = [
                 (None, "Auto"),
+                (Some(Pace::Calm), "Calm"),
                 (Some(Pace::Natural), "Natural"),
                 (Some(Pace::Tight), "Tight"),
             ];

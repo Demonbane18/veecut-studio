@@ -292,3 +292,21 @@ fn the_same_name_on_every_line_is_not_one_tall_bar() {
         );
     }
 }
+
+#[test]
+fn a_line_that_moves_twice_in_a_minute_is_covered_where_it_is() {
+    let wanted = Wanted::new(&["Maria Santos".into()], []);
+    let mut line = seen(0, 1800, 0.2);
+    line.path.extend([(600, 0, 144), (1200, 0, 288)]);
+    let page = Page {
+        fps: 30.0,
+        size: (1280, 720),
+        lines: vec![line],
+    };
+    let spots = spots(&page, &wanted);
+    for (t, y) in [(10.0, 0.21), (30.0, 0.41), (50.0, 0.61)] {
+        for other in [0.21, 0.41, 0.61] {
+            assert_eq!(covers(&spots, t, 0.3, other), other == y, "{t} {other}");
+        }
+    }
+}

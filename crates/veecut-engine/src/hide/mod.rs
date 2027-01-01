@@ -613,22 +613,9 @@ fn spots(page: &Page, wanted: &Wanted) -> Vec<Spot> {
                 };
                 rooms.push((from.saturating_sub(fade), from, room));
             }
-            // Three steps of a moving line together, for a third of the spots.
-            for steps in seen.path.chunks(3) {
-                let places = steps
-                    .iter()
-                    .map(|(_, x, y)| moved(place, (*x as f32 / w, *y as f32 / h)));
-                let after = seen
-                    .path
-                    .partition_point(|step| step.0 <= steps[steps.len() - 1].0);
-                let to = seen.path.get(after).map_or(seen.to, |step| step.0);
-                // The last place of them can be a long one.
-                let last = steps[steps.len() - 1].0;
-                let hull = places.clone().reduce(hull).expect("a chunk has steps");
-                if steps.len() > 1 {
-                    all.push((steps[0].0, last, hull));
-                }
-                all.push((last, to, places.last().expect("a chunk has steps")));
+            for (i, (from, x, y)) in seen.path.iter().enumerate() {
+                let to = seen.path.get(i + 1).map_or(seen.to, |step| step.0);
+                all.push((*from, to, moved(place, (*x as f32 / w, *y as f32 / h))));
             }
         }
     }

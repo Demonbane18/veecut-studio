@@ -1298,7 +1298,7 @@ fn step(project_dir: &Path, from: &Path, to: &Path, what: &str) -> Result<Projec
         Some(current) => Some(add_snapshot(to, current, &file)?),
         None => None,
     };
-    if let Err(error) = fs::rename(&snapshot, &file) {
+    if let Err(error) = fsutil::rename(&snapshot, &file) {
         if let Some(pushed) = &pushed {
             let _ = fs::remove_file(pushed);
         }

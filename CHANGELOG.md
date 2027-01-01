@@ -6,6 +6,8 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 - **Security:** OpenCode, also for a provider with a key, works only through VeeCut's own tools now when VeeCut starts it. It has no shell of its own unless you turn on Free hand, and settings named in your environment no longer change what it may do.
 - On Windows, edits with about 30 clips or more can be exported when `ffmpeg` on your PATH is a `.cmd` launcher. They failed with "The command line is too long."
+- On Windows, saving, undo, redo and an export over an earlier one wait up to two seconds while another program has the file open. They failed at once. Version 0.6.1 did this only for new files.
+- When the editor cannot save a change, it tries again by itself until it can. It used to wait for your next edit.
 
 ## [0.6.1](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.6.1) - 2026-12-30
 

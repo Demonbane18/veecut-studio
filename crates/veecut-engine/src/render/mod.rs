@@ -640,7 +640,7 @@ fn publish(tmp: TempPath, out: &Path, replace_existing: bool) -> Result<()> {
         }
     }
     let saved = if replace_existing {
-        fsutil::put_in_place(tmp, |tmp| tmp.persist(out))
+        fsutil::replace_with(tmp, out)
     } else {
         new_file(tmp, out)
     };

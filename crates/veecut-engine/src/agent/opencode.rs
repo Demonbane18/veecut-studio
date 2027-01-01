@@ -3,6 +3,7 @@
 //! the person chose a model it runs on a free one that keeps their text private. It also runs the
 //! providers of [`super::keys`], each with the person's own key.
 
+use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 
@@ -161,6 +162,10 @@ pub(super) fn comes_and_goes(id: &str) -> bool {
 /// hand it may also write files and run any command, and its config folder is one that no other run
 /// reads.
 ///
+/// The rules stand twice: for everything, and last for the one agent of OpenCode's that a run uses.
+/// What the person set for their own agents counts after the rules for everything, and its name is
+/// VeeCut's, so they have set nothing for it.
+///
 /// A provider with a key is the only one switched on in its run, so nothing goes to another one,
 /// and its key is in the environment of no other agent.
 fn env(kind: AgentKind, scope: &Scope) -> Vec<(&'static str, String)> {
@@ -211,6 +216,8 @@ fn env(kind: AgentKind, scope: &Scope) -> Vec<(&'static str, String)> {
         }
         _ => None,
     };
+    rules["default_agent"] = AGENT.into();
+    rules["agent"] = json!({ AGENT: { "mode": "primary", "permission": rules["permission"] } });
     let mut env = vec![
         ("OPENCODE_DISABLE_CLAUDE_CODE", "1".into()),
         ("OPENCODE_DISABLE_EXTERNAL_SKILLS", "1".into()),
@@ -226,21 +233,51 @@ fn env(kind: AgentKind, scope: &Scope) -> Vec<(&'static str, String)> {
 /// Keeps out settings that can start programs or send the requests somewhere else, with the key in
 /// them. `OPENCODE_DISABLE_PROJECT_CONFIG` skips the workspace's own `opencode.json` and
 /// `.opencode`, whose MCP servers and plugins would start with a workspace that came from someone
-/// else, and `OPENCODE_PURE` external plugins. `settings` takes the place of the person's global
-/// folder (`$XDG_CONFIG_HOME/opencode`: plugins, MCP servers, providers, AGENTS.md) and for the same
-/// reason is never in the workspace. The variables that name more settings are emptied, because
-/// OpenCode puts what they hold beside or above the rules. The data folder, where the sign-in lives,
-/// is untouched.
+/// else, and [`PURE`] external plugins. `settings` takes the place of the person's two folders
+/// (`$XDG_CONFIG_HOME/opencode` and `~/.opencode`: plugins, tools, MCP servers, providers, agents,
+/// AGENTS.md) and for the same reason is never in the workspace. OpenCode has no other way to leave
+/// out the second one than the variable its own tests use; a version without it still has the rules
+/// of [`env`]. [`left_out`] is the rest. The data folder, where the sign-in lives, is untouched.
 /// ponytail: custom providers defined only in the person's global config are not seen.
-fn apart(settings: &Path) -> [(&'static str, String); 6] {
+fn apart(settings: &Path) -> [(&'static str, String); 4] {
+    let settings = settings.to_string_lossy().into_owned();
     [
-        ("OPENCODE_CONFIG", String::new()),
-        ("OPENCODE_CONFIG_DIR", String::new()),
-        ("OPENCODE_PERMISSION", String::new()),
         ("OPENCODE_DISABLE_PROJECT_CONFIG", "1".into()),
-        ("OPENCODE_PURE", "1".into()),
-        ("XDG_CONFIG_HOME", settings.to_string_lossy().into_owned()),
+        (PURE, "1".into()),
+        ("OPENCODE_TEST_HOME", settings.clone()),
+        ("XDG_CONFIG_HOME", settings),
     ]
+}
+
+/// What OpenCode calls the agent of a run.
+const AGENT: &str = "veecut";
+const PURE: &str = "OPENCODE_PURE";
+
+/// The variables around VeeCut that OpenCode does not get when it starts with `env`: all of its own
+/// but those of the sign-in, the data and the program. Many name more settings, which count beside or
+/// above the rules, and every version brings new ones. Empty for another agent and for a command the
+/// person wrote.
+pub(super) fn left_out(env: &[(&'static str, String)]) -> Vec<OsString> {
+    if !env.iter().any(|(name, _)| *name == PURE) {
+        return Vec::new();
+    }
+    std::env::vars_os()
+        .map(|(name, _)| name)
+        .filter(|name| is_setting(&name.to_string_lossy()))
+        .collect()
+}
+
+fn is_setting(name: &str) -> bool {
+    const KEPT: [&str; 5] = [
+        "OPENCODE_API_KEY",
+        "OPENCODE_AUTH_CONTENT",
+        "OPENCODE_BIN_PATH",
+        "OPENCODE_CONSOLE_TOKEN",
+        "OPENCODE_DB",
+    ];
+    // Windows does not tell capitals from small letters here.
+    let name = name.to_ascii_uppercase();
+    name.starts_with("OPENCODE_") && !KEPT.contains(&name.as_str())
 }
 
 /// Whether the model a run would use is on offer.
@@ -567,22 +604,41 @@ mod tests {
             config["skills"]["paths"],
             serde_json::json!([root.join(".agents/skills").join("veecut")])
         );
-        // Settings in the workspace, wherever they are, could start a program, and so could those the
-        // environment names.
+        // What the person allowed their own agents comes after the rules for everything.
+        let agent = config["default_agent"].as_str().unwrap();
+        assert!(!["build", "plan", "general"].contains(&agent));
+        assert_eq!(&config["agent"][agent]["permission"], rules);
+        // Settings in the workspace, wherever they are, could start a program, and so could those in
+        // the home folder.
         assert_eq!(get("OPENCODE_DISABLE_PROJECT_CONFIG"), "1");
-        for name in [
-            "OPENCODE_CONFIG",
-            "OPENCODE_CONFIG_DIR",
-            "OPENCODE_PERMISSION",
-        ] {
-            assert_eq!(get(name), "", "{name}");
+        for home in ["XDG_CONFIG_HOME", "OPENCODE_TEST_HOME"] {
+            assert!(!Path::new(get(home)).starts_with(root));
+            assert_eq!(Path::new(get(home)), own_folder());
         }
-        assert!(!Path::new(get("XDG_CONFIG_HOME")).starts_with(root));
         // 1.x says that a free allowance is used up only in this log.
         assert_eq!(
             (get("OPENCODE_PRINT_LOGS"), get("OPENCODE_LOG_LEVEL")),
             ("1", "ERROR")
         );
+    }
+
+    #[test]
+    fn a_run_gets_no_settings_from_the_environment_but_keeps_the_sign_in() {
+        for name in [
+            "OPENCODE_CONFIG",
+            "OPENCODE_CONFIG_DIR",
+            "opencode_permission",
+            "OPENCODE_CONFIG_PROJECT_DISABLE",
+            "OPENCODE_TEST_MANAGED_CONFIG_DIR",
+            "OPENCODE_ONE_OF_NEXT_YEAR",
+        ] {
+            assert!(is_setting(name), "{name}");
+        }
+        for name in ["OPENCODE_API_KEY", "OPENCODE_DB", "OPENAI_API_KEY", "PATH"] {
+            assert!(!is_setting(name), "{name}");
+        }
+        // Another agent, or a command the person wrote, keeps everything.
+        assert!(left_out(&[("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1".into())]).is_empty());
     }
 
     #[test]
@@ -616,6 +672,7 @@ mod tests {
             (&rules["*"], &rules["read"]["*.env"]),
             (&"deny".into(), &"deny".into())
         );
+        assert_eq!(&config["agent"][AGENT]["permission"], rules);
         assert!(!Path::new(get("XDG_CONFIG_HOME")).starts_with(root));
     }
 

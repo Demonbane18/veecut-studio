@@ -701,7 +701,7 @@ pub fn run(
             AgentKind::OpenCode | AgentKind::Key(_) | AgentKind::Grok | AgentKind::Qwen
         )
     {
-        prompt.push_str("Read AGENTS.md in this folder first and follow it. You have no shell: where it or a skill names a `veecut` command, call VeeCut's tool for it.\n");
+        prompt.push_str("Read AGENTS.md in this folder first and follow it. You have no shell: where it or a skill names a `veecut` command, call VeeCut's tool for it. `veecut rules add` is `note` with rule=true. Where no tool does it, give the user the command to run.\n");
     }
     if !prompt.is_empty() {
         prompt.push('\n');

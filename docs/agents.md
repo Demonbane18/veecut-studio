@@ -207,7 +207,7 @@ Omit `effort` to use the agent's default. When one of OpenCode's free models tha
 These runs keep the workspace's instructions and skills and leave out unrelated user context where each CLI supports it. Existing OAuth sign-ins stay intact; VeeCut does not rewrite global agent settings.
 
 - Claude and Codex skip user settings and config and get VeeCut's MCP server explicitly; Codex omits the global skill catalog.
-- OpenCode gets VeeCut's MCP server and the workspace's own skills, and no other settings, neither yours nor the workspace's. Its sign-in data is untouched.
+- OpenCode gets VeeCut's MCP server and the workspace's own skills, and no other settings: not the workspace's, and not yours in `~/.config/opencode`, `~/.opencode` or `OPENCODE_*` variables. Its sign-in data is untouched.
 - Model and provider defaults you set in those agents may not apply.
 - Antigravity keeps global settings and gets `command(veecut)` allowed for that run only.
 - Grok Build and Qwen Code keep their own settings, except that they cannot run commands, search or change files by themselves.

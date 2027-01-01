@@ -206,6 +206,9 @@ pub(super) fn launch(
         env,
     } = *spawn;
     let mut command = agent_command(program, args);
+    for name in super::opencode::left_out(env) {
+        command.env_remove(name);
+    }
     command
         .current_dir(root)
         // OpenCode takes its project folder from PWD, which the child would otherwise inherit

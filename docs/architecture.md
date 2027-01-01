@@ -1802,9 +1802,11 @@ The editor, the CLI and agents write the same files, so every save follows these
   error fails at once.
 - **A project that another program has open.** Windows then refuses to replace it with "access denied"
   (5), as it does for a file the person may not change; `fsutil::in_use` tells them apart. That program
-  may be writing, so save, edit, undo and redo never wait between reading the file and replacing it:
+  may be writing, so save, undo and redo never wait between reading the file and replacing it:
   `fsutil::when_free` does all of it again, for two seconds at most. What the other one wrote is then a
-  `Conflict`, or the step to go back to. `write_atomic` does not wait for it, because most of what it
+  `Conflict`, or the step to go back to. `edit_project` runs its closure once, on the file as it is when
+  it can be read, so an edit that changes nothing does not wait. Its save compares the file again after
+  every wait, and another version is a `Conflict`. `write_atomic` does not wait, because most of what it
   writes was made from what it replaces. An export over an earlier one does (`replace_with`). Studio
   saves on its window's thread, so its autosave asks `in_use` first, and tries again every two seconds
   until the change is saved.

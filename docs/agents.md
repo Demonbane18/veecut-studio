@@ -50,7 +50,7 @@ For a provider that is not in the list, sign in to it in OpenCode itself with `o
 
 It gets your note, the project's text and timing, and any frame it looks at. These go to the company that runs its model. Your video files stay on your computer.
 
-It may change the project through VeeCut, and you can undo that. What else it can do depends on the agent:
+It may change the project through VeeCut, and you can undo that. When you ask for something in every video from now on, it also writes that to your `my-style.toml` or `my-rules.md`. Undo does not take that back; change it in those files. What else it can do depends on the agent:
 
 - Claude Code, Codex, OpenCode, Grok Build and Qwen Code, when VeeCut starts them, can change nothing else. The same goes for a provider with a key. They can read files in your workspace. Codex and Grok Build can read others on your computer too.
 - Antigravity, Gemini CLI, Hermes, oh-my-pi and any other agent have tools of their own and follow the rules you set in them.

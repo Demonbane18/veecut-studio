@@ -1647,6 +1647,10 @@ mod tests {
                 "captions.size",
             ),
             (json!({"key": "pace"}), "both key and value"),
+            (
+                json!({"key": "language", "value": "Taglish"}),
+                "tl for Tagalog and Taglish",
+            ),
         ] {
             let error = format!("{:#}", style(args).err().unwrap());
             assert!(error.contains(says), "{error}");

@@ -220,21 +220,26 @@ impl Style {
         let style = table
             .try_into::<Style>()
             .map_err(|e| e.message().to_owned());
-        // A size or place outside the picture would quietly become the nearest one inside.
-        let fits = |c: &CaptionPrefs| match key {
-            "captions.size" => !matches!(c.size, Size::Exact(f) if f != c.size.fraction()),
-            "captions.position" => {
+        // A size or place outside the picture would quietly become the nearest one inside, and no
+        // recording could be listened to in a language that is none.
+        let fits = |style: &Style| match (key, &style.captions) {
+            ("language", _) => {
+                style.language == "auto" || crate::transcribe::hears(&style.language)
+            }
+            ("captions.size", c) => !matches!(c.size, Size::Exact(f) if f != c.size.fraction()),
+            ("captions.position", c) => {
                 !matches!(c.position, Placement::Exact(f) if f != c.position.fraction())
             }
-            "captions.font" => Graphics::new().has_font(&c.font),
+            ("captions.font", c) => Graphics::new().has_font(&c.font),
             _ => true,
         };
         let why = match style {
-            Ok(style) if fits(&style.captions) => return style.save(path),
+            Ok(style) if fits(&style) => return style.save(path),
             Ok(_) => String::new(),
             Err(why) => why,
         };
         let choices = match key {
+            "language" => "auto, or a code such as en, or tl for Tagalog and Taglish",
             "captions.size" => "small, medium, large or a part of the height, from 0.01 to 0.2",
             "captions.position" => {
                 "upper, middle, lower or a part of the height, from 0.05 (top) to 0.95"

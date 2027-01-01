@@ -624,12 +624,13 @@ fn sweep(dir: &Path) {
 /// An export can take an hour, so one that cannot get its name, as on Windows while a player has
 /// the earlier one open, is kept beside it, and the error says where.
 fn publish(tmp: TempPath, out: &Path, replace_existing: bool) -> Result<()> {
-    // Windows flushes only through a handle with write access.
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(&tmp)
-        .and_then(|f| f.sync_all())
-        .with_context(|| format!("flushing {}", tmp.display()))?;
+    // Windows flushes only through a handle with write access, which a program that has just opened
+    // the new file can refuse.
+    let flush = || {
+        let file = std::fs::OpenOptions::new().write(true).open(&tmp)?;
+        file.sync_all()
+    };
+    fsutil::once_free(flush).with_context(|| format!("flushing {}", tmp.display()))?;
     if replace_existing && let Ok(metadata) = std::fs::metadata(out) {
         std::fs::set_permissions(&tmp, metadata.permissions())?;
     } else {
@@ -1539,6 +1540,31 @@ mod smoke {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         publish(encoded(b"explicit replacement"), &out, true).unwrap();
         assert_eq!(std::fs::read(out).unwrap(), b"explicit replacement");
+    }
+
+    /// A virus scanner that opens the new file lets nobody write to it, and the flush needs that. The
+    /// earlier export is open in a player that lets nobody replace it.
+    #[cfg(windows)]
+    #[test]
+    fn an_export_waits_for_programs_that_hold_it_or_the_earlier_one() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("edit-final.mp4");
+        std::fs::write(&out, b"earlier").unwrap();
+        let held = |path: &Path, share: u32| {
+            let mut options = std::fs::OpenOptions::new();
+            let file = options.read(true).share_mode(share).open(path).unwrap();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                drop(file);
+            })
+        };
+        let new = encoded_in(dir.path(), b"new");
+        let programs = [held(&new, 1), held(&out, 3)];
+        publish(new, &out, true).unwrap();
+        programs.map(|program| program.join().unwrap());
+        assert_eq!(std::fs::read(&out).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

@@ -380,7 +380,9 @@ impl PreviewMix { pub fn commands(self, dir: &Path) -> Result<Vec<Command>>; }
 // The voice and the ducked music reach the side-chain compressor in fixed 1,024-sample frames
 // (`asetnsamples`); fed whatever frames the threads delivered, ducked mixes differed run to run.
 // One run opens at most 100 files and its clips take at most 28,000 characters, so hundreds of clips
-// mix under macOS's 256 open files and Windows' 32,767-character commands. Longer edits first sum the
+// mix under macOS's 256 open files and Windows' 32,767-character commands. Where ffmpeg is a batch
+// file, such as a package manager's launcher, cmd.exe ends a command at 8,191 characters, and the
+// whole command of a run stays below that. Longer edits first sum the
 // most crowded `Bus` in batches, each into a float file that the last run mixes
 // like any clip. Clips start and end on whole samples, and a test holds a batched mix to within one
 // 16-bit step of a single run.

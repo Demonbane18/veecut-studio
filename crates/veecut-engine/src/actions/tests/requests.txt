@@ -8,7 +8,18 @@ remove silence | cut_pauses
 remove the silences please | cut_pauses
 can you get rid of the dead air? | cut_pauses
 take out all the awkward pauses | cut_pauses
-delete long pauses | cut_pauses
+delete long pauses | cut_pauses pace=calm
+only cut the long pauses | cut_pauses pace=calm
+long pauses only | cut_pauses pace=calm
+long pauses lang ang tanggalin | cut_pauses pace=calm
+yung mahahabang pause lang | cut_pauses pace=calm
+tanggalin yung mga mahabang katahimikan | cut_pauses pace=calm
+remove only the long silences | cut_pauses pace=calm
+cut the long gaps | cut_pauses pace=calm
+don't cut the long pauses | -
+remove the long pauses but keep the short ones at the end | -
+cut this long pause | -
+cut the long pauses at 0:08 | -
 cut the puases | cut_pauses
 remove the silent parts | cut_pauses
 trim the gaps | cut_pauses
@@ -69,6 +80,16 @@ make it 1 minute and 30 seconds | make_shorter length=90
 
 # Captions
 add captions | add_captions
+the video already has captions | remove_captions
+my video already has subtitles | remove_captions
+may captions na yung video | remove_captions
+may subtitles na ang video | remove_captions
+doble yung captions | remove_captions
+doble ang subtitles | remove_captions
+captions are doubled | remove_captions
+the subtitles are doubled | remove_captions
+are the captions doubled? | -
+don't remove the doubled captions | -
 add subtitles | add_captions
 captions please | add_captions
 put captions on it | add_captions
@@ -107,6 +128,11 @@ pink handwritten captions | caption_style color=#FF6FB5 style=handwritten
 make the captions yellow | caption_style color=#FFE100
 make captions white | caption_style color=#FFFFFF
 gawing dilaw ang captions | caption_style color=#FFE100
+gawing puti at dilaw yung text | caption_style style=white_yellow
+gawing dilaw yung text | caption_style color=#FFE100
+gawing puti at dilaw ang captions | caption_style style=white_yellow
+make the text yellow | caption_style color=#FFE100
+make the text louder | -
 change caption color to pink | caption_style color=#FF6FB5
 make the captions bigger | caption_size size=bigger
 bigger captions | caption_size size=bigger
@@ -178,6 +204,11 @@ add my name Juan dela Cruz | name_tag name=Juan dela Cruz
 put a lower third that says Ana Reyes | name_tag name=Ana Reyes
 lagyan ng name tag na "Ana Reyes" | name_tag name=Ana Reyes
 add an end card | end_card
+lagyan ng ending na Salamat sa panonood | end_card text=Salamat sa panonood
+add an ending that says Salamat sa panonood | end_card text=Salamat sa panonood
+add an ending that reads See you tomorrow! | end_card text=See you tomorrow!
+lagyan mo ng ending na "Salamat po!" | end_card text=Salamat po!
+cut the ending that says Salamat sa panonood | -
 add an end screen "Follow for part 2" | end_card text=Follow for part 2
 put "Follow me" at the end | end_card text=Follow me
 lagyan ng outro | end_card
@@ -186,6 +217,14 @@ lagyan ng outro | end_card
 add music | add_music
 add some background music | add_music
 add chill music | add_music bed=pads
+add upbeat music but don't cover his voice | add_music bed=beat
+add music but keep my voice clear | add_music
+add music but don't cover her voice | add_music
+add music but don't drown out my voice | add_music
+lagyan ng soft music sa likod | add_music bed=pads
+lagyan ng background music na mahina | add_music ; volume change=quieter of=music
+add music but don't cover the title | -
+add music but cover his voice | -
 add chill music that gets quieter when I talk | add_music bed=pads
 add chill music, quieter while I talk | add_music bed=pads
 steady the shaky shots | steady
@@ -207,6 +246,9 @@ add whooshes | add_sounds
 
 # Picture
 put this picture here | picture_here file=asset-2
+find another picture at 0:08 | -
+palitan mo yung picture sa 0:08 | -
+find another picture | -
 add earth.jpg | picture_here file=asset-2
 show earth.jpg on the left | picture_here file=asset-2 side=left
 put earth.jpg on the right when I say long pauses | picture_here file=asset-2 phrase=long pauses side=right
@@ -275,10 +317,31 @@ speed up from 20s to the end | speed_up from=20 to=27.867
 speed up the part where he says long pauses | speed_up phrase=long pauses
 speed up the first 3 seconds | speed_up from=0 to=3
 speed up the silence | speed_silence
+speed up the long pauses | speed_silence
+speed up the boring parts | speed_silence
+fast forward the boring parts | speed_silence
+bilisan yung walang nagsasalita | speed_silence
+bilisan mo ang walang nagsasalita | speed_silence
+speed up the parts where nobody talks | speed_silence
+cut the boring parts | -
+speed up the parts where he talks | -
 fast forward the quiet parts | speed_silence
 speed up the waiting parts | speed_silence
 
 # Shape
+make the screen bigger | fill_frame
+make the screen fill the whole frame | fill_frame
+full screen yung video | fill_frame
+fullscreen | fill_frame
+edge to edge | fill_frame
+fill the frame | fill_frame
+sagarin sa screen | fill_frame
+make the video full screen | fill_frame
+gawing fullscreen yung video | fill_frame
+fill the whole screen | fill_frame
+don't fill the frame | -
+make the screen bigger at 0:08 | -
+make the screen smaller | -
 make it square | change_shape shape=1:1
 make it 1:1 | change_shape shape=1:1
 make it 9:16 | change_shape shape=9:16
@@ -369,6 +432,13 @@ match the cuts to the music | cut_to_beat
 make the cuts hit the beat | cut_to_beat
 isabay mo yung cuts sa beat | cut_to_beat
 isabay sa tugtog ang mga cut | cut_to_beat
+add chapters | -
+lagyan ng chapters | -
+add YouTube chapters | -
+add chapter markers | -
+lagyan mo ng YouTube chapters | -
+add chapters every 30 seconds | -
+remove chapter markers | -
 mark the beats | beat_marks
 show the beats on the timeline | beat_marks
 lagyan ng beat markers | beat_marks
@@ -499,6 +569,14 @@ make the music louder | volume change=louder of=music
 the music is too loud | volume change=quieter of=music
 turn the music down a little | volume change=quieter of=music strength=soft
 make my voice louder | volume change=louder of=voice
+make me louder | volume change=louder of=voice
+make him louder | volume change=louder of=voice
+make her louder | volume change=louder of=voice
+lakasan mo siya | volume change=louder of=voice
+palakasin mo siya | volume change=louder of=voice
+make them louder | volume change=louder of=voice
+make her music louder | volume change=louder of=music
+make the screen louder | -
 turn up the volume | volume change=louder
 make the sound effects quieter | volume change=quieter of=sounds
 hinaan ang music | volume change=quieter of=music
@@ -799,7 +877,20 @@ too many transitions | -
 remove the jump cuts | -
 too many jump cuts | -
 ang daming jump cut | -
-too many cuts | -
+too many cuts | bring_back_pauses
+cut less | bring_back_pauses
+huwag masyadong i-cut | bring_back_pauses
+wag masyado putol-putol | bring_back_pauses
+bring back the pauses | bring_back_pauses
+ibalik yung mga pause | bring_back_pauses
+restore the short pauses | bring_back_pauses
+fewer cuts please | bring_back_pauses
+ibalik mo ang mga pause | bring_back_pauses
+cut less than 2 seconds | -
+cut less music | -
+don't bring back the pauses | -
+bring back the long pauses | -
+bring back the mistakes | -
 add jump cuts | cut_pauses pace=tight
 too many pauses | cut_pauses
 ang daming pauses | cut_pauses

@@ -102,6 +102,14 @@ const FADE: &[&str] = &["fade", "fades", "fade-in", "fade-out"];
 /// What people ask for that no action does.
 const GAPS: &[Gap] = &[
     Gap {
+        words: &[
+            &["find another", "palitan"],
+            &["picture", "photo", "image", "litrato"],
+        ],
+        why: "VeeCut can add a picture, but it can't replace this one with a different search result.",
+        ..NOTHING
+    },
+    Gap {
         words: &[FADE, MUSIC],
         why: "Music fades out at the end by itself.",
         ..NOTHING
@@ -338,6 +346,8 @@ const PICKED: &[(&str, Open)] = &[
 
 /// Actions that take something out, or change all of the video. Nobody is led to one by a guess.
 const WIDE: &[&str] = &[
+    "bring_back_pauses",
+    "fill_frame",
     "cut_part",
     "cut_phrase",
     "cut_faster",
@@ -492,10 +502,11 @@ fn wrong(text: &str, words: &[Lexeme], asked: &BTreeSet<String>, scene: &Scene) 
     // "Move the text down" with both on the picture
     let placed = has(&["HIGHER", "LOWERPLACE", "OFFFACE", "MIDDLE", "MOVE"])
         || slots.iter().any(|slot| matches!(slot, Slot::Area(_)));
+    let colored = has(&["FIRSTLOOK"]) || slots.iter().any(|s| matches!(s, Slot::Color(_)));
     if has(&["TEXT"])
-        && placed
+        && (placed || colored)
         && super::captions::shown(scene.project)
-        && super::text::written(scene.project).next().is_some()
+        && super::text::meant(scene.project).next().is_some()
     {
         let say = ["captions", "title"].map(|what| text.replacen("text", what, 1));
         let why = "There are captions and a title. Say which.";

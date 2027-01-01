@@ -2,6 +2,15 @@
 
 What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## Unreleased
+
+- A recording that has captions in its picture already, as some recorders and other editors add, no longer gets a second set over them. VeeCut says so, and a screen recording then stays full size. "Add captions" still adds them.
+- "Cut less", "too many cuts" or "ibalik yung mga pause" brings back the short pauses of a first cut. Mistakes stay out.
+- "Only cut the long pauses" and "long pauses lang ang tanggalin" do that now. The second one cut the short pauses too.
+- A calm pace, which cuts only pauses of 1.5 seconds and more. Choose it for one edit, or with `veecut style set pace calm` for all.
+- "Make the screen bigger", "edge to edge" and "full screen yung video" show a screen recording full size, with the captions over it.
+- VeeCut understands more requests without an agent, such as "lagyan ng soft music sa likod", "make him louder", "lagyan ng ending na Salamat sa panonood" and "gawing puti at dilaw yung text".
+
 ## [0.6.2](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.6.2) - 2027-01-01
 
 Please update if you use OpenCode or pay a model provider with a key: this closes a security hole that every earlier version has. Edits you made before open and look the same.

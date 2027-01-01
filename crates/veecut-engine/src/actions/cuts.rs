@@ -4,11 +4,12 @@ use anyhow::{Result, bail};
 
 use super::said::{Said, clocks};
 use super::timemap::{Change, Span, merged, moved};
-use super::{Edit, Report, clock, length_change, nothing, quote, seconds};
+use super::{Edit, Report, clock, length_change, loudness, nothing, quote, seconds, timemap};
 use crate::analyze::{self, CutPlan, CutReason, CutSettings};
 use crate::ops::{self, Op};
 use crate::project::{Anim, AssetKind, AssetRole, Clip, Item, Project, TextPreset, VideoKind};
-use crate::recipes::{count, speed_label, speed_place};
+use crate::recipes::{SPEED_LABEL, count, speed_label, speed_place};
+use crate::style::LONG_PAUSE;
 use crate::transcript::TranscriptWord;
 
 /// A cut that saves less than this is a splice for nothing, and running the action again would
@@ -64,27 +65,165 @@ pub(super) fn pauses(edit: &mut Edit) -> Result<Report> {
     let mut cuts = Vec::new();
     // A first draft has lost its long pauses already, so "cut the pauses" then means the short ones.
     for pace in [edit.values.choice("pace"), "tight"] {
-        let plan = edit.plan(
-            &said,
-            &CutSettings {
-                remove_fillers: false,
-                remove_retakes: false,
-                ..settings(kind, pace == "tight")
-            },
-        );
+        let mut settings = CutSettings {
+            remove_fillers: false,
+            remove_retakes: false,
+            ..settings(kind, pace == "tight")
+        };
+        if pace == "calm" {
+            settings.min_silence = LONG_PAUSE;
+        }
+        let plan = edit.plan(&said, &settings);
         cuts = silences(&plan, &said, &edit.p);
+        if pace == "calm" {
+            // The planner can trim digital silence and the two ends below min_silence.
+            // Count the breath it leaves on either side as part of the pause.
+            let words = &said.words.words;
+            cuts.retain(|&(a, b)| {
+                let next = words.partition_point(|w| w.start < a);
+                let from = words[..next].last().map_or(0.0, |w| w.end);
+                let to = words.get(next).map_or(said.words.duration, |w| w.start);
+                to - from >= LONG_PAUSE && b - a >= LONG_PAUSE - 0.35
+            });
+            break;
+        }
         if !cuts.is_empty() || asked.is_some() {
             break;
         }
     }
     if cuts.is_empty() {
-        return nothing("There are no pauses left to cut.");
+        return nothing(if asked == Some("calm") {
+            "There are no long pauses left to cut."
+        } else {
+            "There are no pauses left to cut."
+        });
     }
     let n = cuts.len();
     let spans = merged(cuts);
     edit.reshape(&spans, true)?;
     edit.look_at = spans.first().map(|s| moved(&spans, s.from) - 1.0);
     Ok((format!("Cut {}", count(n, "pause")), None))
+}
+
+/// Only gaps that are quiet in the original recording, with no part of a word in them.
+pub(super) fn bring_back_pauses(edit: &mut Edit) -> Result<Report> {
+    let dir = edit.scene.dir();
+    let saved = crate::recipes::heard(dir, &edit.p)?;
+    let mut quiet = std::collections::HashMap::new();
+    let mut trims = Vec::new();
+    let mut join = Vec::new();
+    for (i, pair) in edit.p.main().items.windows(2).enumerate() {
+        let (left, right) = (&pair[0], &pair[1]);
+        let (Some(a), Some(b)) = (left.clip(), right.clip()) else {
+            continue;
+        };
+        let (from, to) = (a.src_out(left.duration), b.src_in);
+        let gap = to - from;
+        if a.asset != b.asset
+            || a.speed != 1.0
+            || b.speed != 1.0
+            || gap <= 1e-6
+            || gap >= LONG_PAUSE - 1e-6
+            || b.transition.is_some()
+        {
+            continue;
+        }
+        let mut words = edit.transcripts.iter().map(|(_, t)| t).chain(&saved);
+        let Some(heard) = words.find(|t| t.asset == a.asset) else {
+            continue;
+        };
+        if heard
+            .words
+            .iter()
+            .take_while(|w| w.start < to)
+            .any(|w| w.end > from)
+        {
+            continue;
+        }
+        let Some(asset) = edit.p.asset(&a.asset).filter(|a| a.has_audio) else {
+            continue;
+        };
+        let runs = match quiet.entry(&a.asset) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let levels = loudness::of(dir, &edit.p, asset)?;
+                let threshold = analyze::quiet_threshold(&levels, loudness::RATE);
+                entry.insert(analyze::silences(&levels, loudness::RATE, threshold, 0.0))
+            }
+        };
+        let next = runs.partition_point(|&(_, end)| end < to);
+        if runs.get(next).is_none_or(|&(start, _)| start > from) {
+            continue;
+        }
+        edit.look_at.get_or_insert(left.end() - 1.0);
+        trims.push(Op::Trim {
+            item: left.id.clone(),
+            start: None,
+            end: Some(left.end() + gap),
+        });
+        join.push(i + 1);
+    }
+    if trims.is_empty() {
+        return nothing("There are no short pauses to bring back.");
+    }
+    // Pull the edges out first: Trim moves the other tracks, captions and markers with them.
+    ops::apply_all(&mut edit.p, &trims)?;
+    let mut items: Vec<Item> = Vec::new();
+    let mut join = join.into_iter().peekable();
+    for (i, item) in edit.p.main().items.iter().enumerate() {
+        if join.next_if_eq(&i).is_some()
+            && let Some(left) = items.last_mut()
+            && joined(left, item)
+        {
+            continue;
+        }
+        items.push(item.clone());
+    }
+    if items.len() < edit.p.main().items.len() {
+        ops::apply(&mut edit.p, &timemap::set_items(0, &items)?)?;
+    }
+    Ok((
+        format!("Brought back {}", count(trims.len(), "pause")),
+        Some(format!("Now {}", clock(edit.length()))),
+    ))
+}
+
+/// Where the picture or sound changes at the join, keep both clips playing through it.
+fn joined(left: &mut Item, right: &Item) -> bool {
+    if left.motion != right.motion
+        || left.motion.as_ref().is_some_and(|m| m.keys.len() > 1)
+        || left.effects != right.effects
+        || left.blend != right.blend
+        || left.group != right.group
+    {
+        return false;
+    }
+    let by = left.duration;
+    let (Some(a), Some(b)) = (left.clip_mut(), right.clip()) else {
+        return false;
+    };
+    let mut tail = b.clone();
+    let zooms = std::mem::take(&mut tail.zooms);
+    tail.src_in = a.src_in;
+    if tail.ken_burns.is_some()
+        || tail.anim.is_some()
+        || tail.mask.is_some()
+        || tail.fade_in != 0.0
+        || tail.fade_out != 0.0
+    {
+        return false;
+    }
+    let first = std::mem::take(&mut a.zooms);
+    let same = *a == tail;
+    a.zooms = first;
+    if same {
+        a.zooms.extend(zooms.into_iter().map(|mut zoom| {
+            zoom.at += by;
+            zoom
+        }));
+        left.duration += right.duration;
+    }
+    same
 }
 
 /// Repeated takes, false starts, stutters and ums: the clear ones and the ones to ask about.
@@ -402,7 +541,7 @@ pub(super) fn speed_silence(edit: &mut Edit) -> Result<Report> {
         let done = ops::apply(
             &mut edit.p,
             &Op::AddText {
-                text: format!("{by}× SPEED"),
+                text: format!("{by}{SPEED_LABEL}"),
                 start,
                 duration: (span.to - span.from) / by,
                 preset: TextPreset::Label,

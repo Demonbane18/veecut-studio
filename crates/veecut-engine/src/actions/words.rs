@@ -74,9 +74,9 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "too much silence", "too much dead air", "too much dead space", "too much waiting",
         "pause", "silence", "silent part", "silent bit", "silent moment", "quiet part", "quiet bit",
         "quiet moment", "dead air", "dead space", "dead spot", "gap", "awkward pause",
-        "awkward silence", "long pause", "long silence", "empty part", "blank part",
+        "awkward silence", "empty part", "blank part",
         "patay na oras", "patay na hangin", "tahimik", "tahimik na parte", "tahimik na part",
-        "katahimikan", "mahabang pause", "mahahabang pause", "long gap", "mahabang tahimik",
+        "katahimikan",
         "awkward gap", "breathing room", "waiting part", "waiting", "loading part",
         "loading screen", "patlang", "patlang na walang nagsasalita", "part na walang nagsasalita",
         "empty space", "mga hinto", "hinto", "mga hinto ko", "mga tigil ko",
@@ -91,6 +91,16 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "kapag walang nagsasalita", "kung saan walang nagsasalita", "pag tahimik", "kapag tahimik",
         "part na hindi ako nagsasalita", "part na di ako nagsasalita",
         "pag hindi ako nagsasalita", "pag di ako nagsasalita",
+    ]),
+    ("CUTLESS", &[
+        "cut less", "fewer cuts", "too many cuts", "less cuts", "bring back the pauses",
+        "restore the pauses", "restore the short pauses", "ibalik yung mga pause",
+        "ibalik ang mga pause", "ibalik yung pause", "huwag masyadong i cut",
+        "wag masyadong i cut", "wag masyado putol putol", "huwag masyado putol putol",
+    ]),
+    ("LONGPAUSE", &[
+        "long pause", "long silence", "long gap", "mahabang pause", "mahahabang pause",
+        "mahabang tahimik", "mahabang katahimikan", "mahahabang katahimikan",
     ]),
     ("TIGHT", &[
         "tight", "tighter", "tighten", "tighten up", "snappy", "snappier", "fast paced",
@@ -114,6 +124,13 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "um", "ums", "umm", "umms", "uhm", "uhms", "uh", "uhs", "uhh", "ah", "ahs", "ahh", "ahhs",
         "erm", "filler", "filler word", "stutter", "um and uh", "ums and uhs", "ums and ahs",
         "uhs and ums",
+    ]),
+    ("DOUBLED", &[
+        "video already has captions", "video already has subtitles",
+        "may captions na yung video", "may subtitles na yung video",
+        "may captions na ang video", "may subtitles na ang video",
+        "doble yung captions", "doble ang captions", "doble yung subtitles", "doble ang subtitles",
+        "captions are doubled", "subtitles are doubled",
     ]),
     ("CAPTION", &[
         "caption", "subtitle", "sub", "caption it", "closed caption", "auto caption",
@@ -163,6 +180,7 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     // Only the captions have these.
     ("FIRSTLOOK", &[
         "white and yellow", "yellow and white", "default style", "default look", "original style",
+        "puti at dilaw", "dilaw at puti",
         "usual style",
     ]),
     ("HYPE", &["hype", "hyped", "neon green", "lime green"]),
@@ -199,6 +217,10 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "happy", "energetic", "lively", "fun", "party", "cheerful", "funky", "groovy", "masaya",
         "masayang",
     ]),
+    ("DROWN", &[
+        "cover my voice", "cover his voice", "cover her voice", "cover the voice",
+        "drown out my voice", "drown out his voice", "drown out her voice", "drown out the voice",
+    ]),
     ("DUCK", &[
         "under my voice", "under the voice", "behind my voice", "ducked", "duck",
         "quieter when i talk", "quiet when i talk", "lower when i talk", "low when i talk",
@@ -214,7 +236,7 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ("UNDER", &[
         "underneath", "behind it", "behind the whole thing", "behind the video",
         "behind the whole video", "under it", "under the video", "under the whole video",
-        "under everything", "in the back",
+        "under everything", "in the back", "sa likod",
     ]),
     ("TALKING", &[
         "while i talk", "when i talk", "as i talk", "while i'm talking", "while im talking",
@@ -349,6 +371,7 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ]),
     // A moment drawn out. The whole video can only be slower.
     ("SLOWMO", &["slow motion", "slow mo", "slowmo", "in slow motion", "in slow mo"]),
+    ("WAITING", &["boring part", "boring part where nothing is said", "walang nagsasalita"]),
     ("FAST", &[
         "speed the video up", "speed the whole video up", "speed the whole thing up",
         "speed everything up",
@@ -412,6 +435,11 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "side", "border", "gilid", "mga gilid", "sa gilid", "space on the side", "empty side",
         "bakante sa gilid", "bakante", "empty space on the side", "both sides", "both side",
         "magkabilang gilid", "sa magkabilang gilid",
+    ]),
+    ("FILLFRAME", &[
+        "screen bigger", "screen larger", "screen fill the whole frame", "screen fill the frame",
+        "fill the frame", "fill the whole frame", "fill the screen", "fill the whole screen",
+        "edge to edge", "sagarin sa screen",
     ]),
     ("FILL", &[
         "fill", "fill in", "fill up", "punuin", "punan", "instead of cropping",
@@ -575,6 +603,8 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ("LOWER", &["lower", "down", "low", "babaan"]),
     ("MUSICUP", &["music up", "song up", "bgm up", "background music up"]),
     ("VOICEUP", &[
+        "make me louder", "make him louder", "make her louder", "make them louder",
+        "lakasan siya", "palakasin siya",
         "voice up", "my voice up", "boses up", "cant hear myself over the song",
         "can't hear myself over the song", "cant hear myself over the music",
         "can't hear myself over the music", "cant hear me over the music",

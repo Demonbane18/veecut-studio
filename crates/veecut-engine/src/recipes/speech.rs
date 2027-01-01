@@ -18,8 +18,8 @@ use crate::graphics;
 use crate::media;
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, AssetKind, AssetRole, Canvas, CaptionMode, CaptionStyle, Color, Fit, KenBurns, Point,
-    Project, TextPreset, TextStyle, Turn, VideoKind, Zoom,
+    Anim, AssetKind, AssetRole, Canvas, CaptionMode, CaptionStyle, Color, Fit, Item, KenBurns,
+    Point, Project, TextPreset, TextStyle, Turn, VideoKind, Zoom,
 };
 use crate::transcribe;
 use crate::transcript::Transcript;
@@ -360,6 +360,21 @@ pub(super) fn talking_head(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Res
             }
         }
     }
+    let mut captioned = Vec::new();
+    if p.captions.mode != CaptionMode::Off {
+        progress("Looking for captions in the picture");
+        let own = transcripts.iter().filter(|t| shows_captions(&p, &dir, t));
+        captioned.extend(own.map(|t| t.asset.clone()));
+        if captioned.len() == transcripts.len() {
+            p.captions.mode = CaptionMode::Off;
+        }
+        if !captioned.is_empty() {
+            job.report.summary.push(
+                "Added no captions where the recording has its own. Say \"add captions\" for VeeCut's"
+                    .into(),
+            );
+        }
+    }
     if kind == VideoKind::Tutorial && p.captions.mode != CaptionMode::Off {
         // The screen is the content: plain captions low in the frame. They lie on small dark letters
         // on white, so their outline is wide.
@@ -379,10 +394,22 @@ pub(super) fn talking_head(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Res
         job.report.summary.extend(made.map(String::from));
     }
     place_broll(job, &dir, &mut p, &transcripts)?;
+    transcripts.retain(|t| !captioned.contains(&t.asset));
     add_captions(job, &mut p, &transcripts)?;
     music_bed(job, &dir, &mut p, true)?;
     text_sfx(job, &dir, &mut p)?;
     job.finish(&dir, &mut p, progress)
+}
+
+/// Whether the recording of `t` has captions in its picture, and the edit shows them.
+fn shows_captions(p: &Project, dir: &Path, t: &Transcript) -> bool {
+    let Some(asset) = p.asset(&t.asset) else {
+        return false;
+    };
+    let of_it = |item: &&Item| item.clip().is_some_and(|clip| clip.asset == t.asset);
+    let cut_off = |item: &Item| super::cuts_much(p, item);
+    !p.main().items.iter().filter(of_it).any(cut_off)
+        && super::writing::has_captions(&p.asset_path(dir, asset), &t.words).unwrap_or(false)
 }
 
 /// A recording from one end to the other.
@@ -476,7 +503,7 @@ fn lay_tutorial(
         ops::apply(
             p,
             &Op::AddText {
-                text: format!("{speed}× SPEED"),
+                text: format!("{speed}{SPEED_LABEL}"),
                 start,
                 duration,
                 preset: TextPreset::Label,
@@ -496,6 +523,9 @@ fn lay_tutorial(
 pub(crate) fn speed_place(canvas: &Canvas) -> Point {
     Point::new(0.5, graphics::safe_area(canvas).y + 0.03)
 }
+
+/// What stands behind the number there.
+pub(crate) const SPEED_LABEL: &str = "× SPEED";
 
 /// How "8× SPEED" looks over a stretch that runs fast.
 pub(crate) fn speed_label() -> TextStyle {

@@ -68,6 +68,13 @@ pub(super) fn written(p: &Project) -> impl Iterator<Item = (&Item, &Text)> {
         })
 }
 
+/// Those of [`written`] that a person means by "the text": not the "7× SPEED" a first cut puts there.
+pub(super) fn meant(p: &Project) -> impl Iterator<Item = (&Item, &Text)> {
+    written(p).filter(|(_, text)| {
+        text.preset != TextPreset::Label || !text.text.ends_with(recipes::SPEED_LABEL)
+    })
+}
+
 /// Changes the style of all of them. `clear` moves those that reach a face now off it.
 fn style_all(edit: &mut Edit, styles: Vec<(String, TextStyle)>, clear: bool) -> Result<()> {
     for (id, style) in styles {

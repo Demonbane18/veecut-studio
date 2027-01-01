@@ -1923,7 +1923,8 @@ impl Reader<'_> {
                 }
                 // "Trim the video to the song": the song is not what goes.
                 let added = ADDED.contains(&meaning.as_str());
-                let thing = added || ["PAUSE", "RETAKE", "FILLER"].contains(&meaning.as_str());
+                let thing =
+                    added || ["PAUSE", "LONGPAUSE", "RETAKE", "FILLER"].contains(&meaning.as_str());
                 if thing && points(&words[..i], &["to", "with", "on", "sa"]) {
                     clause.meanings.insert("TO".into());
                 }
@@ -2078,6 +2079,7 @@ impl Reader<'_> {
                     Some(Known::Meaning(
                         "CAPTION"
                             | "PAUSE"
+                            | "LONGPAUSE"
                             | "RETAKE"
                             | "FILLER"
                             | "TRANSITION"
@@ -2436,6 +2438,16 @@ impl Reader<'_> {
         if let Some(moved) = self.placed(clause) {
             return Some(moved);
         }
+        let colored = meanings.contains("FIRSTLOOK")
+            || clause.slots.iter().any(|s| matches!(s, Slot::Color(_)));
+        if colored
+            && meanings.contains("TEXT")
+            && !meanings.contains("CAPTION")
+            && super::captions::shown(self.scene.project)
+            && super::text::meant(self.scene.project).next().is_some()
+        {
+            return None;
+        }
         if let Some(both) = self.bigger_in_color(clause) {
             return Some(both);
         }
@@ -2547,7 +2559,7 @@ impl Reader<'_> {
         // "The text" is the captions where there is no other.
         let text = has("TEXT")
             && super::captions::shown(project)
-            && super::text::written(project).next().is_none();
+            && super::text::meant(project).next().is_none();
         if !(has("CAPTION") || has("LYRIC") || text) || OFF.iter().any(|m| has(m)) {
             return None;
         }
@@ -2842,7 +2854,7 @@ impl Reader<'_> {
         }
         if action.id == "remove_captions"
             && captions
-            && super::text::written(project).next().is_none()
+            && super::text::meant(project).next().is_none()
             && ask.take("TEXT")
         {
             ask.rest.insert("CAPTION");
@@ -2850,7 +2862,7 @@ impl Reader<'_> {
         if ["caption_style", "caption_size"].contains(&action.id)
             && (ask.take("TITLE") || !captions && ask.take("TEXT"))
         {
-            if ask.rest.contains("ADD") || super::text::written(project).next().is_none() {
+            if ask.rest.contains("ADD") || super::text::meant(project).next().is_none() {
                 return None;
             }
             ask.set("of", "titles".into());
@@ -2941,6 +2953,17 @@ impl Reader<'_> {
             }
             "cut_pauses" => {
                 ask.take("ALL");
+                if ask.take("LONGPAUSE") {
+                    ask.take("ONLY");
+                    if ["TIGHT", "JUMPCUT", "PAUSE"]
+                        .iter()
+                        .any(|m| ask.rest.contains(m))
+                    {
+                        return None;
+                    }
+                    ask.rest.insert("PAUSE");
+                    ask.set("pace", "calm".into());
+                }
                 if ask.take("TOOMANY") {
                     ask.rest.insert("REMOVE");
                 }
@@ -2957,6 +2980,9 @@ impl Reader<'_> {
                         ask.rest = BTreeSet::from(["PAUSE", "REMOVE"]);
                     }
                 }
+            }
+            "speed_silence" if ask.take("LONGPAUSE") => {
+                ask.rest.insert("PAUSE");
             }
             "cut_retakes" => {
                 if ask.take("TOOMANY") {
@@ -3356,6 +3382,9 @@ impl Reader<'_> {
                 let text = ask.pull(|s| matches!(s, Slot::Quote(_) | Slot::Written(_)));
                 if let Some(Slot::Quote(text) | Slot::Written(text)) = text {
                     ask.set("text", text);
+                    if ask.rest.contains("ADD") && ask.take("END") {
+                        ask.rest.insert("ENDCARD");
+                    }
                     // A title at the end stays a title.
                     if ends && !ask.rest.contains("TITLE") {
                         ask.rest.insert("ENDCARD");
@@ -4343,7 +4372,7 @@ fn typed(words: &[Lexeme]) -> Option<(usize, usize, bool)> {
             }
         }
         let titled = new && ["TITLE", "HOOK"].contains(&noun);
-        let calls = ["ENDCARD", "ENDWITH"].contains(&noun);
+        let calls = ["ENDCARD", "ENDWITH"].contains(&noun) || new && words[i - 1].word == "ending";
         if titled || calls || ["TEXT", "NAMETAG", "STARTWITH"].contains(&noun) {
             let places = [
                 "for", "is", "ay", "ni", "na", ":", ",", "at", "the", "in", "on", "sa", "screen",

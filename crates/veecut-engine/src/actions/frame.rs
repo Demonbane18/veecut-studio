@@ -44,6 +44,62 @@ pub(super) fn open_sides(p: &Project) -> bool {
     p.canvas.backdrop.is_none() && other_shapes(p).iter().any(|(_, fit)| *fit == Fit::Contain)
 }
 
+/// Undo the room a first cut made under the screen, without cropping off its edges.
+pub(super) fn fill_frame(edit: &mut Edit) -> Result<Report> {
+    use crate::recipes::writing;
+    let p = &mut edit.p;
+    if p.main().items.is_empty() {
+        return nothing("There is no recording on the main track.");
+    }
+    if other_shapes(p).iter().any(|(_, fit)| *fit == Fit::Contain) {
+        return nothing(
+            "Filling the frame would cut off the edges. Choose the recording’s shape to show the whole screen.",
+        );
+    }
+    let room = writing::has_room(p);
+    let smaller = |item: &Item| {
+        item.motion
+            .iter()
+            .flat_map(|m| &m.keys)
+            .any(|k| k.scale < 1.0)
+    };
+    let small = p.main().items.iter().any(smaller);
+    writing::fill_again(p)?;
+    if p.main()
+        .items
+        .iter()
+        .any(|item| smaller(item) || item.clip().is_some_and(|c| c.frame.is_some()))
+    {
+        return nothing("A clip has its own size. Select it and change its size first.");
+    }
+    if !small {
+        return nothing("The video already fills the frame.");
+    }
+    if p.canvas.backdrop == Some(Backdrop::Blur { amount: SOFT }) {
+        ops::apply(
+            p,
+            &Op::Set {
+                path: "/canvas/backdrop".into(),
+                value: json!(null),
+            },
+        )?;
+    }
+    if room {
+        ops::apply(
+            p,
+            &Op::Set {
+                path: "/captions/position".into(),
+                value: json!(0.88),
+            },
+        )?;
+        if super::captions::shown(p) {
+            super::captions::settle(p)?;
+        }
+    }
+    edit.look_at = Some(edit.scene.at);
+    Ok(("Made the screen fill the frame".into(), None))
+}
+
 pub(super) fn fill_sides(edit: &mut Edit) -> Result<Report> {
     let fill = edit.values.choice("fill");
     let picture = match fill {

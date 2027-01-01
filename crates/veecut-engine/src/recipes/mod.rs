@@ -32,7 +32,9 @@ pub(crate) use scenery::change as change_scenery;
 #[cfg(test)]
 pub(crate) use scenery::lay as lay_scenery;
 pub(crate) use speaker::{SOFT, aimed_by_hand, follow, note_people, punched, unsure_note};
-pub(crate) use speech::{Camera, below_pictures, line_up, punch_between, speed_label, speed_place};
+pub(crate) use speech::{
+    Camera, SPEED_LABEL, below_pictures, line_up, punch_between, speed_label, speed_place,
+};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -640,6 +642,7 @@ impl Job<'_> {
         // between phrases under about 0.2 s.
         let min_silence = match (tight, self.req.kind) {
             (true, _) => 0.25,
+            _ if self.style.pace() == Pace::Calm => crate::style::LONG_PAUSE,
             (false, VideoKind::Podcast) => 0.8,
             (false, _) => 0.55,
         };

@@ -1287,6 +1287,43 @@ fn faster_cuts_cut_every_shot_in_two_on_the_beat() {
 }
 
 #[test]
+fn the_screen_fills_the_frame_again_with_captions_on_it() {
+    use crate::project::{Backdrop, Key, Motion};
+    let mut desk = desk();
+    desk.p.kind = VideoKind::Tutorial;
+    desk.p.canvas = Canvas::new(desk.p.assets[0].width, desk.p.assets[0].height);
+    desk.p.canvas.backdrop = Some(Backdrop::Blur {
+        amount: frame::SOFT,
+    });
+    desk.p.captions.position = 0.92;
+    desk.p.captions.max_chars = 60;
+    let key = Key {
+        scale: 0.84,
+        y: -0.08,
+        ..Key::default()
+    };
+    desk.p.main_mut().items[0].motion = Some(Motion {
+        keys: vec![key],
+        ..Motion::default()
+    });
+    let scene = desk.scene(0.0, &[]);
+    let steps = understand("make the screen bigger", &scene);
+    let done = run_all(&steps, &scene, &mut |_| {}, &Stop::default()).unwrap();
+    let full = &done.project;
+    assert!(full.main().items[0].motion.is_none());
+    assert!(full.canvas.backdrop.is_none());
+    assert_eq!(full.captions.position, 0.88);
+    assert_eq!(full.captions.max_chars, 42);
+    super::results::on_the_words(&desk, full);
+    assert!(apart(&frame(&desk, &desk.p, 4.0), &frame(&desk, full, 4.0)) > 1.0);
+    desk.p = done.project;
+    nothing(&desk, "fill_frame");
+    desk.p.canvas = Canvas::new(900, 900);
+    desk.p.main_mut().items[0].clip_mut().unwrap().fit = crate::project::Fit::Contain;
+    assert!(desk.refuses("fill_frame").contains("edges"));
+}
+
+#[test]
 fn a_screen_made_vertical_shows_whole_with_its_captions_under_it() {
     let mut desk = montage(VideoKind::Tutorial);
     desk.p.captions.position = 0.88;

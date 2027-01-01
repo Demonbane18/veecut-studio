@@ -44,7 +44,12 @@ pub enum Pace {
     /// Keep short pauses.
     #[default]
     Natural,
+    /// Cut only the pauses of [`LONG_PAUSE`] and more.
+    Calm,
 }
+
+/// From how many seconds on a pause is one for [`Pace::Calm`].
+pub(crate) const LONG_PAUSE: f64 = 1.5;
 
 /// How much motion graphics a recipe adds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -393,7 +398,7 @@ mod tests {
         let saved = std::fs::read(&path).unwrap();
         for (key, value, fits) in [
             ("format", "sideways", "use vertical, horizontal, both"),
-            ("pace", "quick", "use tight or natural"),
+            ("pace", "quick", "use tight, natural, calm"),
             ("captions.mode", "loud", "word_pop, highlight"),
             ("captions.uppercase", "maybe", "use true or false"),
             ("captions.size", "big", "small, medium, large"),

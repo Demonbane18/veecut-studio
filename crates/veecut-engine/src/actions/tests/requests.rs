@@ -1,6 +1,7 @@
 //! What typed requests are read as.
 
 use super::*;
+use crate::project::{ItemBody, TextPreset};
 
 fn written(found: &[Match]) -> String {
     if found.is_empty() {
@@ -111,6 +112,38 @@ fn requests_mean_what_people_say() {
             wrong.join("\n")
         );
     }
+}
+
+#[test]
+fn text_color_needs_one_kind_of_text() {
+    let mut desk = desk();
+    // The label a first cut puts on a fast stretch is not what "the text" means.
+    desk.keep("add_title text=Welcome");
+    let title = |p: &mut Project, preset: TextPreset, says: &str| {
+        for item in p.tracks.iter_mut().flat_map(|track| &mut track.items) {
+            if let ItemBody::Text(text) = &mut item.body {
+                (text.preset, text.text) = (preset, says.into());
+            }
+        }
+    };
+    title(&mut desk.p, TextPreset::Label, "7× SPEED");
+    assert_eq!(
+        written(&understand("gawing dilaw yung text", &desk.scene(0.0, &[]))),
+        "caption_style color=#FFE100"
+    );
+    title(&mut desk.p, TextPreset::Title, "Welcome");
+    let scene = desk.scene(0.0, &[]);
+    for request in ["gawing puti at dilaw yung text", "gawing dilaw yung text"] {
+        assert!(understand(request, &scene).is_empty(), "{request}");
+        assert_eq!(
+            closest(request, &scene, 3).why.as_deref(),
+            Some("There are captions and a title. Say which.")
+        );
+    }
+    assert_eq!(
+        written(&understand("gawing dilaw yung captions", &scene)),
+        "caption_style color=#FFE100"
+    );
 }
 
 #[test]

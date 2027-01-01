@@ -228,6 +228,9 @@ veecut do                                  # what would help this edit most
 veecut do "cut the pauses and make it 30 seconds"
 veecut do "lagyan ng music tapos lakihan ang captions"
 veecut do cut_pauses pace=tight            # the same by name; veecut do --list shows them all
+veecut do "long pauses lang ang tanggalin" # cut_pauses pace=calm, about 1.5 seconds or longer
+veecut do "cut less"                       # bring back short, quiet gaps without restoring words
+veecut do "full screen yung video"         # put the captions back on the recording
 veecut do "blur the background" from=0:16 to=0:26    # inputs go with both
 ```
 

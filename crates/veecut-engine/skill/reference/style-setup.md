@@ -9,7 +9,7 @@ Ask in two or three rounds, a few questions per round. Use your agent's question
 Round 1, the shape and the feel:
 
 1. Format: A) vertical 9:16 for Reels, TikTok and Shorts (default), B) horizontal 16:9 for YouTube, C) both.
-2. Pace: A) tight, cut every breath and pause, B) natural, keep short pauses (default).
+2. Pace: A) tight, cut every breath and pause, B) natural, keep short pauses (default), C) calm, cut only pauses of 1.5 s and more.
 3. Hook: A) big text in the first 3 seconds (default), B) no hook text.
 
 Round 2, captions:

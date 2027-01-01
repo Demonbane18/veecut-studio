@@ -143,6 +143,45 @@ fn cutting_pauses_keeps_every_word_and_says_what_it_saves() {
 }
 
 #[test]
+fn long_pauses_only_leaves_short_pauses_even_on_a_second_pass() {
+    let mut desk = desk();
+    let before = text(&desk.p);
+    let natural = desk.run("cut_pauses");
+    let scene = desk.scene(0.0, &[]);
+    let steps = understand("long pauses lang ang tanggalin", &scene);
+    let done = run_all(&steps, &scene, &mut |_| {}, &Stop::default()).unwrap();
+    let saved = length(&desk.p) - length(&done.project);
+    assert!(saved > 2.5 && length(&done.project) > length(&natural.project));
+    assert_eq!(done.project.main().items.len(), 2);
+    assert_eq!(source(&done.project, 0.0), source(&desk.p, 0.0));
+    assert_eq!(text(&done.project), before);
+    on_the_words(&desk, &done.project);
+    desk.p = done.project;
+    let error = desk.try_at(0.0, "cut_pauses pace=calm").unwrap_err();
+    assert!(error.is::<NothingToDo>());
+    assert!(length(&desk.run("cut_pauses pace=tight").project) < length(&desk.p));
+}
+
+#[test]
+fn cutting_less_after_a_first_cut_keeps_the_words_and_the_long_cut() {
+    let mut desk = desk();
+    desk.keep("cut_retakes");
+    desk.keep("cut_pauses pace=tight");
+    let kept = spoken(&desk, &desk.p);
+    let done = desk.run("bring_back_pauses");
+    assert!(done.project.main().items.len() < desk.p.main().items.len());
+    assert!(length(&done.project) > length(&desk.p));
+    assert_eq!(spoken(&desk, &done.project), kept);
+    assert_eq!(text(&done.project), text(&desk.p));
+    on_the_words(&desk, &done.project);
+    let long = done.project.main().items.windows(2).any(|pair| {
+        let end = pair[0].clip().unwrap().src_out(pair[0].duration);
+        end < 4.0 && pair[1].clip().unwrap().src_in - end > 2.5
+    });
+    assert!(long);
+}
+
+#[test]
 fn pauses_go_after_changes_by_hand() {
     let mut desk = desk();
     // The second sentence first, the rest of the recording in between, and a title over a pause.

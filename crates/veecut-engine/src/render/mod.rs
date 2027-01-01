@@ -555,6 +555,9 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
 }
 
 const UNFINISHED: &str = ".veecut-export-";
+/// In such a folder: the export is finished, and its file could not get a name outside. Nothing
+/// removes the folder then, because the person was told that the file is there.
+const KEPT: &str = "kept";
 
 /// The hidden folder an export works in, removed on drop. It is beside `out`, so the finished
 /// file only has to be renamed, and locked, so other exports see that this one still runs.
@@ -562,6 +565,14 @@ struct Unfinished {
     // Before `dir`: Windows keeps a folder while a file in it is open.
     _lock: Option<std::fs::File>,
     dir: tempfile::TempDir,
+}
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        if self.dir.path().join(KEPT).exists() {
+            self.dir.disable_cleanup(true);
+        }
+    }
 }
 
 impl Unfinished {
@@ -604,6 +615,9 @@ fn sweep(dir: &Path) {
             continue;
         }
         let path = entry.path();
+        if path.join(KEPT).exists() {
+            continue;
+        }
         let lock = std::fs::OpenOptions::new()
             .write(true)
             .open(path.join("lock"));
@@ -669,7 +683,15 @@ fn publish(tmp: TempPath, out: &Path, replace_existing: bool) -> Result<()> {
             out.display(),
             beside.display()
         ),
-        Err(_) => bail!("writing {}: {error}", out.display()),
+        Err(mut refused) => {
+            let _ = std::fs::write(refused.path.with_file_name(KEPT), "");
+            refused.path.disable_cleanup(true);
+            bail!(
+                "writing {}: {error}. The export is finished and kept as {}",
+                out.display(),
+                refused.path.display()
+            )
+        }
     }
 }
 
@@ -1528,6 +1550,25 @@ mod smoke {
         assert!(frames.exists() && young.exists() && out.exists());
         drop((next, frames, running));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    /// On Windows a program can hold the finished file itself, so that it gets no name at all.
+    #[test]
+    fn an_export_that_gets_no_name_is_kept_where_the_error_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("edit-final.mp4");
+        let unfinished = Unfinished::beside(&out).unwrap();
+        let tmp = unfinished.file("video", &out).unwrap();
+        std::fs::write(&tmp, b"an hour of work").unwrap();
+        let file = tmp.to_path_buf();
+        // No file can have a name in a folder that is not there.
+        let gone = dir.path().join("gone/edit-final.mp4");
+        let error = publish(tmp, &gone, true).unwrap_err().to_string();
+        assert!(error.contains(file.to_str().unwrap()), "{error}");
+        drop(unfinished);
+        // The next export removes what killed ones left, and not this.
+        drop(Unfinished::beside(&out).unwrap());
+        assert_eq!(std::fs::read(&file).unwrap(), b"an hour of work");
     }
 
     #[test]

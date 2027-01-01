@@ -672,6 +672,65 @@ fn edits() -> u64 {
 const STEPS: usize = 8;
 
 #[test]
+fn bringing_back_short_pauses_joins_clips_but_keeps_mistakes_out() {
+    let bench = bench();
+    let mut p = bench.empty.clone();
+    // A missing word, two short silences and a long silence.
+    for (from, to) in [(0.0, 1.5), (1.9, 6.4), (6.9, 7.1), (8.6, 9.2), (10.1, 20.0)] {
+        apply(
+            &mut p,
+            json!({ "op": "add_clip", "asset": "asset-1",
+            "src_in": from, "duration": to - from }),
+        );
+    }
+    let heard = recipes::heard(bench.dir(), &p).unwrap();
+    crate::captions::apply(&mut p, &heard).unwrap();
+    let at = length(&p) - 2.0;
+    apply(
+        &mut p,
+        json!({ "op": "add_marker", "at": at, "note": "Here" }),
+    );
+    apply(
+        &mut p,
+        json!({ "op": "add_text", "text": "Here", "start": at, "duration": 1.0 }),
+    );
+    let mut t = 0.0;
+    while t < length(&p) {
+        let duration = (length(&p) - t).min(5.0);
+        apply(
+            &mut p,
+            json!({ "op": "add_clip", "asset": "asset-4", "track": "music",
+            "start": t, "duration": duration }),
+        );
+        t += duration;
+    }
+    let scene = bench.scene(&p);
+    let steps = understand("cut less", &scene);
+    let done = run_all(&steps, &scene, &mut |_| {}, &Stop::default()).unwrap();
+    let next = &done.project;
+    assert_eq!(next.main().items.len(), 3);
+    assert!((next.main().items[0].duration - 1.5).abs() < 1e-6);
+    assert!((next.main().items[1].clip().unwrap().src_in - 1.9).abs() < 1e-6);
+    assert!((next.main().items[2].clip().unwrap().src_in - 8.6).abs() < 1e-6);
+    assert_eq!(done.title, "Brought back 2 pauses");
+    assert!((next.markers[0].at - at - 1.4).abs() < 1e-6);
+    let title = next
+        .tracks
+        .iter()
+        .flat_map(|t| &t.items)
+        .find(|i| matches!(i.body, ItemBody::Text(_)))
+        .unwrap();
+    assert!((title.start - next.markers[0].at).abs() < 1e-6);
+    assert!(heard_words(next).keys().eq(heard_words(&p).keys()));
+    assert_eq!(wrong(&p, next, &Out::Nothing, &BTreeSet::new()), None);
+    let again = run_all(&steps, &bench.scene(next), &mut |_| {}, &Stop::default()).unwrap_err();
+    assert!(again.is::<NothingToDo>());
+    bench.ws.save_project(bench.dir(), &p).unwrap();
+    bench.ws.save_project(bench.dir(), next).unwrap();
+    assert_eq!(bench.ws.undo(bench.dir()).unwrap(), p);
+}
+
+#[test]
 fn every_kept_word_is_heard_once_with_its_caption_after_any_edit() {
     let bench = bench();
     let (mut steps, mut failed) = (0, Vec::new());

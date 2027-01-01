@@ -466,6 +466,10 @@ pub(super) fn inputs(
             shown || beat && (mark || (timeline && show))
         }
         "background" => background(ask, project),
+        "fill_frame" => {
+            ask.take("MAKE");
+            ask.take("FILLFRAME") || ask.pull(|s| matches!(s, Slot::Area("full"))).is_some()
+        }
         "fill_sides" => sides(ask, reader),
         "remove" => remove(reader, ask),
         "change_text" => change_text(reader, ask),

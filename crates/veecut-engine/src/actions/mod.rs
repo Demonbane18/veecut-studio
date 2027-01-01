@@ -351,6 +351,7 @@ fn run_after(
     edit.gate()?;
     let title = match action.id {
         "cut_pauses" => cuts::pauses(&mut edit),
+        "bring_back_pauses" => cuts::bring_back_pauses(&mut edit),
         "cut_retakes" => cuts::retakes(&mut edit),
         "cut_phrase" => cuts::phrase(&mut edit),
         "cut_part" => parts::cut(&mut edit),
@@ -413,6 +414,7 @@ fn run_after(
         "follow_me" => clips::follow(&mut edit),
         "switch_camera" => cameras::switch(&mut edit),
         "change_shape" => picture::change_shape(&mut edit),
+        "fill_frame" => frame::fill_frame(&mut edit),
         "fill_sides" => frame::fill_sides(&mut edit),
         "remove" => added::remove(&mut edit),
         "move" => added::shift(&mut edit),

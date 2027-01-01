@@ -668,6 +668,13 @@ In another shape captions under the picture get smaller until none of their page
 `fill_again` takes that back before another shape. `between` gives the blocks
 of writing for the time of one title. Nothing of it is saved but the result.
 
+**Captions in the picture** (`writing::has_captions`). Recorders and other editors put captions into the
+picture, and a second set over them cannot be read. A talking head or a tutorial is looked at 24 times
+while somebody talks, each time twice, 1.2 s apart. Sharp letters in the lower half, at one height and
+around the middle, in half of the looks, which change in a third of them, are captions: the recipe then
+adds none and says so. A short that cuts the sides off a wide recording cuts off its captions too, so it
+gets its own.
+
 **Lines and sizes** (`graphics/wrap.rs`). Every caption page is set in the size the style asks for. Its
 letters keep to the safe width up to size 0.045 and use nearly the whole width from 0.055 on. A page
 gets smaller by itself only when one word is wider than that, or when a face or text leaves it less
@@ -1035,6 +1042,9 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
 - Quiet is a pause only while a recording with words is on and nothing else is heard. Sound of a
   second or more without words stays (`CutSettings::keep_sounds`; the recipes leave it out, since a
   raw take is used for its talk). Where nobody has listened yet, nothing counts as quiet.
+- `cut_pauses pace=calm` cuts only long pauses (about 1.5 seconds or more). `bring_back_pauses`
+  restores shorter gaps between normal-speed clips of the same recording, only when the original
+  sound is quiet and no word was cut. Pulling the clip edges out moves the other tracks with them.
 - `actions/tests/times.rs` runs random cuts, speeds, freezes and crossfades on random edits and
   checks that every kept word is heard once with its caption on it, that music has no hole, that
   notes stay on their word and that one undo goes back. Run it with `VEECUT_TIMES=2000` after a
@@ -1051,6 +1061,9 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
   given twice are in it once. A video that plays to music and in which nobody talks keeps its
   beginning and ends after a sung line or on a cut, with the song. Lines of text that tell the whole
   video share the new length in order.
+- `fill_frame` gives back the space a first cut left below a screen for captions, so the recording is
+  as large as without them. One that is shown whole with bars beside it stays, because filling the
+  canvas would crop its edges.
 - `change_shape` without `fill` shows a recording of a screen whole, with soft sides and the captions
   below it, and aims other footage at what there is to see. Large words behind a head for which there
   is no room in the new shape go with their cut-out, and a warning says so.

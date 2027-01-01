@@ -456,7 +456,9 @@ impl Reader<'_> {
         }
         let within = |list: &[&str]| limit.of.iter().all(|m| list.contains(m));
         // Music does that by itself.
-        if step.action == "add_music" && limit.ducks() {
+        if step.action == "add_music"
+            && (limit.ducks() || limit.not && limit.of.len() == 1 && limit.of.contains("DROWN"))
+        {
             return Some(vec![step.clone()]);
         }
         let less = match limit.not {
@@ -485,6 +487,9 @@ impl Reader<'_> {
                 ("bed", "pads".to_string())
             }
             "add_music" => return Some(vec![step.clone(), self.quieter_music()]),
+            "cut_pauses" if inputs.get("pace").is_some_and(|pace| pace == "calm") => {
+                return Some(vec![step.clone()]);
+            }
             "cut_pauses" => ("pace", "natural".into()),
             "speed_up" => ("speed", nearer(2.0)),
             "slow_motion" => ("speed", nearer(0.5)),

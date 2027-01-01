@@ -159,7 +159,11 @@ pub(super) static ACTIONS: &[Action] = &[
         inputs: &[choice(
             "pace",
             "Pace",
-            &[("natural", "Natural"), ("tight", "Tight")],
+            &[
+                ("natural", "Natural"),
+                ("tight", "Tight"),
+                ("calm", "Only long ones"),
+            ],
             "natural",
         )],
         kinds: &[
@@ -171,6 +175,16 @@ pub(super) static ACTIONS: &[Action] = &[
             Explainer,
             Documentary,
         ],
+    },
+    Action {
+        id: "bring_back_pauses",
+        name: "Bring back pauses",
+        about: "Joins short silences back into the recording without bringing back words",
+        icon: "arrow-counter-clockwise",
+        group: Group::Cut,
+        words: &["cut less", "bring back the pauses", "ibalik yung mga pause"],
+        inputs: &[],
+        kinds: &[],
     },
     Action {
         id: "cut_retakes",
@@ -408,6 +422,7 @@ pub(super) static ACTIONS: &[Action] = &[
             "remove the captions",
             "hide the captions",
             "tanggalin ang captions",
+            "captions are doubled",
         ],
         inputs: &[],
         kinds: &[],
@@ -1442,6 +1457,7 @@ pub(super) static ACTIONS: &[Action] = &[
         group: Group::Motion,
         words: &[
             "speed up the silence",
+            "speed up the boring parts",
             "make the silence faster",
             "bilisan ang tahimik",
         ],
@@ -1714,6 +1730,21 @@ pub(super) static ACTIONS: &[Action] = &[
             ),
         ],
         kinds: &[],
+    },
+    Action {
+        id: "fill_frame",
+        name: "Fill the frame",
+        about: "Shows the recording full size with captions over the picture",
+        icon: "arrows-out",
+        group: Group::Shape,
+        words: &[
+            "fill the frame",
+            "make the screen bigger",
+            "fullscreen",
+            "sagarin sa screen",
+        ],
+        inputs: &[],
+        kinds: &[Tutorial],
     },
     Action {
         id: "fill_sides",

@@ -2,6 +2,10 @@
 
 What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## Unreleased
+
+- **Security:** OpenCode, also for a provider with a key, works only through VeeCut's own tools now when VeeCut starts it. It has no shell of its own unless you turn on Free hand, and settings named in your environment no longer change what it may do.
+
 ## [0.6.1](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.6.1) - 2026-12-30
 
 - If a voice-over fails to save, VeeCut keeps the recording and shows its location. Reopen the project and go to **Audio > Record** to recover a readable take. Failed conversion leaves earlier takes alone.

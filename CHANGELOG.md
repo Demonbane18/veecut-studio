@@ -4,9 +4,10 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ## Unreleased
 
-- **Security:** OpenCode, also for a provider with a key, works only through VeeCut's own tools now when VeeCut starts it. It has no shell of its own unless you turn on Free hand, and settings named in your environment no longer change what it may do.
+- **Security:** OpenCode, also for a provider with a key, works only through VeeCut's own tools now when VeeCut starts it. It has no shell of its own unless you turn on Free hand, and OpenCode settings in your home folder or your environment no longer change what it may do.
 - On Windows, edits with about 30 clips or more can be exported when `ffmpeg` on your PATH is a `.cmd` launcher. They failed with "The command line is too long."
-- On Windows, saving, undo, redo and an export over an earlier one wait up to two seconds while another program has the file open. They failed at once. Version 0.6.1 did this only for new files.
+- Agents without a shell of their own can change your lasting style, with the new `style` tool.
+- On Windows, saving, undo, redo and an export over an earlier one wait up to two seconds while another program has the file open. They failed at once. Version 0.6.1 did this only for new files. What that program saved to your project during the wait is kept.
 - When the editor cannot save a change, it tries again by itself until it can. It used to wait for your next edit.
 - On Windows, a finished export is no longer lost when another program opens the new file for a moment just as it is done.
 

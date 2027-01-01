@@ -625,12 +625,15 @@ fn sweep(dir: &Path) {
 /// the earlier one open, is kept beside it, and the error says where.
 fn publish(tmp: TempPath, out: &Path, replace_existing: bool) -> Result<()> {
     // Windows flushes only through a handle with write access, which a program that has just opened
-    // the new file can refuse.
+    // the new file can refuse. The export is finished all the same, so it still gets its name.
     let flush = || {
         let file = std::fs::OpenOptions::new().write(true).open(&tmp)?;
         file.sync_all()
     };
-    fsutil::once_free(flush).with_context(|| format!("flushing {}", tmp.display()))?;
+    match fsutil::once_free(flush) {
+        Err(error) if fsutil::held(&error) => {}
+        flushed => flushed.with_context(|| format!("flushing {}", tmp.display()))?,
+    }
     if replace_existing && let Ok(metadata) = std::fs::metadata(out) {
         std::fs::set_permissions(&tmp, metadata.permissions())?;
     } else {
@@ -1562,8 +1565,17 @@ mod smoke {
         let new = encoded_in(dir.path(), b"new");
         let programs = [held(&new, 1), held(&out, 3)];
         publish(new, &out, true).unwrap();
-        programs.map(|program| program.join().unwrap());
+        for program in programs {
+            program.join().unwrap();
+        }
         assert_eq!(std::fs::read(&out).unwrap(), b"new");
+        // One that reads the new file all the time and lets others rename it keeps only the flush away.
+        let new = encoded_in(dir.path(), b"newer");
+        let mut options = std::fs::OpenOptions::new();
+        let reader = options.read(true).share_mode(5).open(&new).unwrap();
+        publish(new, &out, true).unwrap();
+        drop(reader);
+        assert_eq!(std::fs::read(&out).unwrap(), b"newer");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 

@@ -35,7 +35,9 @@ use veecut_engine::style::{self, Style};
 use veecut_engine::subtitles;
 use veecut_engine::transcript::{PhraseMatch, PlacedWord, Transcript};
 use veecut_engine::workspace::{Conflict, ExportName, ReadOnly, Workspace};
-use veecut_engine::{captions, derive, fsutil, generate, handoff, look, media, qa, transcribe};
+use veecut_engine::{
+    captions, derive, fsutil, generate, handoff, hide, look, media, qa, transcribe,
+};
 
 /// A command's result.
 pub struct Out {
@@ -2665,6 +2667,7 @@ impl Ctx {
             "{path} ({:.1} s, {}x{}) in {:.1} s.",
             report.duration, report.width, report.height, report.seconds_taken
         );
+        warnings.extend(hide::warning(&p));
         for problem in warnings.iter().chain(&check.problems) {
             let _ = write!(text, "\nCheck: {problem}");
         }

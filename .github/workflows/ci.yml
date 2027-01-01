@@ -60,6 +60,9 @@ jobs:
       - run: cargo test -p veecut-studio --lib --locked -- --ignored app::closing app::listening app::sounds
         env:
           VEECUT_HOME: ${{ runner.temp }}/veecut-home
+      # Reads a scrolling page with the system's own text recognition, which Ubuntu has none of.
+      - if: runner.os != 'Linux'
+        run: cargo test -p veecut-engine --lib --locked -- --ignored hide::
 
   clippy:
     runs-on: ubuntu-latest

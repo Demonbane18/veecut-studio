@@ -924,6 +924,41 @@ pub(super) static ACTIONS: &[Action] = &[
         kinds: &[],
     },
     Action {
+        id: "hide_text",
+        name: "Hide text",
+        about: "Covers names, links or words on a screen recording wherever they show",
+        icon: "eye-slash",
+        group: Group::Picture,
+        words: &[
+            "blur the names",
+            "hide the links",
+            "takpan ang mga pangalan",
+        ],
+        inputs: &[
+            choice(
+                "what",
+                "What",
+                &[
+                    ("names", "Names"),
+                    ("links", "Links"),
+                    ("handles", "@names"),
+                    ("emails", "Email addresses"),
+                    ("numbers", "Phone numbers"),
+                    ("text", "These words"),
+                    ("nothing", "Nothing"),
+                ],
+                "names",
+            ),
+            Input {
+                id: "text",
+                label: "Words on the screen",
+                kind: InputKind::Text { default: None },
+                required: false,
+            },
+        ],
+        kinds: &[],
+    },
+    Action {
         id: "blur_background",
         name: "Blur background",
         about: "Softens what is behind you",

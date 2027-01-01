@@ -4,6 +4,8 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ## Unreleased
 
+- **Hide names and links on a screen recording.** Say "blur the names", "hide the links" or "hide Maria Santos", also in Taglish. VeeCut reads the recording on your computer, covers the text wherever it shows and follows it while the page scrolls. It also does @names, email addresses and phone numbers. It tells you which names it covered and which lines may be names too. Watch the video before you post it: names can be misread, and faces and pictures are not covered. On a Mac and on Windows.
+- A project with covered text opens only in this version and newer ones, because an older one would show the text again.
 - A recording that has captions in its picture already, as some recorders and other editors add, no longer gets a second set over them. VeeCut says so, and a screen recording then stays full size. "Add captions" still adds them.
 - "Cut less", "too many cuts" or "ibalik yung mga pause" brings back the short pauses of a first cut. Mistakes stay out.
 - "Only cut the long pauses" and "long pauses lang ang tanggalin" do that now. The second one cut the short pauses too.

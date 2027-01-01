@@ -15,6 +15,7 @@ pub mod fsutil;
 pub mod generate;
 pub mod graphics;
 pub mod handoff;
+pub mod hide;
 pub mod look;
 pub mod matte;
 pub mod media;

@@ -65,6 +65,16 @@
         "type": "string"
       }
     },
+    "hidden": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Hidden"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "kind": {
       "$ref": "#/$defs/VideoKind",
       "default": "talking_head_short"
@@ -1503,6 +1513,30 @@
         "asset",
         "at",
         "text"
+      ]
+    },
+    "Hidden": {
+      "description": "Text on the screen of recordings that is covered in the video. `veecut do hide_text` reads the\nrecordings and writes it.",
+      "type": "object",
+      "properties": {
+        "spots": {
+          "description": "The places by asset id, for every recording that was read. Each is six whole numbers: from\nand to in milliseconds of the recording, then left, top, width and height in ten thousandths\nof its picture. A semicolon ends it.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "what": {
+          "description": "`names`, `links`, `handles`, `emails`, `numbers`, or a text as it is on the screen.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "what"
       ]
     },
     "Item": {

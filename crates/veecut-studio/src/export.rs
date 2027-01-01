@@ -1387,6 +1387,7 @@ impl Studio {
                 }
             };
             let mut loudness = None;
+            let unread = veecut_engine::hide::warning(&project);
             let work = || -> Result<Saved> {
                 let mut saved = Saved::default();
                 let project = if size == [project.canvas.width, project.canvas.height] {
@@ -1464,7 +1465,10 @@ impl Studio {
                     show(egui::ColorImage::from_rgba_unmultiplied(size, &frame));
                 }
                 // Export measured the sound already; the check decodes only the picture.
-                let checked = qa::check_with(&video, loudness);
+                let mut checked = qa::check_with(&video, loudness);
+                if let Ok(report) = &mut checked {
+                    report.problems.extend(unread);
+                }
                 let _ = check_tx.send(checked.map_err(|error| format!("{error:#}")));
                 ctx.request_repaint();
             }

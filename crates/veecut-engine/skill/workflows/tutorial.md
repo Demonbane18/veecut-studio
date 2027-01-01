@@ -8,7 +8,7 @@ The main recording is a screen capture (with or without a small face cam) and th
 
 ## Ask first
 
-- Does the screen show anything private: emails, names, client data, API keys, tokens? If it does, cut those stretches with `cut_range`, or blur the place: `veecut do hide_this area=top_right from=0:12 to=0:20`, or its corner and size with `x= y= w= h=` from 0 to 1. The blur stays where it is, so check every frame of that stretch with `veecut frames` before anything leaves their computer. For keys and tokens, cut or re-record with demo data.
+- Does the screen show anything private: emails, names, client data, API keys, tokens? If it does, cut those stretches with `cut_range`, cover the text wherever it shows with `veecut do hide_text what=names` (also `links`, `handles`, `emails`, `numbers`, or `text="Maria Santos"`), or blur the place: `veecut do hide_this area=top_right from=0:12 to=0:20`, or its corner and size with `x= y= w= h=` from 0 to 1. The blur stays where it is, so check every frame of that stretch with `veecut frames` before anything leaves their computer. For keys and tokens, cut or re-record with demo data.
 - Where it goes. The default is 16:9 for YouTube; pass `--aspect 9:16` only if they really want it vertical, because small UI text is hard to read on a phone.
 
 ## Command

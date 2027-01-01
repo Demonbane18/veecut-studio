@@ -6,7 +6,8 @@ use serde_json::json;
 use super::place::{Side, around, beside, overlap};
 use super::said::Said;
 use super::{Edit, Report, nothing, quote};
-use crate::derive;
+use crate::derive::{self, Job};
+use crate::hide;
 use crate::look;
 use crate::ops::{self, Op};
 use crate::project::{
@@ -387,6 +388,159 @@ pub(super) fn hide(edit: &mut Edit) -> Result<Report> {
             format!("{} to {}", super::clock(from), super::clock(to))
         }),
     ))
+}
+
+/// Covers text in the recordings themselves, wherever it shows.
+pub(super) fn hide_text(edit: &mut Edit) -> Result<Report> {
+    /// Names to tell about by name.
+    const NAMED: usize = 12;
+    let text = edit
+        .values
+        .text("text")
+        .filter(|text| !text.trim().is_empty());
+    let split = |text: &str| -> Vec<String> {
+        let texts = text
+            .split([',', ';', '\n'])
+            .map(|text| text.trim().to_owned());
+        texts.filter(|text| !text.is_empty()).collect()
+    };
+    let what = match (edit.values.choice("what"), text) {
+        ("nothing", text) => {
+            let Some(hidden) = &mut edit.p.hidden else {
+                return nothing("No text is covered.");
+            };
+            let before = hidden.what.len();
+            if let Some(text) = text {
+                let texts = split(&text);
+                hidden
+                    .what
+                    .retain(|what| !texts.iter().any(|t| t.eq_ignore_ascii_case(what)));
+                if hidden.what.len() == before {
+                    return nothing("That is not covered.");
+                }
+            } else {
+                hidden.what.clear();
+            }
+            if hidden.what.is_empty() {
+                edit.p.hidden = None;
+                return Ok(("Showed the text on the screen again".into(), None));
+            }
+            Vec::new()
+        }
+        (_, Some(text)) => {
+            let texts = text
+                .split([',', ';', '\n'])
+                .map(|text| text.trim().to_owned());
+            let texts: Vec<String> = texts.filter(|text| !text.is_empty()).collect();
+            // Two letters are in half of all words.
+            if let Some(short) = texts
+                .iter()
+                .find(|t| t.chars().filter(|c| c.is_alphanumeric()).count() < 3)
+            {
+                bail!("{} is too short to find on a screen.", quote(short, 40));
+            }
+            texts
+        }
+        ("text", None) => bail!("Say which words on the screen to cover."),
+        (group, None) => vec![group.to_owned()],
+    };
+    if !hide::ready() {
+        bail!("VeeCut can read text in a picture on a Mac and on Windows only.");
+    }
+    let group = |what: &str| super::list::choice_label("hide_text", "what", what).to_lowercase();
+    let named = |what: Vec<&String>| {
+        let one = |what: &&String| match hide::GROUPS.contains(&&***what) {
+            true => group(what),
+            false => quote(what, 40),
+        };
+        what.iter().map(one).collect::<Vec<_>>().join(", ")
+    };
+    let has = |what: &String| {
+        edit.p
+            .hidden
+            .iter()
+            .any(|hidden| hidden.what.contains(what))
+    };
+    if !what.is_empty() && what.iter().all(has) && hide::unread(&edit.p).is_empty() {
+        return nothing(format!(
+            "Already covered: {}.",
+            named(what.iter().collect())
+        ));
+    }
+    let doing = "Reading the text on the screen";
+    (edit.progress)(doing);
+    let (progress, mut told) = (&mut *edit.progress, 0);
+    let mut job = Job {
+        ws: edit.scene.ws,
+        dir: edit.scene.dir(),
+        stop: edit.stop,
+        progress: &mut |done| {
+            let tens = (done * 20.0) as u32 * 5;
+            if tens > told && tens < 100 {
+                told = tens;
+                progress(&format!("{doing}: {tens}%"));
+            }
+        },
+    };
+    let covered = hide::hide(&mut job, &mut edit.p, &what);
+    edit.gate()?;
+    let covered = covered?;
+    if what.is_empty() {
+        let left = edit
+            .p
+            .hidden
+            .iter()
+            .flat_map(|hidden| &hidden.what)
+            .map(|w| quote(w, 40));
+        let left: Vec<String> = left.collect();
+        return Ok((
+            format!("Showed it again. Still covered: {}", left.join(", ")),
+            None,
+        ));
+    }
+    let missing = named(covered.missing.iter().collect());
+    if covered.missing.len() == what.len() {
+        return nothing(format!(
+            "VeeCut did not find this on the screen: {missing}."
+        ));
+    }
+    if !missing.is_empty() {
+        edit.warnings
+            .push(format!("Not found on the screen: {missing}."));
+    }
+    let list = |names: &[String]| {
+        let more = names.len().saturating_sub(NAMED);
+        let mut said = names[..names.len() - more].join(", ");
+        if more > 0 {
+            said += &format!(" and {more} more");
+        }
+        said
+    };
+    if what.iter().any(|what| what == "names") {
+        if !covered.names.is_empty() {
+            edit.warnings
+                .push(format!("Covered: {}.", list(&covered.names)));
+        }
+        if !covered.maybe.is_empty() {
+            let maybe = list(&covered.maybe);
+            edit.warnings.push(format!(
+                "Not covered, and maybe names too: {maybe}. Say \"hide\" and the name."
+            ));
+        }
+    }
+    edit.warnings.push("Watch the video before you post it. Names can be misread, and faces and pictures are not covered.".into());
+    let first = edit.p.main().items.iter().find_map(|item| {
+        let clip = item.clip()?;
+        let spots = edit.p.hidden.as_ref()?.spots.get(&clip.asset)?;
+        let spot = spots
+            .iter()
+            .find(|s| s.to > clip.src_in && s.from < clip.src_out(item.duration))?;
+        Some(item.start + ((spot.from - clip.src_in) / clip.speed.max(0.01)).max(0.0))
+    });
+    edit.look_at = first.map(|at| at + 0.1);
+    let found = what.iter().filter(|what| !covered.missing.contains(what));
+    let found = named(found.collect());
+    Ok((format!("Covered {found} on the screen"), None))
 }
 
 pub(super) fn punch_ins(edit: &mut Edit) -> Result<Report> {

@@ -2,7 +2,7 @@
 
 Open the app, or run `veecut studio` in the folder with your videos. The Mac app keeps your projects and exports in `~/Movies/VeeCut`. `veecut studio -p PROJECT` opens one project. If VeeCut says that ffmpeg is missing, press **Get it**.
 
-On this page: [make a first cut](#make-a-first-cut) · [the window](#the-window) · [say what should change](#say-what-should-change) · [cut](#cut-and-arrange) · [captions](#captions) · [sound](#music-sounds-and-voices) · [text, effects and stickers](#text-effects-and-stickers) · [settings of a clip](#settings-of-a-clip) · [free footage](#free-footage-and-rights) · [export](#export) · [shortcuts](#keyboard-shortcuts)
+On this page: [make a first cut](#make-a-first-cut) · [the window](#the-window) · [say what should change](#say-what-should-change) · [cut](#cut-and-arrange) · [hide names](#hide-names-and-links) · [captions](#captions) · [sound](#music-sounds-and-voices) · [text, effects and stickers](#text-effects-and-stickers) · [settings of a clip](#settings-of-a-clip) · [free footage](#free-footage-and-rights) · [export](#export) · [shortcuts](#keyboard-shortcuts)
 
 ## Make a first cut
 
@@ -67,6 +67,14 @@ Right-click anything to see what you can do with it. **Replace** puts another fi
 **On the picture** you can drag things to move them, pull a corner to size them and turn the round handle. Double-click a title or caption to change its words. Shift keeps a move on one line, and Option with the arrow keys moves by one pixel.
 
 **A file is missing?** If you moved or renamed a recording, VeeCut names it and offers **Find in a folder**. `veecut relink` does the same in a terminal.
+
+## Hide names and links
+
+A screen recording can show names, profile links or email addresses of other people. Type "blur the names", "hide the links" or "hide Maria Santos" in the prompt box. VeeCut reads the recording on your computer, which takes about half as long as the recording, and covers the text wherever it shows, also while the page scrolls. After that, one more name takes seconds.
+
+VeeCut lists the names it covered and the lines that may be names too. **Watch the whole video before you post it.** A name can be misread, and faces and pictures are not covered. "Show the names again" takes the covers off.
+
+It works on a Mac and on Windows, where the text recognition of your Windows language has to be installed.
 
 ## Captions
 

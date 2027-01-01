@@ -1028,6 +1028,17 @@ pub(super) const HALVES: &[(&str, &str)] = &[
     ("kanang kalahati", "right"),
 ];
 
+/// What somebody can cover on a recorded screen. Outside that request "name" can be a name tag.
+#[rustfmt::skip]
+pub(super) const SCREEN_TEXT: &[(&str, &[&str])] = &[
+    ("names", &["name", "names", "people's names", "pangalan", "pangalan ng tao"]),
+    ("links", &["link", "links", "url", "urls", "linkedin link", "linkedin links", "linkedin urls"]),
+    ("handles", &["username", "usernames", "user names", "handle", "handles", "@names", "@handles"]),
+    ("emails", &["email", "emails", "email address", "email addresses"]),
+    ("numbers", &["phone number", "phone numbers", "cellphone number", "cellphone numbers",
+        "mobile number", "mobile numbers", "cell number", "cell numbers"]),
+];
+
 /// Words that carry no meaning of their own here.
 #[rustfmt::skip]
 pub(super) const FILLING: &[&str] = &[

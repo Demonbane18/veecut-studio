@@ -346,6 +346,7 @@ const PICKED: &[(&str, Open)] = &[
 
 /// Actions that take something out, or change all of the video. Nobody is led to one by a guess.
 const WIDE: &[&str] = &[
+    "hide_text",
     "bring_back_pauses",
     "fill_frame",
     "cut_part",

@@ -668,6 +668,27 @@ In another shape captions under the picture get smaller until none of their page
 `fill_again` takes that back before another shape. `between` gives the blocks
 of writing for the time of one title. Nothing of it is saved but the result.
 
+**Hidden text** (`hide/`, `Project::hidden`, format 6). `hide_text` covers names, links, @names, email
+addresses, phone numbers or typed words in recordings. `read.rs` reads a picture with Vision on a Mac
+(revision 2 on the processor: the newer one needs half a minute to get ready and can fail) and with
+Windows.Media.Ocr on Windows; both take one picture at a time, 0.16 s for a screen on an M5. So `mod.rs`
+reads about twice a second where something moves and follows each line by its pixels from frame to frame
+in between (`follow`, `shift`). A frame on which most lines are lost, or much changed without scrolling
+(a fade, a zoom, another page), is read at once. A new line is followed back to the last read, a lost one
+stays covered until the next. Nine minutes of a busy screen take about five minutes, once: the text is
+kept in the project's `.cache/text`, and a new name then takes seconds. That file holds what the screen
+said, like a transcript, and stays on the computer.
+`find.rs` decides what is a name: a known first name with the words after it
+(`assets/names/first-names.txt`), or a page that spells it twice ("Syra Velasco @syra-velasco-4kQx",
+"/in/syra-velasco-1a2b") or says "· 3rd" behind it. Each name is then looked for everywhere, a wrong
+letter in six allowed, also cut off and inside links. Other lines that could be names are reported and not
+covered. The places are kept by asset in source time, packed into one line of text for each recording.
+`render/compose.rs` covers them in `layer`, right after decoding, which everything a clip is drawn by goes
+through, with the mean colour of the place: a blur can be undone. An older build would show them, so a
+project with `hidden` has format 6, which it refuses. Recordings added later and files the clip tools make
+are not read by themselves (`unread`); every export warns about them, and the hand-off to other editors
+says that it has no covers.
+
 **Captions in the picture** (`writing::has_captions`). Recorders and other editors put captions into the
 picture, and a second set over them cannot be read. A talking head or a tutorial is looked at 24 times
 while somebody talks, each time twice, 1.2 s apart. Sharp letters in the lower half, at one height and

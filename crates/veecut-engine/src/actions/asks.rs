@@ -480,6 +480,160 @@ pub(super) fn inputs(
     Some(if fits { ask.done() } else { None })
 }
 
+/// "Hide Maria Santos and Syra Velasco." Read the names before a title, a place or a time
+/// can take part of one. Anything other than a name or a whole quoted text needs its own verb.
+pub(super) fn hide_text(project: &Project, words: &[Lexeme]) -> Option<Inputs> {
+    use super::understand::{Known, as_typed, known};
+    use super::words::SCREEN_TEXT;
+
+    let polite = |w: &Lexeme| matches!(w.word.as_str(), "please" | "pls" | "po" | "paki");
+    let mut words = words;
+    while words.first().is_some_and(polite) {
+        words = &words[1..];
+    }
+    while words.last().is_some_and(polite) {
+        words = &words[..words.len() - 1];
+    }
+    if let [first, second, rest @ ..] = words
+        && matches!(first.word.as_str(), "can" | "could" | "would")
+        && second.word == "you"
+    {
+        words = rest;
+    }
+    let what = |group: &str| Inputs::from([("what".into(), group.into())]);
+    let first = words.first()?.word.as_str();
+    // "Show the names again", "remove the blur from the links": only these, and nothing else that is
+    // private.
+    if matches!(first, "show" | "ipakita" | "unblur" | "remove") {
+        // As typed: "links" looks like a slip of a word with another meaning.
+        let typed: Vec<String> = words[1..].iter().map(|w| w.raw.to_lowercase()).collect();
+        let mut said: Vec<&str> = typed.iter().map(String::as_str).collect();
+        let blur = said
+            .iter()
+            .position(|w| *w == "blur")
+            .filter(|_| first == "remove");
+        if let Some(at) = blur {
+            said.drain(..=at);
+        } else if first == "remove" {
+            return None;
+        }
+        let before = said.len();
+        said.retain(|w| !["again", "ulit"].contains(w));
+        let again = said.len() < before || first != "show" && first != "ipakita";
+        said.retain(|w| {
+            ![
+                "the", "all", "from", "sa", "yung", "ung", "ang", "mga", "mo",
+            ]
+            .contains(w)
+        });
+        let said = said.join(" ");
+        let (group, _) = (SCREEN_TEXT.iter()).find(|(_, phrases)| {
+            phrases
+                .iter()
+                .any(|phrase| phrase.eq_ignore_ascii_case(&said))
+        })?;
+        let hidden = project.hidden.as_ref();
+        let known = hidden.is_some_and(|hidden| hidden.what.iter().any(|what| what == group));
+        return (again || known).then(|| {
+            let mut inputs = what("nothing");
+            inputs.insert("text".into(), (*group).into());
+            inputs
+        });
+    }
+    if !matches!(
+        first,
+        "hide" | "blur" | "cover" | "censor" | "takpan" | "itago" | "i" | "palabuin"
+    ) {
+        return None;
+    }
+    let (Known::Meaning("HIDE"), used) = known(words) else {
+        return None;
+    };
+    words = &words[used..];
+    let article = |w: &Lexeme| {
+        matches!(
+            w.word.as_str(),
+            "mo" | "po" | "yung" | "ung" | "ang" | "the" | "all" | "mga"
+        )
+    };
+    while words.first().is_some_and(article) {
+        words = &words[1..];
+    }
+    for suffix in ["on the screen", "on screen", "sa screen"] {
+        let n = suffix.split(' ').count();
+        if words.len() > n
+            && words[words.len() - n..]
+                .iter()
+                .map(|w| w.word.as_str())
+                .eq(suffix.split(' '))
+        {
+            words = &words[..words.len() - n];
+            break;
+        }
+    }
+    if !words.iter().any(|w| w.quoted) {
+        let target = |phrase: &str| {
+            let mut parts = phrase.split(' ');
+            words.iter().all(|w| {
+                parts
+                    .next()
+                    .is_some_and(|part| w.raw.eq_ignore_ascii_case(part))
+            }) && parts.next().is_none()
+        };
+        if target("presenter's name") {
+            return super::text::written(project)
+                .next()
+                .is_none()
+                .then(|| what("names"));
+        }
+        for (group, phrases) in SCREEN_TEXT {
+            if phrases.iter().any(|phrase| target(phrase)) {
+                return Some(what(group));
+            }
+        }
+    }
+    if words.first().is_some_and(|w| {
+        matches!(
+            w.word.as_str(),
+            "name" | "names" | "word" | "words" | "text" | "pangalan" | "si"
+        )
+    }) {
+        words = &words[1..];
+    }
+    let mut texts = Vec::new();
+    for part in words.split(|w| matches!(w.word.as_str(), "and" | "at" | "," | "&")) {
+        let text = match part {
+            [one] if one.quoted => one.raw.clone(),
+            [_, _, ..]
+                if part.len() <= 4
+                    && part.iter().all(|w| {
+                        !w.quoted
+                            && w.raw.starts_with(char::is_uppercase)
+                            && w.raw.chars().all(char::is_alphabetic)
+                            // As typed: "Frenzo" is no slip of a word, and "Mark" no order.
+                            && (crate::hide::first_name(&w.raw)
+                                || known(&[Lexeme {
+                                    word: w.raw.to_lowercase(),
+                                    ..w.clone()
+                                }])
+                                .0 == Known::Nothing)
+                    }) =>
+            {
+                as_typed(part, 0..part.len())
+            }
+            _ => return None,
+        };
+        if text.is_empty()
+            || text.contains([',', ';', '\n'])
+            || crate::hide::GROUPS.contains(&text.as_str())
+        {
+            return None;
+        }
+        texts.push(text);
+    }
+    Some(Inputs::from([("text".into(), texts.join(", "))]))
+}
+
 /// The words and pictures on the video, as people call them and as `remove`, `move` and
 /// `change_text` do.
 const TEXTS: Names = &[

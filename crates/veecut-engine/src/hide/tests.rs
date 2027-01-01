@@ -258,7 +258,7 @@ fn many_places_become_few_and_none_is_lost() {
     // One that stands, read in two ways, and one that scrolls through for a second.
     let mut all = vec![(0, 300, place(0.5)), (100, 104, place(0.501))];
     all.extend((0..30).map(|i| (i, i + 1, place(0.9 - i as f32 * 0.01))));
-    let few = fewer(all.clone());
+    let few = fewer(all.clone(), Vec::new());
     assert!(few.len() <= 12, "{}", few.len());
     for (from, to, place) in all {
         for frame in from..to {
@@ -270,5 +270,25 @@ fn many_places_become_few_and_none_is_lost() {
                 "{frame} {y}"
             );
         }
+    }
+}
+
+#[test]
+fn the_same_name_on_every_line_is_not_one_tall_bar() {
+    let wanted = Wanted::new(&["Maria Santos".into()], []);
+    // Three comments of hers, read again and again while a camera picture moves beside them.
+    let lines = (0..10).flat_map(|i| [0.3, 0.36, 0.42].map(|y| seen(i * 9, i * 9 + 9, y)));
+    let page = Page {
+        fps: 30.0,
+        size: (1280, 720),
+        lines: lines.collect(),
+    };
+    let spots = spots(&page, &wanted);
+    for t in [0.9, 1.5, 2.5] {
+        assert!(covers(&spots, t, 0.3, 0.31) && covers(&spots, t, 0.3, 0.37));
+        assert!(
+            !covers(&spots, t, 0.3, 0.34) && !covers(&spots, t, 0.3, 0.4),
+            "{t}"
+        );
     }
 }

@@ -672,7 +672,7 @@ of writing for the time of one title. Nothing of it is saved but the result.
 addresses, phone numbers or typed words in recordings. `read.rs` reads a picture with Vision on a Mac
 (revision 2 on the processor: the newer one needs half a minute to get ready and can fail) and with
 Windows.Media.Ocr on Windows; both take one picture at a time, 0.16 s for a screen on an M5. So `mod.rs`
-reads about twice a second where something moves and follows each line by its pixels from frame to frame
+reads about three times a second where something moves and follows each line by its pixels from frame to frame
 in between (`follow`, `shift`). A frame on which most lines are lost, or much changed without scrolling
 (a fade, a zoom, another page), is read at once. A new line is followed back to the last read, a lost one
 stays covered until the next. Nine minutes of a busy screen take about five minutes, once: the text is

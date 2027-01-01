@@ -39,8 +39,9 @@ const FEW: usize = 2;
 const MUCH: f32 = 0.12;
 /// Seconds for which a text that fades in was there before it could be read, and after it was.
 const FADE: f64 = 0.4;
-/// Seconds between two reads while something moves.
-const READ_EVERY: f64 = 0.5;
+/// Seconds between two reads while something moves. A text that is too faint in one is read in the
+/// next, before the page goes on.
+const READ_EVERY: f64 = 0.3;
 /// Seconds for which a text that comes and goes again was there all the time.
 const GAP: f64 = 0.5;
 
@@ -273,7 +274,7 @@ fn page(
 fn kept(path: &Path, dir: &Path) -> Result<PathBuf> {
     use sha2::{Digest, Sha256};
     let meta = std::fs::metadata(path).with_context(|| format!("opening {}", path.display()))?;
-    let id = format!("3 {} {} {:?}", path.display(), meta.len(), meta.modified()?);
+    let id = format!("4 {} {} {:?}", path.display(), meta.len(), meta.modified()?);
     let id: String = Sha256::digest(id)
         .iter()
         .take(10)
@@ -322,7 +323,7 @@ fn video(
     })
 }
 
-/// Reads the frames from `from` to `to` about twice a second where something moves, and follows each
+/// Reads the frames from `from` to `to` about three times a second where something moves, and follows each
 /// line by its pixels from frame to frame in between. A frame on which most lines are lost, as on
 /// another page, is read at once.
 fn stretch(
@@ -586,6 +587,7 @@ fn spots(page: &Page, wanted: &Wanted) -> Vec<Spot> {
     // By what they say, to follow each one where it moves.
     let mut texts: BTreeMap<String, Vec<(usize, usize, Rect)>> = BTreeMap::new();
     let fade = (FADE * page.fps) as usize;
+    let mut rooms = Vec::new();
     for seen in &page.lines {
         for range in wanted.in_line(&seen.words) {
             let words = &seen.words[range];
@@ -609,7 +611,7 @@ fn spots(page: &Page, wanted: &Wanted) -> Vec<Spot> {
                     h: place.h * 3.0,
                     ..place
                 };
-                all.push((from.saturating_sub(fade), from, room));
+                rooms.push((from.saturating_sub(fade), from, room));
             }
             // Three steps of a moving line together, for a third of the spots.
             for steps in seen.path.chunks(3) {
@@ -645,7 +647,13 @@ fn spots(page: &Page, wanted: &Wanted) -> Vec<Spot> {
             let later = places[i + 1..]
                 .iter()
                 .take_while(|(from, ..)| *from <= to + gap);
-            let next = later.filter(|(next, ..)| *next >= to).find(near);
+            // The nearest: a page can have the same name on every line.
+            let way =
+                |(.., b): &&(usize, usize, Rect)| (b.x - place.x).abs() + (b.y - place.y).abs();
+            let next = later
+                .filter(|(next, ..)| *next >= to)
+                .filter(near)
+                .min_by(|a, b| way(a).total_cmp(&way(b)));
             all.push((from, to, place));
             // Blurred by its speed it is a little early in the new place, or late in the old one.
             if let Some(&(next, _, there)) = next {
@@ -653,7 +661,7 @@ fn spots(page: &Page, wanted: &Wanted) -> Vec<Spot> {
             }
         }
     }
-    let all = fewer(all);
+    let all = fewer(all, rooms);
     let second = |frame: usize| frame as f64 / page.fps;
     // A frame more on both sides: the edit can have another frame rate than the recording.
     let spot = |(from, to, place): (usize, usize, Rect)| Spot {
@@ -665,8 +673,12 @@ fn spots(page: &Page, wanted: &Wanted) -> Vec<Spot> {
 }
 
 /// The same places in fewer spots: what moves is taken three frames at a time, and places that lie
-/// on each other become one.
-fn fewer(all: Vec<(usize, usize, Rect)>) -> Vec<(usize, usize, Rect)> {
+/// on each other become one. Of `rooms`, before a text could be read, only those count where nothing was
+/// covered until then: elsewhere it is one that was read in another way.
+fn fewer(
+    all: Vec<(usize, usize, Rect)>,
+    rooms: Vec<(usize, usize, Rect)>,
+) -> Vec<(usize, usize, Rect)> {
     const STEP: usize = 3;
     let near = |a: Rect, b: Rect| {
         let same = |a: f32, b: f32| (a - b).abs() < 0.003;
@@ -679,8 +691,26 @@ fn fewer(all: Vec<(usize, usize, Rect)>) -> Vec<(usize, usize, Rect)> {
     let over = |a: Rect, b: Rect| {
         let w = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
         let h = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
-        w > 0.0 && h > 0.0 && w * h > 0.4 * (a.w * a.h).min(b.w * b.h)
+        let both = hull(a, b);
+        // One bar over two lines would hide what is between them.
+        w > 0.0 && h > 0.0 && both.w * both.h < 1.3 * (a.w * a.h + b.w * b.h - w * h)
     };
+    let mut covered: BTreeMap<usize, Vec<Rect>> = BTreeMap::new();
+    for (from, to, place) in &all {
+        for slice in from / STEP..to.div_ceil(STEP) {
+            covered.entry(slice).or_default().push(*place);
+        }
+    }
+    let new = |(_, from, room): &(usize, usize, Rect)| {
+        let (x, y) = (room.x + room.w / 2.0, room.y + room.h / 2.0);
+        let before = covered
+            .get(&(from / STEP).saturating_sub(1))
+            .into_iter()
+            .flatten();
+        let over = |r: &Rect| (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y);
+        !before.into_iter().any(over)
+    };
+    let all: Vec<_> = rooms.into_iter().filter(new).chain(all).collect();
     let (mut long, short): (Vec<_>, Vec<_>) =
         all.into_iter().partition(|(from, to, _)| to - from > 30);
     long.sort_by_key(|(from, ..)| *from);

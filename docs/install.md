@@ -23,6 +23,7 @@ The `veecut` file beside the app is the command for the terminal. Run `./veecut 
 <details>
 <summary>Which release has what, and how each one was tested</summary>
 
+- [v0.6.2](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.6.2) is the release to use. It closes a security hole in how earlier versions start [OpenCode](agents.md), also for a provider with a key. On Windows it also exports long edits through a `.cmd` FFmpeg and saves while another program has the project open. Tested on a Mac and on a Windows 10 PC.
 - [v0.6.1](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.6.1) protects voice recordings and finished exports when a save fails. On Windows it retries brief file locks. Recovery and exports were tested on a Mac, and held files on GitHub's Windows machine.
 - [v0.6.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.6.0) closed a security hole that every version before it has: a workspace from someone else could run programs on your computer once [OpenCode](agents.md) took a request in it. Requests go to any connected agent that can work, and you can pay a model provider with your own key. Tried on a Mac with OpenCode's free models and with Claude. Not tested yet: a provider with a real key, and Grok Build and Qwen Code with a real account.
 - [v0.5.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.5.0) let an agent make its own graphics with [Free hand](agents.md#free-hand), used styles only when you pick them, and fixed speech to text on Windows PCs without AVX-512. Free hand was tried on a Mac with Claude, Codex and OpenCode.
@@ -51,7 +52,7 @@ CI builds VeeCut and runs every test on macOS, Ubuntu and Windows (x64).
 
 `veecut.exe` is not signed, so SmartScreen may warn the first time. `.\veecut.exe doctor` shows what is ready and what is missing.
 
-CI runs every test on Windows, but nobody has tried v0.4.0 or later by hand on a Windows PC yet. The last version tried by hand was v0.1.0 on Windows 10: playback, a trim with Undo and Redo, and a 720p export worked. Agents, speech to text, AI voices and recording are untried there. Speech to text on the PC itself needs a processor with AVX2, which most PCs since about 2013 have; without it, use Groq.
+CI runs every test on Windows. On a Windows 10 PC we also tried a whole first edit of the sample, stabilizing, exports, undo and redo, and requests to OpenCode's free model. Mouse and keyboard work in the editor, speech to text, AI voices, recording and **Get it** for FFmpeg are untried there. Speech to text on the PC itself needs a processor with AVX2, which most PCs since about 2013 have; without it, use Groq.
 
 <details>
 <summary>Development builds and building on Windows</summary>

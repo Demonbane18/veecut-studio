@@ -2,7 +2,9 @@
 
 What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
-## Unreleased
+## [0.6.2](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.6.2) - 2027-01-01
+
+Please update if you use OpenCode or pay a model provider with a key: this closes a security hole that every earlier version has. Edits you made before open and look the same.
 
 - **Security:** OpenCode, also for a provider with a key, works only through VeeCut's own tools now when VeeCut starts it. It has no shell of its own unless you turn on Free hand, and OpenCode settings in your home folder or your environment no longer change what it may do.
 - On Windows, edits with about 30 clips or more can be exported when `ffmpeg` on your PATH is a `.cmd` launcher. They failed with "The command line is too long."

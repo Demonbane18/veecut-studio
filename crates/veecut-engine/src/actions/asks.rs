@@ -604,6 +604,12 @@ pub(super) fn hide_text(project: &Project, words: &[Lexeme]) -> Option<Inputs> {
     for part in words.split(|w| matches!(w.word.as_str(), "and" | "at" | "," | "&")) {
         let text = match part {
             [one] if one.quoted => one.raw.clone(),
+            // "Angela" alone is a name, and "Captions" is not.
+            [one]
+                if one.raw.starts_with(char::is_uppercase) && crate::hide::first_name(&one.raw) =>
+            {
+                as_typed(part, 0..1)
+            }
             [_, _, ..]
                 if part.len() <= 4
                     && part.iter().all(|w| {
@@ -612,6 +618,7 @@ pub(super) fn hide_text(project: &Project, words: &[Lexeme]) -> Option<Inputs> {
                             && w.raw.chars().all(char::is_alphabetic)
                             // As typed: "Frenzo" is no slip of a word, and "Mark" no order.
                             && (crate::hide::first_name(&w.raw)
+                                || w.raw.chars().count() == 1
                                 || known(&[Lexeme {
                                     word: w.raw.to_lowercase(),
                                     ..w.clone()

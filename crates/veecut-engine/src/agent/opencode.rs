@@ -254,9 +254,9 @@ const AGENT: &str = "veecut";
 const PURE: &str = "OPENCODE_PURE";
 
 /// The variables around VeeCut that OpenCode does not get when it starts with `env`: all of its own
-/// but those of the sign-in, the data and the program. Many name more settings, which count beside or
-/// above the rules, and every version brings new ones. Empty for another agent and for a command the
-/// person wrote.
+/// but those of the sign-in, the password of its local server, the data and the program. Many name
+/// more settings, which count beside or above the rules, and every version brings new ones. Empty for
+/// another agent and for a command the person wrote.
 pub(super) fn left_out(env: &[(&'static str, String)]) -> Vec<OsString> {
     if !env.iter().any(|(name, _)| *name == PURE) {
         return Vec::new();
@@ -268,12 +268,14 @@ pub(super) fn left_out(env: &[(&'static str, String)]) -> Vec<OsString> {
 }
 
 fn is_setting(name: &str) -> bool {
-    const KEPT: [&str; 5] = [
+    const KEPT: [&str; 7] = [
         "OPENCODE_API_KEY",
         "OPENCODE_AUTH_CONTENT",
         "OPENCODE_BIN_PATH",
         "OPENCODE_CONSOLE_TOKEN",
         "OPENCODE_DB",
+        "OPENCODE_SERVER_PASSWORD",
+        "OPENCODE_SERVER_USERNAME",
     ];
     // Windows does not tell capitals from small letters here.
     let name = name.to_ascii_uppercase();
@@ -634,7 +636,13 @@ mod tests {
         ] {
             assert!(is_setting(name), "{name}");
         }
-        for name in ["OPENCODE_API_KEY", "OPENCODE_DB", "OPENAI_API_KEY", "PATH"] {
+        for name in [
+            "OPENCODE_API_KEY",
+            "OPENCODE_DB",
+            "OPENCODE_SERVER_PASSWORD",
+            "OPENAI_API_KEY",
+            "PATH",
+        ] {
             assert!(!is_setting(name), "{name}");
         }
         // Another agent, or a command the person wrote, keeps everything.

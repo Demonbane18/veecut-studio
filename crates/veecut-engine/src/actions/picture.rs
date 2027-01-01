@@ -522,7 +522,8 @@ pub(super) fn hide_text(edit: &mut Edit) -> Result<Report> {
                 .push(format!("Covered: {}.", list(&covered.names)));
         }
         if !covered.maybe.is_empty() {
-            let maybe = list(&covered.maybe);
+            // All of them: what is left out here would stay readable without a word.
+            let maybe = covered.maybe.join(", ");
             edit.warnings.push(format!(
                 "Not covered, and maybe names too: {maybe}. Say \"hide\" and the name."
             ));

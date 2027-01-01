@@ -209,8 +209,20 @@ pub fn hide(job: &mut Job, project: &mut Project, what: &[String]) -> Result<Cov
     } else {
         BTreeMap::new()
     };
-    let mut maybe = often(maybe);
-    maybe.retain(|name| wanted.in_line(&[(name.clone(), Rect::FULL)]).is_empty());
+    let mut asked: Vec<String> = Vec::new();
+    for name in often(maybe) {
+        let line = [(name.clone(), Rect::FULL)];
+        // One that was misread or cut off goes with the other.
+        let same = |other: &String| {
+            other.len() + 1 >= name.len()
+                && !Wanted::new(std::slice::from_ref(other), [])
+                    .in_line(&line)
+                    .is_empty()
+        };
+        if wanted.in_line(&line).is_empty() && !asked.iter().any(same) {
+            asked.push(name);
+        }
+    }
     let mut texts: Vec<String> = all
         .what
         .iter()
@@ -221,7 +233,7 @@ pub fn hide(job: &mut Job, project: &mut Project, what: &[String]) -> Result<Cov
     project.hidden = Some(all);
     Ok(Covered {
         names: texts,
-        maybe,
+        maybe: asked,
         missing,
     })
 }

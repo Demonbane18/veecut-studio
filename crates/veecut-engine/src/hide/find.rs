@@ -203,7 +203,8 @@ pub(super) fn all_handles<'l>(lines: impl Iterator<Item = &'l [Word]>) -> HashSe
 }
 
 /// Lines that could be a name and have no first name VeeCut knows, for the person to decide. A word
-/// that a page also writes small is no name.
+/// that a page also writes small is no name. Also a first name on a line of its own, which can be a
+/// word ("Mark"), and a name that is cut short ("Syra V.").
 pub(super) fn maybe_names<'l>(
     lines: impl Iterator<Item = &'l [Word]> + Clone,
 ) -> BTreeMap<String, usize> {
@@ -227,7 +228,14 @@ pub(super) fn maybe_names<'l>(
             .take_while(|(word, _)| word.starts_with(char::is_alphabetic))
             .count();
         let said = &line[..said];
-        if (2..=3).contains(&said.len()) && said.iter().all(like) && names(line).is_empty() {
+        let initial =
+            |(word, _): &Word| capital(word) && word.ends_with('.') && word.chars().count() == 2;
+        let maybe = match said {
+            [(one, _)] => line.len() == 1 && first_name(one) && !in_menu(one),
+            [(first, _), last] if initial(last) => capital(first) && !in_menu(first),
+            _ => (2..=3).contains(&said.len()) && said.iter().all(like),
+        };
+        if maybe && names(line).is_empty() {
             *all.entry(text(said)).or_default() += 1;
         }
     }
@@ -307,8 +315,8 @@ fn like(line: &[Word], wanted: &str) -> Vec<Range<usize>> {
     let mut found = Vec::new();
     for from in 0..line.len() {
         let mut said = String::new();
-        for to in from..line.len() {
-            said.push_str(&letters[to]);
+        for (to, word) in letters.iter().enumerate().skip(from) {
+            said.push_str(word);
             let now = said.chars().count();
             // "maria-santos-1a2b3c4d5" in a link
             let inside = from == to && length >= 6 && said.contains(wanted);
@@ -403,9 +411,15 @@ mod tests {
             line("Featured Posts"),
             line("Maria Santos"),
             line("see Syra Velasco"),
+            line("Mark"),
+            line("Mark the day"),
+            line("Members"),
+            line("SV V."),
+            line("SV G"),
         ];
         let maybe = maybe_names(lines.iter().map(Vec::as_slice));
-        assert_eq!(maybe.into_keys().collect::<Vec<_>>(), ["Syra Velasco"]);
+        let maybe: Vec<_> = maybe.into_keys().collect();
+        assert_eq!(maybe, ["Mark", "SV V", "Syra Velasco"]);
     }
 
     #[test]

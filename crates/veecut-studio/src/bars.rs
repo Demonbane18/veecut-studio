@@ -177,7 +177,7 @@ impl Studio {
                 self.refresh_projects();
                 self.start.refresh(&self.workspace);
             }
-            Err(error) => self.notice(format!("Could not save the project: {error:#}")),
+            Err(error) => self.not_saved(&error),
         }
     }
 
@@ -337,6 +337,8 @@ mod tests {
         }
         let mut rig = small();
         rig.studio.autosave_failed = true;
+        rig.studio.save_tried = Instant::now() + Duration::from_secs(60);
+        rig.studio.document.as_mut().unwrap().dirty = Some(Instant::now());
         let name = rig.project().name.clone();
         for size in [
             SMALLEST,

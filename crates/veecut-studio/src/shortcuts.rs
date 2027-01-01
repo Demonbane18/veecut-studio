@@ -600,7 +600,7 @@ impl Studio {
                     Ok(()) => self.post_status(StatusKind::Success, "Saved"),
                     Err(error) => {
                         self.autosave_failed = true;
-                        self.notice(format!("Could not save the project: {error:#}"));
+                        self.not_saved(&error);
                     }
                 }
             }

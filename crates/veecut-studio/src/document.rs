@@ -185,6 +185,13 @@ impl Studio {
     }
 
     pub(super) fn save(&mut self) -> Result<()> {
+        self.save_edit()?;
+        self.autosave_failed = false;
+        self.notices.saved();
+        Ok(())
+    }
+
+    fn save_edit(&mut self) -> Result<()> {
         self.reload_external(false)?;
         let Some(doc) = &mut self.document else {
             return Ok(());
@@ -200,7 +207,6 @@ impl Studio {
                 doc.base = base;
                 doc.modified = mtime(&doc.path);
                 doc.dirty = None;
-                self.autosave_failed = false;
                 Ok(())
             }
             // Someone saved between the check above and this save. Take theirs and keep this
@@ -289,14 +295,16 @@ impl Studio {
     pub(super) fn autosave(&mut self, ctx: &egui::Context) {
         const SOON: Duration = Duration::from_millis(800);
         const AGAIN: Duration = Duration::from_secs(2);
-        let Some((doc, edited)) = self
-            .document
-            .as_ref()
-            .and_then(|doc| Some((doc, doc.dirty?)))
-        else {
+        let Some(doc) = &self.document else { return };
+        let failed = self.autosave_failed;
+        let Some(edited) = doc.dirty else {
+            // Another program's version took its place, and what was not saved is kept beside it.
+            if failed {
+                self.autosave_failed = false;
+                self.notices.saved();
+            }
             return;
         };
-        let failed = self.autosave_failed;
         let wait = match failed {
             true => AGAIN.saturating_sub(self.save_tried.elapsed()),
             false => SOON.saturating_sub(edited.elapsed()),
@@ -317,16 +325,12 @@ impl Studio {
             )),
             false => self.save(),
         };
-        self.autosave_failed = saved.is_err();
-        match saved {
-            Ok(()) if failed => self.post_status(StatusKind::Success, "Saved"),
-            Ok(()) => {}
-            Err(error) => {
-                self.save_tried = Instant::now();
-                ctx.request_repaint_after(AGAIN);
-                if !failed {
-                    self.notice(format!("Could not save the project: {error:#}"));
-                }
+        if let Err(error) = saved {
+            self.autosave_failed = true;
+            self.save_tried = Instant::now();
+            ctx.request_repaint_after(AGAIN);
+            if !failed {
+                self.not_saved(&error);
             }
         }
     }
@@ -453,8 +457,30 @@ mod tests {
         read_only(false);
         until(&mut rig, false);
         assert!(rig.sees("Saved") && !rig.sees("Not saved"));
+        // What is no longer true is no longer said, and nothing is said instead.
+        assert_eq!(rig.studio.notices.first_error(), None);
         assert_eq!(on_disk(), "After");
         assert!(rig.studio.document.as_ref().unwrap().dirty.is_none());
+
+        // Another program changes the project before the next try: where the edit went stays on screen.
+        read_only(true);
+        let value = json!("Ours");
+        let path = "/name".into();
+        assert!(rig.studio.apply(vec![Op::Set { path, value }]));
+        until(&mut rig, true);
+        read_only(false);
+        let mut theirs = Project::load(&file).unwrap();
+        theirs.name = "Theirs".into();
+        std::thread::sleep(Duration::from_millis(20));
+        ws.save_project(&dir, &theirs).unwrap();
+        until(&mut rig, false);
+        assert_eq!(rig.studio.notices.first_error(), None);
+        let says = |part: &crate::testing::Part| part.name.contains("Your unsaved edit is in");
+        assert!(rig.parts.iter().any(says), "the warning is gone");
+        assert_eq!(
+            (on_disk(), rig.project().name.as_str()),
+            ("Theirs".into(), "Theirs")
+        );
     }
 
     #[test]

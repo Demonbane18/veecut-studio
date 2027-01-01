@@ -79,6 +79,14 @@ impl From<GenerateMedia> for Media {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct StyleArgs {
+    /// The setting to change, by its name in my-style.toml, for example captions.position.
+    key: Option<String>,
+    /// Its new value, as text.
+    value: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct GenerateModelsArgs {
     /// Which models to list: video, image, song or sound.
     media: GenerateMedia,
@@ -337,6 +345,11 @@ fn tools() -> &'static [Tool] {
                 name: "note",
                 description: "Pin the user's note to a moment; with rule=true also save it as a lasting rule in my-rules.md.",
                 schema: input_schema::<NoteArgs>(),
+            },
+            Tool {
+                name: "style",
+                description: "The user's lasting style, my-style.toml, which every new edit starts from: shape, pace, hook, captions, sound. Without arguments it shows every setting. With key and value it changes one, for example key \"captions.position\", value \"lower\", or key \"pace\", value \"tight\"; a wrong one changes nothing and the error says what fits. Only for what the user wants in every video from now on; edits made before keep theirs.",
+                schema: input_schema::<StyleArgs>(),
             },
             Tool {
                 name: "undo",
@@ -785,6 +798,15 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
         })
         .map_err(crate::speak_cmd::ask_the_person),
         "note" => project_call(ws, args, Ctx::note),
+        "style" => project_call(ws, args, |ctx, args: StyleArgs| {
+            ctx.style(match (args.key, args.value) {
+                (Some(key), Some(value)) => Some(StyleCommand::Set { key, value }),
+                (None, None) => None,
+                _ => {
+                    bail!("give both key and value to change a setting, or neither to see them all")
+                }
+            })
+        }),
         "undo" => project_call(ws, args, |ctx, args| ctx.undo(args, false)),
         "redo" => project_call(ws, args, |ctx, args| ctx.undo(args, true)),
         "skills_search" => {
@@ -1601,6 +1623,35 @@ mod tests {
         let call: Value = serde_json::from_str(call).unwrap();
         assert_eq!(call["kind"], "music-video");
         validate_args("edit", &call).unwrap();
+    }
+
+    /// "From now on, captions lower", from an agent without a shell.
+    #[test]
+    fn a_lasting_style_is_shown_and_changed_with_one_tool() {
+        let temp = tempfile::tempdir().unwrap();
+        let ws = veecut_engine::workspace::Workspace::init(temp.path()).unwrap();
+        let root = Some(ws.root.clone());
+        let style = |args: Value| call(&root, "style", &args);
+        let position = || style(json!({})).unwrap().json["captions"]["position"].clone();
+        assert_ne!(position(), "lower");
+        style(json!({"key": "captions.position", "value": "lower"})).unwrap();
+        assert_eq!(position(), "lower");
+        let saved = std::fs::read(ws.style_path()).unwrap();
+        for (args, says) in [
+            (
+                json!({"key": "captions.position", "value": "nowhere"}),
+                "lower",
+            ),
+            (
+                json!({"key": "captions.nothing", "value": "lower"}),
+                "captions.size",
+            ),
+            (json!({"key": "pace"}), "both key and value"),
+        ] {
+            let error = format!("{:#}", style(args).err().unwrap());
+            assert!(error.contains(says), "{error}");
+        }
+        assert_eq!(std::fs::read(ws.style_path()).unwrap(), saved);
     }
 
     /// The note Studio sends, this server and the skill are read by the same agents.

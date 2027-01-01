@@ -217,6 +217,18 @@ impl Studio {
     }
 
     pub(super) fn reload_external(&mut self, force: bool) -> Result<()> {
+        self.reload(force)?;
+        // The file is there and can be read, and nothing waits to be saved: another program's version
+        // took the edit's place, or the file is back.
+        let settled = |doc: &Document| doc.dirty.is_none() && doc.modified.is_some();
+        if self.autosave_failed && self.document.as_ref().is_some_and(settled) {
+            self.autosave_failed = false;
+            self.notices.saved();
+        }
+        Ok(())
+    }
+
+    fn reload(&mut self, force: bool) -> Result<()> {
         let Some(doc) = &mut self.document else {
             return Ok(());
         };
@@ -297,14 +309,7 @@ impl Studio {
         const AGAIN: Duration = Duration::from_secs(2);
         let Some(doc) = &self.document else { return };
         let failed = self.autosave_failed;
-        let Some(edited) = doc.dirty else {
-            // Another program's version took its place, and what was not saved is kept beside it.
-            if failed {
-                self.autosave_failed = false;
-                self.notices.saved();
-            }
-            return;
-        };
+        let Some(edited) = doc.dirty else { return };
         let wait = match failed {
             true => AGAIN.saturating_sub(self.save_tried.elapsed()),
             false => SOON.saturating_sub(edited.elapsed()),
@@ -481,6 +486,34 @@ mod tests {
             (on_disk(), rig.project().name.as_str()),
             ("Theirs".into(), "Theirs")
         );
+
+        // The same with Save pressed: it was not saved, so it does not say so.
+        let save = |rig: &mut super::super::tests::Rig| {
+            let ctx = rig.ctx.clone();
+            rig.studio
+                .run_command(super::super::shortcuts::Command::Save, &ctx);
+            rig.frame(vec![]);
+        };
+        let value = json!("Ours again");
+        let path = "/name".into();
+        assert!(rig.studio.apply(vec![Op::Set { path, value }]));
+        theirs.name = "Theirs again".into();
+        std::thread::sleep(Duration::from_millis(20));
+        ws.save_project(&dir, &theirs).unwrap();
+        save(&mut rig);
+        assert!(rig.parts.iter().any(says), "Save hides where the edit went");
+
+        // Without the file nothing is saved, also when there is no edit to save.
+        let away = dir.join("away.json");
+        std::fs::rename(&file, &away).unwrap();
+        save(&mut rig);
+        for _ in 0..5 {
+            rig.frame(vec![]);
+        }
+        assert!(rig.sees("Not saved"));
+        std::fs::rename(&away, &file).unwrap();
+        until(&mut rig, false);
+        assert!(!rig.sees("Not saved"));
     }
 
     #[test]

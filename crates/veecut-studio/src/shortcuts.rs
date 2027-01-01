@@ -596,7 +596,11 @@ impl Studio {
             }
             Command::Save => {
                 self.finish_typing();
+                let shown = |studio: &Self| studio.document.as_ref().map(|doc| doc.revision);
+                let edit = shown(self);
                 match self.save() {
+                    // Another program's version can take its place, and that says so itself.
+                    Ok(()) if shown(self) != edit => {}
                     Ok(()) => self.post_status(StatusKind::Success, "Saved"),
                     Err(error) => {
                         self.autosave_failed = true;

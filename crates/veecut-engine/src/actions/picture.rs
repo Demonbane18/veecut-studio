@@ -529,7 +529,7 @@ pub(super) fn hide_text(edit: &mut Edit) -> Result<Report> {
             ));
         }
     }
-    edit.warnings.push("Watch the video before you post it. Names can be misread, and faces and pictures are not covered.".into());
+    edit.warnings.push("Watch the video before you post it. Names can be missed or misread, and faces and pictures are not covered.".into());
     let first = edit.p.main().items.iter().find_map(|item| {
         let clip = item.clip()?;
         let spots = edit.p.hidden.as_ref()?.spots.get(&clip.asset)?;

@@ -671,18 +671,22 @@ of writing for the time of one title. Nothing of it is saved but the result.
 **Hidden text** (`hide/`, `Project::hidden`, format 6). `hide_text` covers names, links, @names, email
 addresses, phone numbers or typed words in recordings. `read.rs` reads a picture with Vision on a Mac
 (revision 2 on the processor: the newer one needs half a minute to get ready and can fail) and with
-Windows.Media.Ocr on Windows; both take one picture at a time, 0.16 s for a screen on an M5. So `mod.rs`
+Windows.Media.Ocr on Windows; both take one picture at a time, 0.16 s for a screen on an M5. Windows
+skips short words that stand alone. `again.rs` cuts out what has edges as of letters and was not read,
+enlarges it, writes it three times in a row and reads that; two copies have to say the same. So `mod.rs`
 reads about three times a second where something moves and follows each line by its pixels from frame to frame
 in between (`follow`, `shift`). A frame on which most lines are lost, or much changed without scrolling
 (a fade, a zoom, another page), is read at once. A new line is followed back to the last read, a lost one
-stays covered until the next. Nine minutes of a busy screen take about five minutes, once: the text is
+stays covered until the next. What three lines did is what the page did: a line that this takes out of the
+picture is gone, and not the one that looks like it elsewhere. Nine minutes of a busy screen take about five minutes, once: the text is
 kept in the project's `.cache/text`, and a new name then takes seconds. That file holds what the screen
 said, like a transcript, and stays on the computer.
 `find.rs` decides what is a name: a known first name with the words after it
 (`assets/names/first-names.txt`), or a page that spells it twice ("Syra Velasco @syra-velasco-4kQx",
 "/in/syra-velasco-1a2b") or says "· 3rd" behind it. Each name is then looked for everywhere, a wrong
 letter in six allowed, also cut off and inside links. Other lines that could be names are reported and not
-covered. The places are kept by asset in source time, packed into one line of text for each recording.
+covered. The places are kept by asset in source time, packed into one line of text for each recording. `fewer` joins
+places only while the cover stays about as large as its text.
 `render/compose.rs` covers them in `layer`, right after decoding, which everything a clip is drawn by goes
 through, with the mean colour of the place: a blur can be undone. An older build would show them, so a
 project with `hidden` has format 6, which it refuses. Recordings added later and files the clip tools make

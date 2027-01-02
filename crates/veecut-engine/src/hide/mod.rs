@@ -54,9 +54,9 @@ struct Seen {
     words: Vec<Word>,
     /// From which frame on it was how many pixels right of and below where its words are.
     path: Vec<(usize, i32, i32)>,
-    /// It could not be followed, and stays where it was until the next read.
-    #[serde(skip)]
-    lost: bool,
+    /// The frame from which on it could not be followed. It is near there until the next read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lost: Option<usize>,
 }
 
 impl Seen {
@@ -193,12 +193,14 @@ pub fn hide(job: &mut Job, project: &mut Project, what: &[String]) -> Result<Cov
         )
         .with_context(|| format!("reading the text in {}", path.display()))?;
         before += long(asset);
-        pages.push((asset.id.clone(), page));
+        // One that stores a frame when something changes is read at the rate of the edit.
+        let between = asset.kind == AssetKind::Video && (asset.fps - page.fps).abs() > 0.5;
+        pages.push((asset.id.clone(), page, between));
     }
     let lines = || {
         pages
             .iter()
-            .flat_map(|(_, page)| page.lines.iter().map(|seen| &*seen.words))
+            .flat_map(|(_, page, _)| page.lines.iter().map(|seen| &*seen.words))
     };
     let named = all.what.iter().any(|what| what == "names");
     let names = if named {
@@ -220,8 +222,9 @@ pub fn hide(job: &mut Job, project: &mut Project, what: &[String]) -> Result<Cov
     // Nobody is told later that it is covered already.
     all.what.retain(|what| !missing.contains(what));
     all.spots.clear();
-    for (asset, page) in &pages {
-        all.spots.insert(asset.clone(), spots(page, &wanted));
+    for (asset, page, between) in &pages {
+        all.spots
+            .insert(asset.clone(), spots(page, &wanted, *between));
     }
     let often = |found: BTreeMap<String, usize>| {
         let mut found: Vec<(String, usize)> = found.into_iter().collect();
@@ -286,7 +289,7 @@ fn page(
             to: 1,
             words,
             path: vec![(0, 0, 0)],
-            lost: false,
+            lost: None,
         };
         Page {
             fps: 1.0,
@@ -313,7 +316,7 @@ fn page(
 fn kept(path: &Path, dir: &Path) -> Result<PathBuf> {
     use sha2::{Digest, Sha256};
     let meta = std::fs::metadata(path).with_context(|| format!("opening {}", path.display()))?;
-    let id = format!("5 {} {} {:?}", path.display(), meta.len(), meta.modified()?);
+    let id = format!("6 {} {} {:?}", path.display(), meta.len(), meta.modified()?);
     let id: String = Sha256::digest(id)
         .iter()
         .take(10)
@@ -450,9 +453,9 @@ fn look(
         };
         if let Some(i) = lines.iter().position(same) {
             lines.swap_remove(i);
-            seen.lost = false;
+            seen.lost = None;
             there.push(seen);
-        } else if !seen.lost && moved.len() > 1 {
+        } else if seen.lost.is_none() && moved.len() > 1 {
             // The reader missed it or read it in another way: its pixels were there until now.
             there.push(seen);
         } else {
@@ -465,7 +468,7 @@ fn look(
         to,
         words,
         path: vec![(at, 0, 0)],
-        lost: false,
+        lost: None,
     });
     let mut back: Vec<Seen> = new.collect();
     let mut way = (0, 0);
@@ -501,7 +504,15 @@ fn look(
                 None => {
                     // It faded in, or came with a new page, some time after the last read. While
                     // nothing moved it was not there, or it would be in the picture of that.
-                    seen.path[0].0 = moved[usize::from(waited && i > 0)].0 + 1;
+                    let since = moved[usize::from(waited && i > 0)].0 + 1;
+                    // The page can have moved just as it came.
+                    let page = ways.iter().find(|(way, n)| *way != (0, 0) && *n > 0);
+                    match page {
+                        Some(((dx, dy), _)) if since < now.0 => {
+                            seen.path.insert(0, (since, x + dx, y + dy));
+                        }
+                        _ => seen.path[0].0 = since,
+                    }
                     there.push(seen);
                 }
             }
@@ -524,7 +535,7 @@ fn follow(
     let (mut lost, mut scrolled, mut searches) = (0, 0, 6);
     there.sort_by_key(|seen| telling(seen, size, seen.path.len() - 1));
     for seen in there {
-        if seen.lost {
+        if seen.lost.is_some() {
             lost += 1;
             continue;
         }
@@ -546,7 +557,7 @@ fn follow(
             }
             None => {
                 searches -= i32::from(searches > 0);
-                seen.lost = true;
+                seen.lost = Some(at);
                 lost += 1;
             }
         }
@@ -644,6 +655,17 @@ fn shift(
     (best.0 <= SAME).then_some(best.1)
 }
 
+/// With so many times its height around it.
+fn wider(place: Rect, by: f32) -> Rect {
+    let more = place.h * by;
+    Rect {
+        x: place.x - more,
+        y: place.y - more,
+        w: place.w + 2.0 * more,
+        h: place.h + 2.0 * more,
+    }
+}
+
 /// The share of the picture that is another one in `a` than in `b`. A mouse pointer alone is none.
 fn changed(a: &[u8], b: &[u8], (w, h): (usize, usize)) -> f32 {
     let (mut others, mut all) = (0, 0);
@@ -690,8 +712,11 @@ fn around(words: &[Word]) -> Rect {
 
 /// From which frame to which, and where.
 type Stay = (usize, usize, Rect);
+/// The frame on which it came, and where.
+type Start = (usize, Rect);
 
-/// How far the page went to get to each frame on which it moved: what most of its lines did.
+/// How far the page went to get to each frame on which it moved: what most of its lines did, and at
+/// least three. In a zoom each goes its own way.
 fn ways(page: &Page) -> BTreeMap<usize, (i32, i32)> {
     let mut all: BTreeMap<usize, BTreeMap<(i32, i32), usize>> = BTreeMap::new();
     for step in page.lines.iter().flat_map(|seen| seen.path.windows(2)) {
@@ -700,14 +725,15 @@ fn ways(page: &Page) -> BTreeMap<usize, (i32, i32)> {
     }
     let most = |ways: BTreeMap<(i32, i32), usize>| ways.into_iter().max_by_key(|(_, n)| *n);
     all.into_iter()
-        .filter_map(|(frame, ways)| Some((frame, most(ways)?.0)))
+        .filter_map(|(frame, ways)| Some((frame, most(ways).filter(|(_, n)| *n > 2)?.0)))
         .collect()
 }
 
-/// Where and when to cover what is `wanted` of a page.
-fn spots(page: &Page, wanted: &Wanted) -> Vec<Spot> {
+/// Where and when to cover what is `wanted` of a page. With `between` the recording has frames that
+/// nobody looked at, on which a text is on its way from one place to the next.
+fn spots(page: &Page, wanted: &Wanted, between: bool) -> Vec<Spot> {
     // By what they say, to follow each one where it moves.
-    let mut texts: BTreeMap<String, (Vec<Stay>, Vec<(usize, Rect)>)> = BTreeMap::new();
+    let mut texts: BTreeMap<String, (Vec<Stay>, Vec<Start>)> = BTreeMap::new();
     let mut followed: Vec<Stay> = Vec::new();
     let fade = (FADE * page.fps) as usize;
     let mut rooms = Vec::new();
@@ -740,11 +766,10 @@ fn spots(page: &Page, wanted: &Wanted) -> Vec<Spot> {
                 }
             } else {
                 // It can slide into its place by a line while it fades in.
-                let place = at(then);
                 let room = Rect {
-                    y: place.y - place.h,
-                    h: place.h * 3.0,
-                    ..place
+                    x: at(then).x,
+                    w: place.w,
+                    ..wider(at(then), 1.0)
                 };
                 rooms.push((before.start, before.end, room));
             }
@@ -757,10 +782,17 @@ fn spots(page: &Page, wanted: &Wanted) -> Vec<Spot> {
                     // Blurred by its speed it is a little early in the new place, or late in the
                     // old one. A bar over a long way would hide the page between them.
                     let there = at(*next);
-                    if (there.y - place.y).abs() < place.h {
+                    if between || (there.y - place.y).abs() < place.h {
                         followed.push((to.saturating_sub(1), to + 1, hull(place, there)));
                     }
                 } else {
+                    // In a zoom it goes on by up to its height a frame, nobody knows where to.
+                    if let Some(lost) = seen.lost.filter(|lost| *lost < to) {
+                        for frame in lost..to + 3 {
+                            let by = (frame + 1 - lost).min(4) as f32;
+                            followed.push((frame, frame + 1, wider(place, by)));
+                        }
+                    }
                     ends.push((step.0, to, place));
                 }
                 if i == 0 {
@@ -887,11 +919,12 @@ fn fewer(all: Vec<Stay>, rooms: Vec<Stay>) -> Vec<Stay> {
 
 /// Covers what is hidden of `asset` at source second `t` in `px`, RGBA pixels of a `w` x `h` picture
 /// into which `place` maps fractions of the recording: with one colour, the mean of what is there,
-/// so nothing of the letters is left, as there can be under a blur.
+/// so nothing of the letters is left, as there can be under a blur. The picture can be from up to
+/// `off` seconds before or after `t`.
 pub(crate) fn cover(
     hidden: &Hidden,
     asset: &Asset,
-    t: f64,
+    (t, off): (f64, f64),
     px: &mut [u8],
     (w, h): (u32, u32),
     place: impl Fn(Rect) -> Rect,
@@ -899,7 +932,8 @@ pub(crate) fn cover(
     let Some(spots) = hidden.spots.get(&asset.id) else {
         return;
     };
-    let now = |spot: &&Spot| asset.kind == AssetKind::Image || spot.from <= t && t < spot.to;
+    let now =
+        |spot: &&Spot| asset.kind == AssetKind::Image || spot.from <= t + off && t - off < spot.to;
     for spot in spots.iter().filter(now) {
         let on = place(spot.place);
         let side = |from: f32, len: f32, full: u32| {

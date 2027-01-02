@@ -22,12 +22,21 @@ const SPACE: usize = 16;
 /// A part of the picture, in pixels: left, top, and the first ones right of and below it.
 type Piece = (usize, usize, usize, usize);
 
-/// The lines of text in a grey picture, also those that a reader skips at first.
+/// The lines of text in a grey picture, also those that Windows skips at first. Vision skips none,
+/// and a second look at every photo would take it as long as the first.
 pub(super) fn lines(grey: &[u8], size: (usize, usize)) -> Result<Vec<Vec<Word>>> {
     let mut lines = read::lines(grey, size)?;
-    let pieces = missed(grey, size, &lines);
+    if cfg!(windows) {
+        skipped(grey, size, &mut lines)?;
+    }
+    Ok(lines)
+}
+
+/// Adds what nobody read yet.
+fn skipped(grey: &[u8], size: (usize, usize), lines: &mut Vec<Vec<Word>>) -> Result<()> {
+    let pieces = missed(grey, size, lines);
     if pieces.is_empty() {
-        return Ok(lines);
+        return Ok(());
     }
     let (sheet, height, places) = sheet(grey, size, &pieces);
     let said = read::lines(&sheet[..SHEET.0 * height], (SHEET.0, height))?;
@@ -36,7 +45,7 @@ pub(super) fn lines(grey: &[u8], size: (usize, usize)) -> Result<Vec<Vec<Word>>>
             .iter()
             .filter_map(|place| place.words(&said, height, size)),
     );
-    Ok(lines)
+    Ok(())
 }
 
 /// Where there are edges as of letters and nobody read anything, the most likely text first.
@@ -230,5 +239,62 @@ impl Place {
             !words.is_empty() && same * 2 > self.copies
         };
         copies.iter().find(agree).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page with two words of stripes and a large block, as a profile picture is one.
+    fn page() -> Vec<u8> {
+        let mut page = vec![230; 800 * 400];
+        for (x0, y0, w, h) in [(100, 100, 40, 14), (300, 200, 120, 14), (20, 90, 60, 90)] {
+            for y in y0..y0 + h {
+                for x in (x0..x0 + w).filter(|x| x % 5 < 2) {
+                    page[y * 800 + x] = 40;
+                }
+            }
+        }
+        page
+    }
+
+    #[test]
+    fn letters_nobody_read_are_enlarged_and_found_again_where_they_are() {
+        let place = |x: f32, y: f32, w: f32, h: f32| Rect {
+            x: x / 800.0,
+            y: y / 400.0,
+            w: w / 800.0,
+            h: h / 400.0,
+        };
+        let read = vec![vec![("known".to_owned(), place(300.0, 200.0, 120.0, 14.0))]];
+        let page = page();
+        let pieces = missed(&page, (800, 400), &read);
+        assert_eq!(pieces.len(), 1, "{pieces:?}");
+        let (_, height, places) = sheet(&page, (800, 400), &pieces);
+        let at = &places[0];
+        assert!(at.copies == COPIES && at.scale > 2.0);
+        // Read on the sheet in two of three copies
+        let word = |n: usize, text: &str| {
+            let (w, h) = (SHEET.0 as f32, height as f32);
+            let place = Rect {
+                x: (at.at.0 + n * at.wide) as f32 / w + 4.0 * at.scale / w,
+                y: (4.0 + 4.0 * at.scale) / h,
+                w: 40.0 * at.scale / w,
+                h: 14.0 * at.scale / h,
+            };
+            vec![(text.to_owned(), place)]
+        };
+        let said = |third: &str| [word(0, "MJ"), word(1, third), word(2, "MJ")];
+        let words = at.words(&said("Mj"), height, (800, 400)).unwrap();
+        let found = words[0].1;
+        assert!(
+            words[0].0 == "MJ" && (found.x * 800.0 - 100.0).abs() < 2.0,
+            "{found:?}"
+        );
+        assert!((found.y * 400.0 - 100.0).abs() < 2.0 && (found.h * 400.0 - 14.0).abs() < 1.0);
+        // What says something else each time is a picture.
+        let other = [word(0, "a"), word(1, "b"), word(2, "c")];
+        assert!(at.words(&other, height, (800, 400)).is_none());
     }
 }

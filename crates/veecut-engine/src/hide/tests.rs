@@ -24,7 +24,7 @@ fn seen(from: usize, to: usize, y: f32) -> Seen {
         to,
         words,
         path: vec![(from, 0, 0)],
-        lost: false,
+        lost: None,
     }
 }
 
@@ -44,7 +44,7 @@ fn a_name_is_covered_where_it_is_and_on_its_way_to_the_next_place() {
         size: (1280, 720),
         lines: vec![seen(30, 60, 0.5), seen(66, 90, 0.42)],
     };
-    let spots = spots(&page, &wanted);
+    let spots = spots(&page, &wanted, false);
     for (t, y) in [
         (1.0, 0.51),
         (1.99, 0.51),
@@ -128,19 +128,22 @@ fn a_cover_leaves_nothing_of_the_letters() {
                 .chain([255])
         })
         .collect();
-    let covered = |t: f64| {
+    let covered_near = |t: f64, off: f64| {
         let mut px = stripes.clone();
         cover(
             p.hidden.as_ref().unwrap(),
             &asset,
-            t,
+            (t, off),
             &mut px,
             (40, 20),
             |r| r,
         );
         px
     };
+    let covered = |t: f64| covered_near(t, 0.0);
     assert_eq!(covered(0.5), stripes);
+    // Sped up, the picture can be a little ahead.
+    assert!(covered(0.98) == stripes && covered_near(0.98, 1.0 / 30.0) != stripes);
     let px = covered(1.5);
     let at = |x: usize, y: usize| px[(y * 40 + x) * 4];
     let inside: Vec<u8> = (10..30)
@@ -290,7 +293,7 @@ fn the_same_name_on_every_line_is_not_one_tall_bar() {
         size: (1280, 720),
         lines: lines.collect(),
     };
-    let spots = spots(&page, &wanted);
+    let spots = spots(&page, &wanted, false);
     for t in [0.9, 1.5, 2.5] {
         assert!(covers(&spots, t, 0.3, 0.31) && covers(&spots, t, 0.3, 0.37));
         assert!(
@@ -310,7 +313,7 @@ fn a_line_that_moves_twice_in_a_minute_is_covered_where_it_is() {
         size: (1280, 720),
         lines: vec![line],
     };
-    let spots = spots(&page, &wanted);
+    let spots = spots(&page, &wanted, false);
     for (t, y) in [(10.0, 0.21), (30.0, 0.41), (50.0, 0.61)] {
         for other in [0.21, 0.41, 0.61] {
             assert_eq!(covers(&spots, t, 0.3, other), other == y, "{t} {other}");
@@ -332,7 +335,7 @@ fn a_cover_does_not_grow_while_the_page_scrolls() {
         size: (1920, 1080),
         lines: (0..300).step_by(9).map(at).collect(),
     };
-    let spots = spots(&page, &wanted);
+    let spots = spots(&page, &wanted, false);
     for frame in 20..290 {
         let (t, y) = (frame as f64 / 30.0, 0.91 - 3.0 * frame as f32 / 1080.0);
         assert!(covers(&spots, t, 0.3, y), "{frame}");
@@ -389,4 +392,35 @@ fn text_of_the_next_page_is_not_covered_while_the_last_one_stands() {
         starts.push(there[0].path[0].0);
     }
     assert_eq!(starts, [150, 1]);
+}
+
+#[test]
+fn what_cannot_be_followed_is_covered_around_its_last_place() {
+    let wanted = Wanted::new(&["Maria Santos".into()], []);
+    // A zoom took it along, and nobody read it again.
+    let mut line = seen(0, 33, 0.5);
+    line.lost = Some(30);
+    let page = Page {
+        fps: 30.0,
+        size: (1280, 720),
+        lines: vec![line],
+    };
+    let spots = spots(&page, &wanted, false);
+    assert!(!covers(&spots, 0.9, 0.3, 0.45));
+    assert!(covers(&spots, 1.05, 0.3, 0.485) && covers(&spots, 1.1, 0.3, 0.45));
+    assert!(!covers(&spots, 1.5, 0.3, 0.45));
+}
+
+#[test]
+fn between_two_frames_that_were_read_the_whole_way_is_covered() {
+    let wanted = Wanted::new(&["Maria Santos".into()], []);
+    let mut line = seen(0, 60, 0.5);
+    line.path.push((30, 0, -144));
+    let page = Page {
+        fps: 30.0,
+        size: (1280, 720),
+        lines: vec![line],
+    };
+    let half = |between| covers(&spots(&page, &wanted, between), 0.99, 0.3, 0.41);
+    assert!(half(true) && !half(false));
 }

@@ -270,6 +270,23 @@ pub(super) fn lex(text: &str) -> Vec<Lexeme> {
         push_word(&mut out, &rest[..end]);
         rest = &rest[end..];
     }
+    // Nor does the one in "Paul D. Reyes".
+    let capital = |w: &Lexeme| !w.quoted && w.raw.starts_with(char::is_uppercase);
+    for i in (2..out.len().saturating_sub(1)).rev() {
+        let (name, letter) = (&out[i - 2], &out[i - 1]);
+        if out[i].word == ","
+            && letter.signs == "."
+            && letter.raw.chars().count() == 1
+            && capital(letter)
+            && capital(&out[i + 1])
+            && !name.quoted
+            && crate::hide::first_name(&name.raw)
+        {
+            let stop = out.remove(i);
+            out[i - 1].after = format!(".{}", stop.after);
+            out[i - 1].signs.clear();
+        }
+    }
     out
 }
 
@@ -412,7 +429,9 @@ fn push_word(out: &mut Vec<Lexeme>, raw: &str) {
     if colon {
         push(out, ":", ":".into(), None, "");
     }
-    if signs.contains([',', ';', '.', '!', '?', '…']) && !body.is_empty() {
+    // The stop of "J.R. Velasco" ends nothing.
+    let short = signs == "." && body.contains('.') && crate::hide::initials(body);
+    if signs.contains([',', ';', '.', '!', '?', '…']) && !body.is_empty() && !short {
         if let Some(last) = out.last_mut() {
             last.signs = signs.to_string();
         }
@@ -1310,9 +1329,11 @@ impl Reader<'_> {
         }
         let ways = [Way::Usual, Way::AllText, Way::Sticker];
         let mut ways = ways.into_iter().filter_map(|way| self.read(words, way));
-        let found = asks::hide_text(self.scene.project, words)
-            .map(|inputs| (vec![self.matched("hide_text", inputs)], None))
-            .or_else(|| ways.find_map(|clause| self.matches(clause, verb, topic, comma)));
+        // It starts with its verb, so it is an order, whatever a name in it sounds like.
+        if let Some(inputs) = asks::hide_text(self.scene.project, words) {
+            return Some((vec![self.matched("hide_text", inputs)], None));
+        }
+        let found = ways.find_map(|clause| self.matches(clause, verb, topic, comma));
         let Some(found) = found else {
             let found = self.taken_off(words).or_else(|| self.shorter_for(words));
             return found.map(|found| (found, None));

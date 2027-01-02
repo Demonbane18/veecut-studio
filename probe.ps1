@@ -24,7 +24,7 @@ public static class Pic {
 '@
 $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
 "language $($engine.RecognizerLanguage.LanguageTag) largest $([Windows.Media.Ocr.OcrEngine]::MaxImageDimension) cores $env:NUMBER_OF_PROCESSORS"
-foreach ($f in Get-ChildItem sheets/*.png) {
+foreach ($f in Get-ChildItem pics/*.png) {
   $b = [System.Drawing.Bitmap]::FromFile($f.FullName); $w = $b.Width; $h = $b.Height
   $bytes = [Pic]::Whole($b); $buffer = [System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions]::AsBuffer($bytes)
   $bmp = [Windows.Graphics.Imaging.SoftwareBitmap]::CreateCopyFromBuffer($buffer, [Windows.Graphics.Imaging.BitmapPixelFormat]::Gray8, $w, $h)

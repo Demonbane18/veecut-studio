@@ -72,7 +72,7 @@ Right-click anything to see what you can do with it. **Replace** puts another fi
 
 A screen recording can show names, profile links or email addresses of other people. Type "blur the names", "hide the links" or "hide Maria Santos" in the prompt box. VeeCut reads the recording on your computer, which takes about half as long as the recording, and covers the text wherever it shows, also while the page scrolls. After that, one more name takes seconds.
 
-VeeCut lists the names it covered and the lines that may be names too, such as a first name alone or "Maria S.". Say "hide" and the name for those. **Watch the whole video before you post it.** A name can be misread, and faces and pictures are not covered. "Show the names again" takes the covers off.
+VeeCut lists the names it covered and the lines that may be names too, such as a first name alone or "Maria S.". Say "hide" and the name for those. **Watch the whole video before you post it.** A name can be missed or misread, above all one that shows for less than a third of a second, and faces and pictures are not covered. It also says in how many places at once it covered something. If you see more of them on the screen, it missed one. "Show the names again" takes the covers off.
 
 It works on a Mac and on Windows, where the text recognition of your Windows language has to be installed.
 

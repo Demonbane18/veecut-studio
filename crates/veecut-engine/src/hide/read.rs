@@ -69,12 +69,37 @@ pub(super) fn lines(grey: &[u8], (w, h): (usize, usize)) -> Result<Vec<Vec<Word>
                     w: place.size.width as f32,
                     h: place.size.height as f32,
                 };
-                words.push((word.to_owned(), rect));
+                words.push((latin(word), rect));
             }
             lines.push(words);
         }
         Ok(lines)
     })
+}
+
+/// "KC M." as Vision now and then reads it, with Cyrillic letters that look the same, in the letters
+/// that somebody types. A word with a letter that only Cyrillic has stays as it is.
+#[cfg(target_os = "macos")]
+fn latin(word: &str) -> String {
+    const SAME: [(&str, &str); 2] = [
+        (
+            "АВЕЅІЈКМНОРСТУХаеѕіјкморстух",
+            "ABESIJKMHOPCTYXaesijkmopctyx",
+        ),
+        ("ΑΒΕΖΗΙΚΜΝΟΡΤΥΧ", "ABEZHIKMNOPTYX"),
+    ];
+    let one = |c: char| {
+        if c.is_ascii() || !c.is_alphabetic() || c < '\u{370}' {
+            return Some(c);
+        }
+        let of = |(from, to): &(&str, &str)| {
+            let at = from.chars().position(|other| other == c)?;
+            to.chars().nth(at)
+        };
+        SAME.iter().find_map(of)
+    };
+    let letters: Option<String> = word.chars().map(one).collect();
+    letters.unwrap_or_else(|| word.to_owned())
 }
 
 /// The words of a line, with where each begins in UTF-16 units.
@@ -167,4 +192,16 @@ pub(super) fn lines(grey: &[u8], (w, h): (usize, usize)) -> Result<Vec<Vec<Word>
 #[cfg(not(any(target_os = "macos", windows)))]
 pub(super) fn lines(_: &[u8], _: (usize, usize)) -> Result<Vec<Vec<Word>>> {
     anyhow::bail!("VeeCut can read text in a picture on a Mac and on Windows only.")
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    #[test]
+    fn letters_that_look_latin_are() {
+        assert_eq!(super::latin("К\u{421}"), "KC");
+        assert_eq!(super::latin("\u{41c}."), "M.");
+        for word in ["Привет", "Señor", "KC", "7.3K", "日本"] {
+            assert_eq!(super::latin(word), word);
+        }
+    }
 }

@@ -296,6 +296,18 @@ unblur the phone numbers | hide_text text=numbers what=nothing
 show the links | -
 Hide The Captions | remove_captions
 hide Angela | hide_text text=Angela
+hide RJV | hide_text text=RJV
+hide RJV. | hide_text text=RJV
+hide Maria dela Cruz | hide_text text=Maria dela Cruz
+hide J.R. Velasco | hide_text text=J.R. Velasco
+hide J.R. Velasco and Maria dela Cruz | hide_text text=J.R. Velasco, Maria dela Cruz
+hide Paul D. Reyes | hide_text text=Paul D. Reyes
+hide RJ Tolentino | hide_text text=RJ Tolentino
+hide Anna-Lyn Reyes | hide_text text=Anna-Lyn Reyes
+hide Carmela Bangs | hide_text text=Carmela Bangs
+itago mo si Juan de los Reyes | hide_text text=Juan de los Reyes
+Hide My Captions | remove_captions
+Hide The Captions Please | remove_captions
 hide MJ V and Angela | hide_text text=MJ V, Angela
 hide MJ V. | hide_text text=MJ V
 Hide Captions | remove_captions

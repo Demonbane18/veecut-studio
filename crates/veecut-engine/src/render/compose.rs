@@ -1047,7 +1047,9 @@ fn layer(
         // Past the end of a recording its last frame stays.
         let at = req.src_t.clamp(0.0, asset.duration.max(0.0));
         let place = |r| decode::layer_rect(clip, (req.src_w, req.src_h), size, (scale, focus), r);
-        crate::hide::cover(hidden, asset, at, drawn, (w, h), place);
+        // Sped up, the next picture is more than the one frame away that the covers allow for.
+        let off = (req.speed - 1.0).max(0.0) / req.fps.max(1.0);
+        crate::hide::cover(hidden, asset, (at, off), drawn, (w, h), place);
     }
     // Before any colour work: the key colour was picked from the picture as shot.
     if let (Some(key), Some(content)) = (&clip.key, content) {

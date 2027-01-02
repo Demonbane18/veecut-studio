@@ -491,7 +491,11 @@ pub(super) fn hide_text(project: &Project, words: &[Lexeme]) -> Option<Inputs> {
     while words.first().is_some_and(polite) {
         words = &words[1..];
     }
-    while words.last().is_some_and(polite) {
+    // "Hide Maria Po" names her.
+    while words
+        .last()
+        .is_some_and(|w| polite(w) && (w.word != "po" || w.raw == "po"))
+    {
         words = &words[..words.len() - 1];
     }
     if let [first, second, rest @ ..] = words
@@ -549,6 +553,8 @@ pub(super) fn hide_text(project: &Project, words: &[Lexeme]) -> Option<Inputs> {
     let (Known::Meaning("HIDE"), used) = known(words) else {
         return None;
     };
+    // Who types "hide" small means the capitals that follow.
+    let meant = !words[0].raw.starts_with(char::is_uppercase);
     words = &words[used..];
     let article = |w: &Lexeme| {
         matches!(
@@ -611,7 +617,20 @@ pub(super) fn hide_text(project: &Project, words: &[Lexeme]) -> Option<Inputs> {
             {
                 as_typed(part, 0..1)
             }
-            [_, _, ..] if part.len() <= 6 && full_name(part) => as_typed(part, 0..part.len()),
+            // "Zyra", which is no slip of another word
+            [one]
+                if meant
+                    && one.raw.starts_with(char::is_uppercase)
+                    && one.raw.chars().count() > 2
+                    && one.raw.chars().all(char::is_alphabetic)
+                    && one.word == one.raw.to_lowercase()
+                    && known(part).0 == Known::Nothing =>
+            {
+                as_typed(part, 0..1)
+            }
+            [_, _, ..] if part.len() <= 6 && full_name(part, meant) => {
+                as_typed(part, 0..part.len())
+            }
             _ => return None,
         };
         if text.is_empty()
@@ -626,8 +645,9 @@ pub(super) fn hide_text(project: &Project, words: &[Lexeme]) -> Option<Inputs> {
 }
 
 /// Whether these words are written like a name: "Maria dela Cruz", "J.R. Velasco". A request in
-/// capitals is none: in "Hide My Captions" every word says something.
-fn full_name(words: &[Lexeme]) -> bool {
+/// capitals is none: in "Hide My Captions" every word says something. `meant`: only names are in
+/// capitals in it.
+fn full_name(words: &[Lexeme], meant: bool) -> bool {
     use super::understand::{Known, known};
     let like = |w: &Lexeme| {
         let sign = |c: char| c.is_alphabetic() || ".-'".contains(c);
@@ -643,11 +663,16 @@ fn full_name(words: &[Lexeme]) -> bool {
         return false;
     };
     let names = || words.iter().filter(|w| !small(w));
+    // "Maria Go" and "JM R" end with what is a small word elsewhere, and "May Santos" begins so.
+    let begins = says(first) != Known::Small
+        || crate::hide::first_name(&first.raw)
+        || first.raw.chars().count() == 1
+        || meant && says(last) == Known::Nothing;
     like(first)
         && like(last)
         && rest.iter().all(|w| small(w) || like(w))
         && names().count() <= 4
-        && names().all(|w| says(w) != Known::Small || crate::hide::first_name(&w.raw))
+        && begins
         && names().any(|w| {
             says(w) == Known::Nothing
                 || crate::hide::first_name(&w.raw)

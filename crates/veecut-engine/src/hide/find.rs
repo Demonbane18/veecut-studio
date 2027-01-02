@@ -58,6 +58,16 @@ fn plain(text: &str) -> String {
     letters.flat_map(char::to_lowercase).collect()
 }
 
+/// "P..3h" and "Santos·2d" without the time that a page writes close behind a name.
+pub(super) fn before_time(word: &str) -> &str {
+    static TIMED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(\p{Lu}[\p{L}.]{0,20}?)[.·•,|]*\d{1,2}(?:s|m|min|h|hr|d|w|wk|mo|y|yr)s?$")
+            .expect("valid")
+    });
+    let name = TIMED.captures(word).and_then(|found| found.get(1));
+    name.map_or(word, |name| name.as_str())
+}
+
 /// A word as in a name: "Santos", "D.", and "SANTOS" where all of it is in capitals.
 fn capital(word: &str) -> bool {
     let word = word.trim_matches(|c: char| !c.is_alphanumeric());
@@ -107,6 +117,7 @@ fn ends(word: &str) -> bool {
 
 /// Whether a name goes on with this word, which is no "[MOD]" or "(you)" behind it.
 fn goes_on(word: &str) -> bool {
+    let word = before_time(word);
     word.starts_with(char::is_alphabetic) && capital(word) && !in_menu(word)
 }
 
@@ -179,7 +190,7 @@ fn names(line: &[Word]) -> Vec<Range<usize>> {
 }
 
 fn text(words: &[Word]) -> String {
-    let words: Vec<&str> = words.iter().map(|(word, _)| word.as_str()).collect();
+    let words: Vec<&str> = words.iter().map(|(word, _)| before_time(word)).collect();
     words
         .join(" ")
         .trim_matches(|c: char| !c.is_alphanumeric())
@@ -397,6 +408,16 @@ fn numbers(line: &[Word]) -> Vec<Range<usize>> {
         .collect()
 }
 
+/// What a short name can look like to a reader: the L and the J of "LJ S." touch and make a U, and
+/// "CJ B." becomes "OB.".
+fn readings(name: &str) -> [String; 3] {
+    [
+        mixed_up(name),
+        mixed_up(&name.replace("lj", "u")),
+        mixed_up(&name.replace("cj", "o")),
+    ]
+}
+
 /// Short names have no letter to spare, and readers mix these up in them: "RJU." for "RJ V.", "WC."
 /// for "MJ C.". Too much is covered rather than too little.
 fn mixed_up(name: &str) -> String {
@@ -416,10 +437,11 @@ fn mixed_up(name: &str) -> String {
 /// Where `wanted` (letters only) is in a line, a wrong letter in six allowed. At the ends of a line
 /// the larger half of it is enough: the window or another one cuts it off there.
 fn like(line: &[Word], wanted: &str) -> Vec<Range<usize>> {
-    let letters: Vec<String> = line.iter().map(|(word, _)| plain(word)).collect();
+    let letters = line.iter().map(|(word, _)| plain(before_time(word)));
+    let letters: Vec<String> = letters.collect();
     let length = wanted.chars().count();
     let wrong = length / 6;
-    let short = (2..=4).contains(&length).then(|| mixed_up(wanted));
+    let short = (2..=4).contains(&length).then(|| readings(wanted));
     let mut found = Vec::new();
     for from in 0..line.len() {
         let mut said = String::new();
@@ -436,12 +458,12 @@ fn like(line: &[Word], wanted: &str) -> Vec<Range<usize>> {
             let capitals = || {
                 line[from..=to]
                     .iter()
-                    .all(|(word, _)| !word.contains(char::is_lowercase))
+                    .all(|(word, _)| !before_time(word).contains(char::is_lowercase))
             };
             // Vision loses the J of "TJ L." alone on its line.
             let bare = || from == 0 && to + 1 == line.len() && wanted.contains('j');
             let mixed = short.as_ref().is_some_and(|short| {
-                mixed_up(&said) == *short
+                short.contains(&mixed_up(&said))
                     || now > 1 && bare() && mixed_up(&said) == mixed_up(&wanted.replace('j', ""))
             }) && capitals();
             if inside
@@ -634,10 +656,21 @@ mod tests {
             ("AJ T", "AIT."),
             ("TJ L", "T L"),
             ("RJ V", "RJ V."),
+            ("LJ S", "US."),
+            ("CJ B", "OB. Admin"),
+            ("DJ P", "DJ P..3h"),
+            ("DJ P", "DJP·12h"),
+            ("Maria Santos", "Maria Santos·2d"),
         ] {
             assert_eq!(covered(&[name], &[], says).len(), 1, "{says}");
         }
-        for (name, says) in [("RJ V", "MJ V."), ("TJ L", "till"), ("AJ T", "KC M.")] {
+        for (name, says) in [
+            ("RJ V", "MJ V."),
+            ("TJ L", "till"),
+            ("AJ T", "KC M."),
+            ("LJ S", "us"),
+            ("DJ P", "DJ R..3h"),
+        ] {
             assert!(covered(&[name], &[], says).is_empty(), "{says}");
         }
     }

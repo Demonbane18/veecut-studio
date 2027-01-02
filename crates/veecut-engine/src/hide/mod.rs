@@ -333,7 +333,7 @@ fn kept(path: &Path, dir: &Path) -> Result<PathBuf> {
     use sha2::{Digest, Sha256};
     let meta = std::fs::metadata(path).with_context(|| format!("opening {}", path.display()))?;
     let id = format!(
-        "10 {} {} {:?}",
+        "11 {} {} {:?}",
         path.display(),
         meta.len(),
         meta.modified()?

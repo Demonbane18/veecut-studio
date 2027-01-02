@@ -110,7 +110,7 @@ The 157 sticker pictures in `crates/veecut-engine/assets/stickers/` are the 3D s
 
 ## First names
 
-`crates/veecut-engine/assets/names/first-names.txt` tells names on a screen recording from other words. It is the `propernames` list that comes with FreeBSD and macOS (`/usr/share/dict`), without names that are mostly other words, and with about 80 that are common in the Philippines.
+`crates/veecut-engine/assets/names/first-names.txt` tells names on a screen recording from other words. It is the `propernames` list that comes with FreeBSD and macOS (`/usr/share/dict`), without names that are mostly other words, and with about 170 that are common in the Philippines.
 
 ## Cut-out model
 

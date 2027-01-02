@@ -287,7 +287,45 @@ pub(super) fn lex(text: &str) -> Vec<Lexeme> {
             out[i - 1].signs.clear();
         }
     }
+    names_with_stops(&mut out);
     out
+}
+
+/// In a request that hides somebody, the stop of "J. Cruz", "MA. Teresa" and "DJ P. and Ana" ends
+/// nothing.
+fn names_with_stops(words: &mut Vec<Lexeme>) {
+    const SHORT: [&str; 11] = [
+        "ma", "sta", "sto", "st", "jr", "sr", "dr", "mr", "mrs", "ms", "engr",
+    ];
+    const HIDES: [&str; 7] = [
+        "hide", "blur", "cover", "censor", "takpan", "itago", "palabuin",
+    ];
+    let hides = |w: &Lexeme| !w.quoted && HIDES.contains(&w.word.as_str());
+    let Some(verb) = words.iter().take(4).position(hides) else {
+        return;
+    };
+    let capital = |w: &Lexeme| !w.quoted && w.raw.starts_with(char::is_uppercase);
+    for i in (verb + 2..words.len().saturating_sub(1)).rev() {
+        let (before, next) = (&words[i - 1], &words[i + 1]);
+        let short = before.raw.chars().count() == 1 || SHORT.contains(&before.word.as_str());
+        if words[i].word != "," || before.signs != "." || !capital(before) || !short {
+            continue;
+        }
+        let ends = |w: Option<&Lexeme>| {
+            w.is_none_or(|w| [",", "and", "at", "&"].contains(&w.word.as_str()))
+        };
+        // "Hide RJ V. Remove the music" asks for two things.
+        let goes_on = ends(Some(next))
+            || capital(next)
+                && (ends(words.get(i + 2))
+                    || crate::hide::first_name(&next.raw)
+                    || known(&words[i + 1..]).0 == Known::Nothing);
+        if goes_on {
+            let stop = words.remove(i);
+            words[i - 1].after = format!(".{}", stop.after);
+            words[i - 1].signs.clear();
+        }
+    }
 }
 
 /// "waaay" and "sooo" as they are spelled.
@@ -547,7 +585,9 @@ pub(super) fn corrected(mut lexemes: Vec<Lexeme>, known: impl Fn(&str) -> bool) 
         }
     }
     for lexeme in lexemes.iter_mut().filter(|l| !l.quoted) {
+        // "Pedro" is no slip of "pero".
         if !known(&lexeme.word)
+            && !crate::hide::first_name(&lexeme.raw)
             && let Some(word) = misspelled(&lexeme.word)
         {
             lexeme.word = word.to_string();
@@ -1069,7 +1109,9 @@ impl Reader<'_> {
         let tells = |part: &[Lexeme]| {
             let has = |words: &[&str]| part.iter().any(|l| words.contains(&l.word.as_str()));
             let told = has(TELLS) || has(&STORY);
-            !part.iter().any(|l| l.quoted) && told && !has(WISHES) && !has(&NO_STORY)
+            // "Hide Ana Cruz, May Santos": left out, she would stay readable without a word.
+            let name = part.iter().all(|l| l.raw.starts_with(char::is_uppercase));
+            !part.iter().any(|l| l.quoted) && told && !name && !has(WISHES) && !has(&NO_STORY)
         };
         // "Blur the top right corner, my email shows" says why, in words of any kind.
         let shows = |part: &[Lexeme]| {

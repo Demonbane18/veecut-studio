@@ -386,6 +386,18 @@ pub fn closest(text: &str, scene: &Scene, limit: usize) -> Closest {
         near.like = near.like.filter(works);
         return near;
     }
+    // "Hide Maria Santos and the thing": a name VeeCut did not take for one.
+    let named = |w: &Lexeme| !w.quoted && w.raw.starts_with(char::is_uppercase) && w.word != "i";
+    if asked.contains("HIDE") && !text.contains('"') && words.iter().skip(1).any(named) {
+        return Closest {
+            why: Some(
+                "To hide a name or other words on the screen, put each in quotation marks.".into(),
+            ),
+            say: vec!["hide \"Maria Santos\" and \"JM R\"".into()],
+            actions,
+            ..Default::default()
+        };
+    }
     let typed: Vec<&str> = words.iter().map(|w| w.word.as_str()).collect();
     let typed = format!(" {} ", typed.join(" "));
     let is_there = |word: &&str| typed.contains(&format!(" {} ", word.replace('-', " ")));

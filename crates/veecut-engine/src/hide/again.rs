@@ -4,6 +4,7 @@
 
 use anyhow::Result;
 
+use super::find::before_time;
 use super::read::{self, Word};
 use crate::project::Rect;
 
@@ -34,7 +35,39 @@ pub(super) fn lines(grey: &[u8], size: (usize, usize)) -> Result<Vec<Vec<Word>>>
     if cfg!(windows) || lines.iter().any(|line| short(line)) {
         skipped(grey, size, &mut lines)?;
     }
+    if cfg!(windows) {
+        lines = together(lines, size);
+    }
     Ok(lines)
+}
+
+/// Windows reads "Ana M. Lopez" as two lines now and then. What goes on no further away than the
+/// next word is one.
+fn together(mut lines: Vec<Vec<Word>>, (w, h): (usize, usize)) -> Vec<Vec<Word>> {
+    let place = |line: &Vec<Word>| {
+        let place = super::around(line);
+        let (x, y) = (place.x * w as f32, place.y * h as f32);
+        (x, y, x + place.w * w as f32, place.h * h as f32)
+    };
+    lines.retain(|line| !line.is_empty());
+    lines.sort_by(|a, b| a[0].1.x.total_cmp(&b[0].1.x));
+    let mut whole: Vec<Vec<Word>> = Vec::with_capacity(lines.len());
+    for line in lines {
+        let (x, y, _, high) = place(&line);
+        let before = whole.iter_mut().find(|before| {
+            let (_, top, end, other) = place(before);
+            let middle = (top + other / 2.0) - (y + high / 2.0);
+            let (small, large) = (high.min(other), high.max(other));
+            middle.abs() < small * 0.35
+                && large < small * 1.8
+                && (-0.2 * small..0.8 * large).contains(&(x - end))
+        });
+        match before {
+            Some(before) => before.extend(line),
+            None => whole.push(line),
+        }
+    }
+    whole
 }
 
 /// "RJU." or "T L" on a line of its own.
@@ -42,6 +75,26 @@ fn short(line: &[Word]) -> bool {
     let letters = || line.iter().flat_map(|(word, _)| word.chars());
     (1..=4).contains(&letters().filter(|c| c.is_alphabetic()).count())
         && !letters().any(|c| c.is_lowercase() || c.is_numeric())
+}
+
+/// Which words of a line are a short name in capitals, also before a time or a badge: "RJ V. Admin".
+fn short_names(line: &[Word]) -> Vec<bool> {
+    let letters = |(word, _): &Word| {
+        let word = before_time(word);
+        let other = word.contains(|c: char| c.is_lowercase() || c.is_numeric());
+        (!other).then(|| word.chars().filter(|c| c.is_alphabetic()).count())
+    };
+    let mut found = vec![false; line.len()];
+    let mut from = 0;
+    while from < line.len() {
+        let run = line[from..].iter().map_while(letters);
+        let (words, count) = run.fold((0, 0), |(words, all), n| (words + 1, all + n));
+        // "I" and "A" are words.
+        let least = if words == line.len() { 1 } else { 2 };
+        found[from..from + words].fill((least..=4).contains(&count));
+        from += words + 1;
+    }
+    found
 }
 
 /// Adds what nobody read yet, in every way it is read.
@@ -90,10 +143,18 @@ fn missed(
         let at = |v: f32| (v * full as f32).clamp(0.0, full as f32) as usize;
         at(from).saturating_sub(3)..(at(from + len) + 4).min(full)
     };
-    let (again, done): (Vec<&Vec<Word>>, Vec<_>) = lines.iter().partition(|line| short(line));
+    let mut done: Vec<&Word> = Vec::new();
+    for line in lines {
+        if only_short {
+            done.extend(line.iter().filter(|_| !short(line)));
+        } else {
+            let words = line.iter().zip(short_names(line));
+            done.extend(words.filter(|(_, short)| !short).map(|(word, _)| word));
+        }
+    }
     if only_short {
         let all = std::mem::replace(&mut edge, vec![false; w * h]);
-        for line in again {
+        for line in lines.iter().filter(|line| short(line)) {
             let place = super::around(line);
             // Some pixels more: a letter at its end may be what was missed.
             let more = place.h * 0.7;
@@ -108,7 +169,7 @@ fn missed(
             }
         }
     }
-    for (_, place) in done.into_iter().flatten() {
+    for (_, place) in done {
         let (xs, ys) = (side(place.x, place.w, w), side(place.y, place.h, h));
         let (mut dark, mut light) = (u8::MAX, 0);
         for y in ys.clone() {
@@ -135,6 +196,7 @@ fn missed(
             (top..bottom).for_each(|y| edge[y * w..][left..right].fill(false));
         }
     }
+    without_borders(&mut edge, (w, h));
     let text = |((left, top, right, bottom), count): &(Piece, usize)| {
         let (wide, high) = (right - left, bottom - top);
         *count >= 12 && (6..=60).contains(&high) && wide >= 8 && wide * 5 > high * 4
@@ -144,6 +206,47 @@ fn missed(
     // A photo has more of them than the sheet has room for: as high as the other text comes first.
     pieces.sort_by_key(|p| ((p.3 - p.1) as f32 - usual).abs() as usize);
     pieces
+}
+
+/// Takes away the border of labels and badges: it is closer to the letters than two words are to
+/// each other, and with it they would be drawn small and light on dark.
+fn without_borders(edge: &mut [bool], (w, h): (usize, usize)) {
+    let all = pieces(edge, (w, h), WITHIN);
+    for ((left, top, right, bottom), _) in &all {
+        let (left, top, right, bottom) = (*left, *top, *right, *bottom);
+        let (wide, high) = (right - left, bottom - top);
+        if !(12..=120).contains(&high) || wide * 2 < high * 3 {
+            continue;
+        }
+        let inside =
+            |p: &Piece| p.0 > left && p.1 > top && p.2 < right && p.3 < bottom && p.3 - p.1 > 4;
+        if !all.iter().any(|(piece, _)| inside(piece)) {
+            continue;
+        }
+        // All that hangs together with its left end
+        let mut own = vec![false; wide * high];
+        let first = (top..bottom).find(|y| edge[y * w + left]);
+        let mut next: Vec<(usize, usize)> = first.map(|y| (left, y)).into_iter().collect();
+        while let Some((x, y)) = next.pop() {
+            for y in y.saturating_sub(WITHIN).max(top)..(y + WITHIN + 1).min(bottom) {
+                for x in x.saturating_sub(WITHIN).max(left)..(x + WITHIN + 1).min(right) {
+                    let seen = &mut own[(y - top) * wide + x - left];
+                    if edge[y * w + x] && !*seen {
+                        *seen = true;
+                        next.push((x, y));
+                    }
+                }
+            }
+        }
+        // Letters that touch each other have strokes in the middle, and a border has none.
+        let middle = (high / 4..high - high / 4)
+            .any(|y| own[y * wide..][high / 2..wide - high / 2].contains(&true));
+        if !middle {
+            for (at, _) in own.iter().enumerate().filter(|(_, own)| **own) {
+                edge[(top + at / wide) * w + left + at % wide] = false;
+            }
+        }
+    }
 }
 
 /// The edges that are up to `apart` pixels from each other in a row and touch in the rows above, as
@@ -396,6 +499,79 @@ mod tests {
         let other = [word(0, "a"), word(1, "b"), word(2, "c")];
         assert!(at.words(&other, height, (800, 400)).is_none());
     }
+    #[test]
+    fn a_name_on_a_label_is_cut_out_without_the_label() {
+        // White letters on a blue label with round ends, six pixels from its border
+        let mut page = vec![250u8; 800 * 400];
+        for y in 0..24i32 {
+            for x in 0..70i32 {
+                let off = (12 - x).max(x - 57).max(0);
+                if off * off + (y - 12).pow(2) < 150 {
+                    page[((100 + y) * 800 + 200 + x) as usize] = 110;
+                }
+            }
+        }
+        for y in 106..118 {
+            for x in (212..256).filter(|x| x % 6 < 2) {
+                page[y * 800 + x] = 255;
+            }
+        }
+        let pieces = missed(&page, (800, 400), &[], false);
+        assert_eq!(pieces.len(), 1, "{pieces:?}");
+        let (left, top, right, bottom) = pieces[0];
+        assert!(left.abs_diff(216) < 4 && top.abs_diff(106) < 3);
+        assert!(right.abs_diff(256) < 5 && bottom.abs_diff(118) < 3);
+    }
+
+    #[test]
+    fn a_short_name_is_read_again_beside_other_words() {
+        let line = |text: &str| -> Vec<Word> {
+            let words = text.split(' ');
+            words.map(|word| (word.to_owned(), Rect::FULL)).collect()
+        };
+        for (text, again) in [
+            ("OB. Admin", vec![true, false]),
+            ("DJ P..3h", vec![true, true]),
+            (
+                "Thanks to RJ V. for it",
+                vec![false, false, true, true, false, false],
+            ),
+            ("I claim it", vec![false, false, false]),
+            ("ALL CAPITALS HERE", vec![false, false, false]),
+            ("V", vec![true]),
+        ] {
+            assert_eq!(short_names(&line(text)), again, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_name_read_as_two_lines_is_one() {
+        let word = |text: &str, x: f32, y: f32, w: f32| {
+            let place = Rect {
+                x: x / 1000.0,
+                y: y / 1000.0,
+                w: w / 1000.0,
+                h: 0.012,
+            };
+            (text.to_owned(), place)
+        };
+        let lines = vec![
+            vec![word("Lopez", 158.0, 101.0, 40.0)],
+            vec![
+                word("Ana", 100.0, 100.0, 30.0),
+                word("M.", 136.0, 100.0, 16.0),
+            ],
+            // Behind a gap, and on the next row
+            vec![word("Admin", 216.0, 100.0, 40.0)],
+            vec![word("posted", 100.0, 118.0, 40.0)],
+        ];
+        let mut said: Vec<String> = (together(lines, (1000, 1000)).iter())
+            .map(|line| joined(line))
+            .collect();
+        said.sort();
+        assert_eq!(said, ["Admin", "AnaM.Lopez", "posted"]);
+    }
+
     #[test]
     fn a_name_is_cut_out_without_the_picture_beside_it() {
         // Eight pixels from a round picture, as most sites have it, and a faint one.

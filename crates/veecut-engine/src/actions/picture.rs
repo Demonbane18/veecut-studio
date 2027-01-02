@@ -529,6 +529,20 @@ pub(super) fn hide_text(edit: &mut Edit) -> Result<Report> {
             ));
         }
     }
+    let letters = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).count();
+    let short = |text: &&String| {
+        letters(text) <= 4
+            && !hide::GROUPS.contains(&&***text)
+            && !covered.missing.contains(text)
+            && !text.contains(char::is_lowercase)
+    };
+    let short: Vec<&String> = what.iter().filter(short).collect();
+    if !short.is_empty() {
+        edit.warnings.push(format!(
+            "Short names are missed most, so some places can still show {}. Look for them.",
+            named(short)
+        ));
+    }
     edit.warnings.push("Watch the video before you post it. Names can be missed or misread, and faces and pictures are not covered.".into());
     let first = edit.p.main().items.iter().find_map(|item| {
         let clip = item.clip()?;

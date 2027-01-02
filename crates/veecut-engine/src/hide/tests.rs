@@ -25,6 +25,7 @@ fn seen(from: usize, to: usize, y: f32) -> Seen {
         words,
         path: vec![(from, 0, 0)],
         lost: None,
+        under: false,
     }
 }
 
@@ -423,4 +424,116 @@ fn between_two_frames_that_were_read_the_whole_way_is_covered() {
     };
     let half = |between| covers(&spots(&page, &wanted, between), 0.99, 0.3, 0.41);
     assert!(half(true) && !half(false));
+}
+
+/// The same letters as [`letters`], `right` pixels further right, in a picture of 1000 x 300.
+fn slid(right: usize) -> Vec<u8> {
+    let mut picture = vec![255; 1000 * 300];
+    for y in 0..12 {
+        for x in (0..120).filter(|x| right + x < 1000) {
+            picture[(200 + y) * 1000 + right + x] = ((x * 7919 + y * 104_729) % 251) as u8;
+        }
+    }
+    picture
+}
+
+#[test]
+fn a_message_that_slides_in_from_the_side_is_covered_on_its_way() {
+    // Nobody read it before it stood still.
+    let moved: Vec<(usize, Vec<u8>)> = [1000, 930, 850, 760, 700]
+        .iter()
+        .enumerate()
+        .map(|(i, x)| (i * 2, slid(*x)))
+        .collect();
+    let place = Rect {
+        x: 0.7,
+        y: 200.0 / 300.0,
+        w: 0.12,
+        h: 0.04,
+    };
+    let (mut there, mut ended) = (Vec::new(), Vec::new());
+    let words = vec![vec![("Maria".to_owned(), place)]];
+    let size = (1000, 300);
+    look(words, 20, (&moved, false), size, &mut there, &mut ended);
+    let wanted = Wanted::new(&["Maria".into()], []);
+    let page = Page {
+        fps: 30.0,
+        size,
+        lines: there,
+    };
+    let spots = spots(&page, &wanted, false);
+    for (frame, x) in [(2, 0.935), (4, 0.9), (4, 0.94), (6, 0.8), (6, 0.85)] {
+        assert!(
+            covers(&spots, (frame as f64 + 0.5) / 30.0, x, 0.68),
+            "{frame} {x}"
+        );
+    }
+}
+
+#[test]
+fn what_goes_under_a_bar_leaves_no_large_cover() {
+    // Three lines scroll up by 20 pixels a frame, and the top one goes under a bar of 60.
+    let size = (400, 300);
+    let page = |by: usize| {
+        let mut picture = vec![255u8; 400 * 300];
+        for (line, top) in [80, 140, 200, 260].iter().enumerate() {
+            for y in 0..12 {
+                for x in 40..160 {
+                    let at = (top + y - by) * 400 + x;
+                    picture[at] = ((x * 7919 + y * 104_729 + line * 31) % 251) as u8;
+                }
+            }
+        }
+        picture[..60 * 400].fill(200);
+        picture
+    };
+    let line = |y: f32| Seen {
+        to: 9,
+        words: vec![(
+            "Maria".into(),
+            Rect {
+                x: 0.1,
+                y: y / 300.0,
+                w: 0.3,
+                h: 0.04,
+            },
+        )],
+        path: vec![(0, 0, 0)],
+        lost: None,
+        under: false,
+    };
+    let mut there: Vec<Seen> = [80.0, 140.0, 200.0, 260.0].map(line).into();
+    for at in 1..4 {
+        let frames = (page(at * 20 - 20), page(at * 20));
+        follow(&mut there, at, (&frames.0, &frames.1), size);
+    }
+    let top = there.iter().find(|seen| seen.words[0].1.y < 0.3).unwrap();
+    assert!(top.under && top.lost.is_none());
+    assert_eq!(top.path.last(), Some(&(3, 0, -60)));
+    // Nobody reads it there, so it is over.
+    let moved = vec![(2, page(40)), (3, page(60))];
+    let (mut there, mut ended) = (there, Vec::new());
+    look(vec![], 9, (&moved, false), size, &mut there, &mut ended);
+    assert!(there.len() == 3 && ended.len() == 1);
+}
+
+#[test]
+fn it_says_in_how_many_places_a_name_is_at_once() {
+    let wanted = Wanted::new(&["Maria Santos".into()], []);
+    // Two at once, one of them read twice, and a third one later.
+    let page = Page {
+        fps: 30.0,
+        size: (1280, 720),
+        lines: vec![
+            seen(0, 60, 0.2),
+            seen(10, 60, 0.5),
+            seen(12, 60, 0.501),
+            seen(80, 90, 0.8),
+        ],
+    };
+    assert_eq!(at_once(&page, &wanted), 2);
+    assert_eq!(
+        at_once(&page, &Wanted::new(&["Syra Velasco".into()], [])),
+        0
+    );
 }

@@ -46,7 +46,7 @@ const MENU: &str = "a about by dear hello hey hi mr mrs ms account accounts acti
     template templates terms test text the this time to today tools top training tutorial update upload \
     use user users version video videos view virtual web website week welcome what why with work \
     workflow workflows write yesterday you your youtube mon tue wed thu fri sat sun jan feb mar apr jun jul aug sep oct \
-    nov dec monday tuesday wednesday thursday friday saturday sunday january february march april \
+    ui ux hr pr tv pc seo sms faq url pdf csv crm ceo cto vip usa uk ip os diy gpt llm mcp nov dec monday tuesday wednesday thursday friday saturday sunday january february march april \
     july september october november december city";
 
 /// The groups somebody can ask for. Anything else is a text to look for.
@@ -68,6 +68,10 @@ fn capital(word: &str) -> bool {
 
 pub(crate) fn first_name(word: &str) -> bool {
     let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+    // "Anna-Lyn"
+    if word.contains('-') {
+        return word.split('-').all(capital) && word.split('-').any(first_name);
+    }
     let mut letters = word.chars();
     let Some(first) = letters.next() else {
         return false;
@@ -77,6 +81,22 @@ pub(crate) fn first_name(word: &str) -> bool {
         .chain(letters.flat_map(char::to_lowercase))
         .collect();
     capital(word) && word.chars().count() > 1 && FIRST.contains(usual.as_str())
+}
+
+/// "dela" and "de los": small words inside a name, never at its end.
+pub(crate) fn inside_name(word: &str) -> bool {
+    const INSIDE: [&str; 15] = [
+        "de", "dela", "delos", "del", "la", "las", "los", "da", "dos", "di", "van", "von", "der",
+        "bin", "binti",
+    ];
+    INSIDE.contains(&word)
+}
+
+/// "RJ", "J.R." and "MJC": first names as many people write them, two to four letters.
+pub(crate) fn initials(word: &str) -> bool {
+    let word = word.trim_end_matches([',', ':']);
+    let letters = word.chars().filter(|c| *c != '.').count();
+    (2..=4).contains(&letters) && word.chars().all(|c| c == '.' || c.is_uppercase())
 }
 
 /// Whether a name ends with this word: a comma or a full stop after more than an initial.
@@ -133,8 +153,15 @@ fn names(line: &[Word]) -> Vec<Range<usize>> {
             continue;
         }
         let mut end = at + 1;
-        while end < line.len() && end - at < 5 && !ends(&line[end - 1].0) && goes_on(&line[end].0) {
-            end += 1;
+        while end < line.len() && end - at < 6 && !ends(&line[end - 1].0) {
+            // "Maria dela Cruz"
+            let small = (line[end..].iter().take(3))
+                .take_while(|(word, _)| inside_name(word))
+                .count();
+            match line.get(end + small) {
+                Some((word, _)) if goes_on(word) => end += small + 1,
+                _ => break,
+            }
         }
         // "Syra Mark Bautista", where only the second one is known
         let before = |&j: &usize| goes_on(&line[j].0) && !ends(&line[j].0) && line[j].0.len() > 2;
@@ -215,13 +242,16 @@ pub(super) fn maybe_names<'l>(
         .collect();
     let mut all = BTreeMap::new();
     for line in lines {
-        let like = |(word, _): &Word| {
-            let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        let part = |word: &str| {
             capital(word)
                 && word.chars().skip(1).all(char::is_lowercase)
                 && word.chars().count() > 2
                 && !in_menu(word)
                 && !small.contains(&plain(word))
+        };
+        let like = |(word, _): &Word| {
+            let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+            inside_name(word) || word.split('-').all(part)
         };
         // Up to a dot, a dash or an @name behind it
         let said = line
@@ -240,7 +270,16 @@ pub(super) fn maybe_names<'l>(
                 line.len() == 1 && (first_name(one) || short) && !in_menu(one)
             }
             [(first, _), last] if initial(last) => capital(first) && !in_menu(first),
-            _ => (2..=3).contains(&said.len()) && said.iter().all(like),
+            // "RJ Tolentino", "Syra dela Paz"
+            [first, rest @ .., last] => {
+                let full = said.len() - rest.iter().filter(|(word, _)| inside_name(word)).count();
+                full <= 3
+                    && (like(first) || initials(&first.0) && !in_menu(&first.0))
+                    && rest.iter().all(like)
+                    && like(last)
+                    && ![first, last].iter().any(|(word, _)| inside_name(word))
+            }
+            [] => false,
         };
         if maybe && names(line).is_empty() {
             *all.entry(text(said)).or_default() += 1;
@@ -313,21 +352,65 @@ fn tail(line: &[Word], mut at: Range<usize>) -> Range<usize> {
     at
 }
 
+/// "og17" and "sss" as the "0917" and "555" they can be, of the same length.
+fn digits(word: &str) -> String {
+    let one = |c| match c {
+        'o' | 'O' | 'Q' => '0',
+        'l' | 'I' | 'i' => '1',
+        'z' | 'Z' => '2',
+        's' | 'S' => '5',
+        'B' => '8',
+        'g' | 'q' => '9',
+        c => c,
+    };
+    let out: String = word.chars().map(one).collect();
+    match out.chars().all(|c| !c.is_alphabetic()) {
+        true => out,
+        false => word.to_owned(),
+    }
+}
+
 /// Phone numbers, whose parts are words of their own.
 fn numbers(line: &[Word]) -> Vec<Range<usize>> {
     let mut whole = String::new();
     let starts: Vec<usize> = (line.iter())
         .map(|(word, _)| {
             let at = whole.len();
-            whole.push_str(word);
+            whole.push_str(&digits(word));
             whole.push(' ');
             at
         })
         .collect();
     let of = |at: usize| starts.partition_point(|&start| start <= at) - 1;
+    let read = |m: &regex::Match| {
+        let words = &line[of(m.start())..of(m.end() - 1) + 1];
+        words
+            .iter()
+            .flat_map(|(word, _)| word.chars())
+            .filter(char::is_ascii_digit)
+            .count()
+            > 4
+    };
     (PHONE.find_iter(&whole))
+        .filter(read)
         .map(|m| of(m.start())..of(m.end() - 1) + 1)
         .collect()
+}
+
+/// Short names have no letter to spare, and readers mix these up in them: "RJU." for "RJ V.", "WC."
+/// for "MJ C.". Too much is covered rather than too little.
+fn mixed_up(name: &str) -> String {
+    let letters = name.replace("mj", "w");
+    let one = |c| match c {
+        'u' => 'v',
+        'j' | 'l' | 't' | '1' => 'i',
+        '0' | 'q' => 'o',
+        'g' => 'c',
+        '5' => 's',
+        '8' => 'b',
+        c => c,
+    };
+    letters.chars().map(one).collect()
 }
 
 /// Where `wanted` (letters only) is in a line, a wrong letter in six allowed. At the ends of a line
@@ -336,6 +419,7 @@ fn like(line: &[Word], wanted: &str) -> Vec<Range<usize>> {
     let letters: Vec<String> = line.iter().map(|(word, _)| plain(word)).collect();
     let length = wanted.chars().count();
     let wrong = length / 6;
+    let short = (2..=4).contains(&length).then(|| mixed_up(wanted));
     let mut found = Vec::new();
     for from in 0..line.len() {
         let mut said = String::new();
@@ -349,7 +433,22 @@ fn like(line: &[Word], wanted: &str) -> Vec<Range<usize>> {
                 && now < length
                 && (to + 1 == line.len() && wanted.starts_with(&said)
                     || from == 0 && wanted.ends_with(&said));
-            if inside || cut || now.abs_diff(length) <= wrong && apart(&said, wanted) <= wrong {
+            let capitals = || {
+                line[from..=to]
+                    .iter()
+                    .all(|(word, _)| !word.contains(char::is_lowercase))
+            };
+            // Vision loses the J of "TJ L." alone on its line.
+            let bare = || from == 0 && to + 1 == line.len() && wanted.contains('j');
+            let mixed = short.as_ref().is_some_and(|short| {
+                mixed_up(&said) == *short
+                    || now > 1 && bare() && mixed_up(&said) == mixed_up(&wanted.replace('j', ""))
+            }) && capitals();
+            if inside
+                || cut
+                || mixed
+                || now.abs_diff(length) <= wrong && apart(&said, wanted) <= wrong
+            {
                 found.push(from..to + 1);
                 break;
             }
@@ -412,6 +511,9 @@ mod tests {
             ("By Maria Santos", "Maria Santos"),
             ("Syra Velasco @syra-velasco-4kQx2Z", "Syra Velasco"),
             ("Mark Anthony Cruz Community Manager", "Mark Anthony Cruz"),
+            ("Maria dela Cruz", "Maria dela Cruz"),
+            ("Juan de los Reyes posted", "Juan de los Reyes"),
+            ("Anna-Lyn Reyes", "Anna-Lyn Reyes"),
         ] {
             assert_eq!(covered(&["names"], &[], says), [name], "{says}");
         }
@@ -420,6 +522,8 @@ mod tests {
             "Mark all as read",
             "Assignment Submission",
             "Grace period",
+            "Mark de facto",
+            "Sign-Up Forms",
             "Claude Code",
             "Al Automation Specialist",
             "",
@@ -442,10 +546,25 @@ mod tests {
             line("SV G"),
             line("MJV."),
             line("FAQ"),
+            line("RJ Tolentino"),
+            line("J.R. Velasco"),
+            line("Syra dela Paz"),
+            line("UI Design"),
+            line("TOP Deals"),
+            line("NEW POST"),
         ];
         let maybe = maybe_names(lines.iter().map(Vec::as_slice));
         let maybe: Vec<_> = maybe.into_keys().collect();
-        assert_eq!(maybe, ["MJV", "Mark", "SV V", "Syra Velasco"]);
+        let offered = [
+            "J.R. Velasco",
+            "MJV",
+            "Mark",
+            "RJ Tolentino",
+            "SV V",
+            "Syra Velasco",
+            "Syra dela Paz",
+        ];
+        assert_eq!(maybe, offered);
     }
 
     #[test]
@@ -475,6 +594,7 @@ mod tests {
                 "maria.s@example.com",
             ),
             ("numbers", "call +63 917 555 0123 today", "63 917 555 0123"),
+            ("numbers", "call og17 sss 0123 today", "og17 sss 0123"),
         ] {
             assert_eq!(covered(&[group], &[], says), [hit], "{says}");
         }
@@ -482,6 +602,7 @@ mod tests {
             ("links", "Version 6.3 is out. Try it"),
             ("handles", "@ 5 PM"),
             ("numbers", "7.3K Members, 2026 and 12,000"),
+            ("numbers", "so is 2026 so 17"),
         ] {
             assert!(covered(&[group], &[], none).is_empty(), "{none}");
         }
@@ -502,6 +623,22 @@ mod tests {
         }
         for says in ["Maria Clara", "Santos", "Mario Santiago", "marinate"] {
             assert_eq!(hides(says), 0, "{says}");
+        }
+    }
+
+    #[test]
+    fn a_short_name_is_found_as_it_is_misread() {
+        for (name, says) in [
+            ("RJ V", "RJU."),
+            ("MJ C", "WC."),
+            ("AJ T", "AIT."),
+            ("TJ L", "T L"),
+            ("RJ V", "RJ V."),
+        ] {
+            assert_eq!(covered(&[name], &[], says).len(), 1, "{says}");
+        }
+        for (name, says) in [("RJ V", "MJ V."), ("TJ L", "till"), ("AJ T", "KC M.")] {
+            assert!(covered(&[name], &[], says).is_empty(), "{says}");
         }
     }
 }

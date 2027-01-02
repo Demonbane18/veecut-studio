@@ -2,7 +2,9 @@
 
 What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
-## Unreleased
+## [0.7.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.7.0) - 2027-01-03
+
+VeeCut can cover names and links on a screen recording, and its first cut of one is calmer if you like. Edits you made before open and look the same.
 
 - **Hide names and links on a screen recording.** Say "blur the names", "hide the links" or "hide Maria Santos", also in Taglish. VeeCut reads the recording on your computer, covers the text wherever it shows and follows it while the page scrolls. It also does @names, email addresses and phone numbers. It tells you which names it covered and which lines may be names too. Watch the video before you post it: names can be misread, and faces and pictures are not covered. On a Mac and on Windows.
 - A project with covered text opens only in this version and newer ones, because an older one would show the text again.

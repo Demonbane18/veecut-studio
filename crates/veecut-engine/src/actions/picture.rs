@@ -529,7 +529,7 @@ pub(super) fn hide_text(edit: &mut Edit) -> Result<Report> {
             ));
         }
     }
-    edit.warnings.push("Watch the video before you post it. Names can be misread, and faces and pictures are not covered.".into());
+    edit.warnings.push("Watch the video before you post it. Names can be missed or misread, and faces and pictures are not covered.".into());
     let first = edit.p.main().items.iter().find_map(|item| {
         let clip = item.clip()?;
         let spots = edit.p.hidden.as_ref()?.spots.get(&clip.asset)?;
@@ -541,7 +541,11 @@ pub(super) fn hide_text(edit: &mut Edit) -> Result<Report> {
     edit.look_at = first.map(|at| at + 0.1);
     let found = what.iter().filter(|what| !covered.missing.contains(what));
     let found = named(found.collect());
-    Ok((format!("Covered {found} on the screen"), None))
+    let places = match covered.places {
+        0 | 1 => "in one place at a time".to_string(),
+        n => format!("in up to {n} places at once"),
+    };
+    Ok((format!("Covered {found} on the screen, {places}"), None))
 }
 
 pub(super) fn punch_ins(edit: &mut Edit) -> Result<Report> {

@@ -604,30 +604,14 @@ pub(super) fn hide_text(project: &Project, words: &[Lexeme]) -> Option<Inputs> {
     for part in words.split(|w| matches!(w.word.as_str(), "and" | "at" | "," | "&")) {
         let text = match part {
             [one] if one.quoted => one.raw.clone(),
-            // "Angela" alone is a name, and "Captions" is not.
+            // "Angela" and "RJV" alone are names, and "Captions" is not.
             [one]
-                if one.raw.starts_with(char::is_uppercase) && crate::hide::first_name(&one.raw) =>
+                if !one.raw.contains(char::is_numeric)
+                    && (crate::hide::first_name(&one.raw) || crate::hide::initials(&one.raw)) =>
             {
                 as_typed(part, 0..1)
             }
-            [_, _, ..]
-                if part.len() <= 4
-                    && part.iter().all(|w| {
-                        !w.quoted
-                            && w.raw.starts_with(char::is_uppercase)
-                            && w.raw.chars().all(char::is_alphabetic)
-                            // As typed: "Frenzo" is no slip of a word, and "Mark" no order.
-                            && (crate::hide::first_name(&w.raw)
-                                || w.raw.chars().count() == 1
-                                || known(&[Lexeme {
-                                    word: w.raw.to_lowercase(),
-                                    ..w.clone()
-                                }])
-                                .0 == Known::Nothing)
-                    }) =>
-            {
-                as_typed(part, 0..part.len())
-            }
+            [_, _, ..] if part.len() <= 6 && full_name(part) => as_typed(part, 0..part.len()),
             _ => return None,
         };
         if text.is_empty()
@@ -639,6 +623,36 @@ pub(super) fn hide_text(project: &Project, words: &[Lexeme]) -> Option<Inputs> {
         texts.push(text);
     }
     Some(Inputs::from([("text".into(), texts.join(", "))]))
+}
+
+/// Whether these words are written like a name: "Maria dela Cruz", "J.R. Velasco". A request in
+/// capitals is none: in "Hide My Captions" every word says something.
+fn full_name(words: &[Lexeme]) -> bool {
+    use super::understand::{Known, known};
+    let like = |w: &Lexeme| {
+        let sign = |c: char| c.is_alphabetic() || ".-'".contains(c);
+        !w.quoted && w.raw.starts_with(char::is_uppercase) && w.raw.chars().all(sign)
+    };
+    // As typed: "Frenzo" is no slip of a word.
+    let says = |w: &Lexeme| {
+        let word = w.raw.to_lowercase();
+        known(&[Lexeme { word, ..w.clone() }]).0
+    };
+    let small = |w: &Lexeme| crate::hide::inside_name(&w.raw);
+    let [first, rest @ .., last] = words else {
+        return false;
+    };
+    let names = || words.iter().filter(|w| !small(w));
+    like(first)
+        && like(last)
+        && rest.iter().all(|w| small(w) || like(w))
+        && names().count() <= 4
+        && names().all(|w| says(w) != Known::Small || crate::hide::first_name(&w.raw))
+        && names().any(|w| {
+            says(w) == Known::Nothing
+                || crate::hide::first_name(&w.raw)
+                || crate::hide::initials(&w.raw)
+        })
 }
 
 /// The words and pictures on the video, as people call them and as `remove`, `move` and

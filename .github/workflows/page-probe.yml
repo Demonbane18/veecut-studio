@@ -1,0 +1,63 @@
+name: Windows page probe
+
+# Not for main. Covers a page of invented names on Windows and hands over the result.
+on:
+  push:
+    branches: [windows-page-probe-2]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      GGML_NATIVE: "OFF"
+      VEECUT_HOME: ${{ github.workspace }}/home
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: choco install ffmpeg --no-progress -y
+      - run: echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v1-any-cpu
+          shared-key: page-probe
+      - run: "cargo test --locked -p veecut-engine --lib -- --include-ignored hide::"
+      - run: cargo build --locked -p veecut --bin veecut
+      - run: |
+          pip install numpy pillow
+          cd probe
+          python make_video.py
+          New-Item -ItemType Directory -Force media | Out-Null
+          Copy-Item page.mp4 media/
+          $v = "$env:GITHUB_WORKSPACE/target/debug/veecut.exe"
+          & $v init ws
+          New-Item -ItemType Directory out | Out-Null
+          $groups = "blur the names", "hide the links", "hide the usernames", "hide the email addresses", "hide the phone numbers"
+          $asks = [ordered]@{
+            page = $groups + "hide Syra Velasco and Angela", "hide RJ V"
+            real = $groups + "hide RJ V", "hide Syra Velasco", "hide Maria dela Cruz", "hide RJ Tolentino", "hide J.R. Velasco", "hide Anna-Lyn Reyes"
+            short = "hide RJ V", "hide MJ C", "hide AJ T", "hide KC M", "hide TJ L"
+            faint = "blur the names", "hide Syra Velasco", "hide the email addresses", "hide the phone numbers"
+          }
+          foreach ($f in $asks.Keys) {
+            Copy-Item media/$f.mp4 ws/inbox/
+            cd ws
+            & $v edit inbox/$f.mp4 --kind vlog --aspect 16:9 --name $f | Out-Null
+            $p = (Get-ChildItem projects -Filter "$f-*")[0].Name
+            foreach ($q in $asks[$f]) {
+              "$f > $q"; $t = Measure-Command { & $v do $q -p $p 2>&1 | Where-Object { $_ -match "Covered|Not|rror" } | Out-Host }; "$([math]::Round($t.TotalSeconds, 1)) s"
+            }
+            Copy-Item projects/$p/project.json ../out/$f.json
+            Copy-Item projects/$p/.cache/text/*.gz ../out/$f-text.gz
+            cd ..
+          }
+          exit 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: page
+          path: probe/out

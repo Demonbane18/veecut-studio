@@ -2,7 +2,7 @@
 
 What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
-## [0.7.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.7.0) - 2027-01-02
+## [0.7.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.7.0) - 2027-01-03
 
 VeeCut can cover names and links on a screen recording, and its first cut of one is calmer if you like. Edits you made before open and look the same.
 

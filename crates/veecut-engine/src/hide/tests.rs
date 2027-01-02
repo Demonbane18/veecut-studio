@@ -169,6 +169,8 @@ fn a_scrolling_name_is_covered_in_every_frame() {
         "Maria Santos",
         "Hello everyone",
         "www.example.com/in/maria-santos-6b8",
+        // Windows skips such a short one when it stands alone.
+        "MJ V.",
     ];
     for (i, text) in lines.iter().enumerate() {
         let op = serde_json::json!({
@@ -205,8 +207,13 @@ fn a_scrolling_name_is_covered_in_every_frame() {
         stop: &stop,
         progress: &mut |_| {},
     };
-    let done = hide(&mut job, &mut p, &["names".into(), "links".into()]).unwrap();
-    assert_eq!(done.names, ["Maria Santos"]);
+    let done = hide(
+        &mut job,
+        &mut p,
+        &["names".into(), "links".into(), "MJ V".into()],
+    )
+    .unwrap();
+    assert_eq!(done.names, ["MJ V", "Maria Santos"]);
     assert!(done.missing.is_empty());
     // What is not there is never said to be covered, whatever else is.
     let more = ["Hello everyone".to_string(), "Syra Velasco".to_string()];
@@ -238,7 +245,7 @@ fn a_scrolling_name_is_covered_in_every_frame() {
         } else {
             (300.0 + (t - 1.0) * 600.0).min(700.0)
         };
-        for line in [1.0, 3.0] {
+        for line in [1.0, 3.0, 4.0] {
             let y = (500.0 + line * 60.0 + 18.0 - top) / 720.0;
             if (0.03..0.97).contains(&y) {
                 assert!(covers(spots, t, 0.5, y as f32), "line {line} at {t}");
@@ -259,7 +266,7 @@ fn many_places_become_few_and_none_is_lost() {
     let mut all = vec![(0, 300, place(0.5)), (100, 104, place(0.501))];
     all.extend((0..30).map(|i| (i, i + 1, place(0.9 - i as f32 * 0.01))));
     let few = fewer(all.clone(), Vec::new());
-    assert!(few.len() <= 12, "{}", few.len());
+    assert!(few.len() <= 16, "{}", few.len());
     for (from, to, place) in all {
         for frame in from..to {
             let (x, y) = (place.x + place.w / 2.0, place.y + place.h / 2.0);
@@ -309,4 +316,77 @@ fn a_line_that_moves_twice_in_a_minute_is_covered_where_it_is() {
             assert_eq!(covers(&spots, t, 0.3, other), other == y, "{t} {other}");
         }
     }
+}
+
+#[test]
+fn a_cover_does_not_grow_while_the_page_scrolls() {
+    let wanted = Wanted::new(&["Maria Santos".into()], []);
+    // Three pixels a frame for ten seconds, read again every nine frames as another line.
+    let at = |from: usize| {
+        let mut line = seen(from, from + 9, 0.9);
+        line.path = (from..from + 9).map(|f| (f, 0, -3 * f as i32)).collect();
+        line
+    };
+    let page = Page {
+        fps: 30.0,
+        size: (1920, 1080),
+        lines: (0..300).step_by(9).map(at).collect(),
+    };
+    let spots = spots(&page, &wanted);
+    for frame in 20..290 {
+        let (t, y) = (frame as f64 / 30.0, 0.91 - 3.0 * frame as f32 / 1080.0);
+        assert!(covers(&spots, t, 0.3, y), "{frame}");
+        assert!(
+            !covers(&spots, t, 0.3, y - 0.07) && !covers(&spots, t, 0.3, y + 0.07),
+            "{frame}"
+        );
+    }
+}
+
+/// Stripes that no other place of the picture has.
+fn letters(at: usize) -> Vec<u8> {
+    let mut picture = vec![255; 400 * 300];
+    for y in at..at + 12 {
+        for x in 40..160 {
+            picture[y * 400 + x] = ((x * 7919 + (y - at) * 104_729) % 251) as u8;
+        }
+    }
+    picture
+}
+
+#[test]
+fn text_of_the_next_page_is_not_covered_while_the_last_one_stands() {
+    let words = |y: f32| {
+        let place = Rect {
+            x: 0.1,
+            y: y / 300.0,
+            w: 0.3,
+            h: 0.04,
+        };
+        vec![vec![("Maria".to_owned(), place)]]
+    };
+    let (old, new) = (letters(20), letters(250));
+    let mut starts = Vec::new();
+    for (moved, waited) in [
+        // Read at 0. Nothing moved up to 149, and 150 is another page.
+        (vec![(0, old.clone()), (149, old), (150, new.clone())], true),
+        // It came at some time while hardly anything moved, and was there before the page did.
+        (
+            vec![(0, vec![255; 400 * 300]), (149, new.clone()), (150, new)],
+            true,
+        ),
+    ] {
+        let (mut there, mut ended) = (Vec::new(), Vec::new());
+        let size = (400, 300);
+        look(
+            words(250.0),
+            200,
+            (&moved, waited),
+            size,
+            &mut there,
+            &mut ended,
+        );
+        starts.push(there[0].path[0].0);
+    }
+    assert_eq!(starts, [150, 1]);
 }

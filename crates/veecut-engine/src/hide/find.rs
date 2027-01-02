@@ -16,8 +16,9 @@ static FIRST: LazyLock<HashSet<&str>> = LazyLock::new(|| {
 });
 static LINK: LazyLock<Regex> = LazyLock::new(|| {
     let sites = "com|net|org|io|ph|co|me|app|dev|ai|gg|ly";
+    // "example.comftn/maria" is a misread "example.com/in/maria".
     Regex::new(&format!(
-        r"(?i)://|\bwww\b|\b[\w-]+\.({sites})\b(/|$)|/in/|%2F"
+        r"(?i)://|\bwww\b|\b[\w-]+\.({sites})(\w{{0,3}}/|$)|/in/|%2F"
     ))
     .expect("valid")
 });
@@ -231,7 +232,13 @@ pub(super) fn maybe_names<'l>(
         let initial =
             |(word, _): &Word| capital(word) && word.ends_with('.') && word.chars().count() == 2;
         let maybe = match said {
-            [(one, _)] => line.len() == 1 && first_name(one) && !in_menu(one),
+            // "Mark", and "MJV." for "MJ V."
+            [(one, _)] => {
+                let short = one.strip_suffix('.').is_some_and(|one| {
+                    (2..=4).contains(&one.chars().count()) && one.chars().all(char::is_uppercase)
+                });
+                line.len() == 1 && (first_name(one) || short) && !in_menu(one)
+            }
             [(first, _), last] if initial(last) => capital(first) && !in_menu(first),
             _ => (2..=3).contains(&said.len()) && said.iter().all(like),
         };
@@ -270,8 +277,12 @@ impl Wanted {
         for group in &self.groups {
             match group.as_str() {
                 "names" => found.extend(names(line)),
-                "links" => found.extend(each(line, |word| LINK.is_match(word))),
-                "handles" => found.extend(each(line, |word| HANDLE.is_match(word))),
+                "links" => {
+                    found.extend(each(line, |word| LINK.is_match(word)).map(|at| tail(line, at)))
+                }
+                "handles" => {
+                    found.extend(each(line, |word| HANDLE.is_match(word)).map(|at| tail(line, at)))
+                }
                 "emails" => found.extend(each(line, |word| EMAIL.is_match(word))),
                 _ => found.extend(numbers(line)),
             }
@@ -287,6 +298,19 @@ fn each(line: &[Word], is: impl Fn(&str) -> bool) -> impl Iterator<Item = Range<
     (0..line.len())
         .filter(move |&i| is(&line[i].0))
         .map(|i| i..i + 1)
+}
+
+/// With the end of a link that was read as words of its own: "/in/maria-santos-l a2b".
+fn tail(line: &[Word], mut at: Range<usize>) -> Range<usize> {
+    while let Some((next, _)) = line.get(at.end) {
+        let on = |c: char| "-_=&?%".contains(c);
+        let code = next.contains(char::is_alphabetic) && next.contains(char::is_numeric);
+        if !(code || line[at.end - 1].0.ends_with(on) || next.starts_with(on)) {
+            break;
+        }
+        at.end += 1;
+    }
+    at
 }
 
 /// Phone numbers, whose parts are words of their own.
@@ -416,10 +440,12 @@ mod tests {
             line("Members"),
             line("SV V."),
             line("SV G"),
+            line("MJV."),
+            line("FAQ"),
         ];
         let maybe = maybe_names(lines.iter().map(Vec::as_slice));
         let maybe: Vec<_> = maybe.into_keys().collect();
-        assert_eq!(maybe, ["Mark", "SV V", "Syra Velasco"]);
+        assert_eq!(maybe, ["MJV", "Mark", "SV V", "Syra Velasco"]);
     }
 
     #[test]
@@ -431,6 +457,17 @@ mod tests {
                 "https://www.example.com/in/maria-1a2b",
             ),
             ("links", "example.ph/shop", "example.ph/shop"),
+            (
+                "links",
+                "to www.example.com/in/maria-santos-l a2b and on",
+                "www.example.com/in/maria-santos-l a2b",
+            ),
+            (
+                "links",
+                "vvww.example.comftn/maria-santos- la2b",
+                "vvww.example.comftn/maria-santos- la2b",
+            ),
+            ("handles", "@maria-santos- 7kQx said", "maria-santos- 7kQx"),
             ("handles", "Maria @maria-4kQx posted", "maria-4kQx"),
             (
                 "emails",

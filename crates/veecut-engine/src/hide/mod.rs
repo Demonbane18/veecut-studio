@@ -4,6 +4,7 @@
 //! project keeps the places by recording ([`Hidden`]), so they stay right through cuts, zooms and
 //! "cut less", and the renderer covers them before it does anything else with the picture.
 
+mod again;
 mod find;
 mod read;
 
@@ -67,6 +68,29 @@ impl Seen {
             (x as f32 / w as f32, y as f32 / h as f32),
         )
     }
+}
+
+/// How lines went from one frame to another, in pixels, and how many did: most of them first.
+type Ways = Vec<((i32, i32), usize)>;
+
+fn went(ways: &mut Ways, way: (i32, i32)) {
+    match ways.iter_mut().find(|(other, _)| *other == way) {
+        Some((_, lines)) => *lines += 1,
+        None => ways.push((way, 1)),
+    }
+    ways.sort_by_key(|(_, lines)| std::cmp::Reverse(*lines));
+}
+
+/// Whether nothing of it is in the picture.
+fn gone(place: Rect) -> bool {
+    place.x >= 1.0 || place.y >= 1.0 || place.x + place.w <= 0.0 || place.y + place.h <= 0.0
+}
+
+/// First those that tell best how a page moved: long ones, and no edge of the picture cuts them off.
+fn telling(seen: &Seen, size: (usize, usize), i: usize) -> (bool, u32) {
+    let place = seen.place_at(i, size);
+    let inside = (0.15..0.85).contains(&place.y);
+    (!inside, ((1.0 - place.w) * 1000.0) as u32)
 }
 
 fn moved(place: Rect, (x, y): (f32, f32)) -> Rect {
@@ -267,7 +291,10 @@ fn page(
         Page {
             fps: 1.0,
             size,
-            lines: read::lines(&picture, size)?.into_iter().map(seen).collect(),
+            lines: again::lines(&picture, size)?
+                .into_iter()
+                .map(seen)
+                .collect(),
         }
     } else {
         video(path, asset.duration, fps, stop, progress)?
@@ -286,7 +313,7 @@ fn page(
 fn kept(path: &Path, dir: &Path) -> Result<PathBuf> {
     use sha2::{Digest, Sha256};
     let meta = std::fs::metadata(path).with_context(|| format!("opening {}", path.display()))?;
-    let id = format!("4 {} {} {:?}", path.display(), meta.len(), meta.modified()?);
+    let id = format!("5 {} {} {:?}", path.display(), meta.len(), meta.modified()?);
     let id: String = Sha256::digest(id)
         .iter()
         .take(10)
@@ -351,6 +378,9 @@ fn stretch(
     let (mut ended, mut there): (Vec<Seen>, Vec<Seen>) = (Vec::new(), Vec::new());
     // The frames since the last read on which something moved, and that one first.
     let mut moved: Vec<(usize, Vec<u8>)> = Vec::new();
+    // The latest frame since then on which nothing had moved yet.
+    let mut still: Option<(usize, Vec<u8>)> = None;
+    let mut waited = false;
     for at in from..to {
         if stop.is_stopped() {
             bail!(STOPPED);
@@ -362,8 +392,14 @@ fn stretch(
             let other = changed(&frame, last, size);
             let calm = other == 0.0;
             if calm && moved.len() == 1 {
+                let (now, picture) = still.get_or_insert_with(|| (at, vec![0; frame.len()]));
+                *now = at;
+                picture.copy_from_slice(&frame);
                 continue;
             }
+            waited |= still.is_some();
+            moved.extend(still.take());
+            let (_, last) = moved.last().expect("there was one");
             // Once it is calm again, one look at what came.
             if !calm {
                 let (lost, scrolled) = follow(&mut there, at, (last, &frame), size);
@@ -373,9 +409,10 @@ fn stretch(
         }
         moved.push((at, frame.clone()));
         if read {
-            let lines = read::lines(&frame, size)?;
-            look(lines, at, to, &moved, size, &mut there, &mut ended);
+            let lines = again::lines(&frame, size)?;
+            look(lines, to, (&moved, waited), size, &mut there, &mut ended);
             moved = vec![moved.pop().expect("just pushed")];
+            waited = false;
         }
     }
     ended.extend(there);
@@ -383,18 +420,24 @@ fn stretch(
 }
 
 /// Takes what was read on the last frame of `moved`: lines that are there already go on, others end
-/// here, and new ones are followed back to where they came into the picture.
+/// here, and new ones are followed back to where they came into the picture. With `waited` nothing
+/// moved up to the second frame of `moved`.
 fn look(
     mut lines: Vec<Vec<Word>>,
-    at: usize,
     to: usize,
-    moved: &[(usize, Vec<u8>)],
+    (moved, waited): (&[(usize, Vec<u8>)], bool),
     size: (usize, usize),
     there: &mut Vec<Seen>,
     ended: &mut Vec<Seen>,
 ) {
+    let at = moved.last().expect("it was read").0;
     for mut seen in std::mem::take(there) {
         let place = seen.place_at(seen.path.len() - 1, size);
+        if gone(place) {
+            seen.to = at;
+            ended.push(seen);
+            continue;
+        }
         let same = |words: &Vec<Word>| {
             let now = around(words);
             let near = |a: f32, b: f32| (a - b).abs() < place.h * 0.4;
@@ -417,34 +460,54 @@ fn look(
             ended.push(seen);
         }
     }
-    for words in lines {
-        let mut seen = Seen {
-            to,
-            words,
-            path: vec![(at, 0, 0)],
-            lost: false,
-        };
-        let (mut x, mut y) = (0, 0);
-        for pair in moved.windows(2).rev() {
-            let step = seen.path[0];
-            let way = (step.1 - x, step.2 - y);
-            (x, y) = (step.1, step.2);
-            let found = shift(
-                seen.place_at(0, size),
-                (&pair[1].1, &pair[0].1),
-                size,
-                &[(0, 0), way],
-                size.1 / 3,
-            );
-            let Some((dx, dy)) = found else {
-                // It faded in, or came with a new page, some time after the last read.
-                seen.path[0].0 = moved[0].0 + 1;
-                break;
+    // New ones go back together, frame by frame: what most of them do is what the page did.
+    let new = lines.into_iter().map(|words| Seen {
+        to,
+        words,
+        path: vec![(at, 0, 0)],
+        lost: false,
+    });
+    let mut back: Vec<Seen> = new.collect();
+    let mut way = (0, 0);
+    for (i, pair) in moved.windows(2).enumerate().rev() {
+        let (before, now) = (&pair[0], &pair[1]);
+        let mut ways: Ways = vec![((0, 0), 0), (way, 0)];
+        for seen in there.iter() {
+            let mut steps = seen.path.iter().rev();
+            let Some(step) = steps.find(|step| step.0 <= now.0) else {
+                continue;
             };
-            seen.path.insert(0, (pair[0].0, x + dx, y + dy));
+            if let Some(last) = steps.next().filter(|_| step.0 == now.0) {
+                went(&mut ways, (last.1 - step.1, last.2 - step.2));
+            }
         }
-        there.push(seen);
+        back.sort_by_key(|seen| telling(seen, size, 0));
+        for mut seen in std::mem::take(&mut back) {
+            let (_, x, y) = seen.path[0];
+            let place = seen.place_at(0, size);
+            if gone(place) {
+                there.push(seen);
+                continue;
+            }
+            match shift(place, (&now.1, &before.1), size, &ways, size.1 / 3) {
+                Some((dx, dy)) => {
+                    went(&mut ways, (dx, dy));
+                    if (dx, dy) != (0, 0) {
+                        way = (dx, dy);
+                    }
+                    seen.path.insert(0, (before.0, x + dx, y + dy));
+                    back.push(seen);
+                }
+                None => {
+                    // It faded in, or came with a new page, some time after the last read. While
+                    // nothing moved it was not there, or it would be in the picture of that.
+                    seen.path[0].0 = moved[usize::from(waited && i > 0)].0 + 1;
+                    there.push(seen);
+                }
+            }
+        }
     }
+    there.append(&mut back);
 }
 
 /// Moves each line to where it is in the second frame. Returns how many are not there, and how many
@@ -456,9 +519,10 @@ fn follow(
     frames: (&[u8], &[u8]),
     size: (usize, usize),
 ) -> (usize, usize) {
-    let mut ways = vec![(0, 0)];
+    let mut ways: Ways = vec![((0, 0), 0)];
     // Most lines of a page move together: after a few have looked everywhere the others try that.
     let (mut lost, mut scrolled, mut searches) = (0, 0, 6);
+    there.sort_by_key(|seen| telling(seen, size, seen.path.len() - 1));
     for seen in there {
         if seen.lost {
             lost += 1;
@@ -466,16 +530,19 @@ fn follow(
         }
         let &(_, x, y) = seen.path.last().expect("it was seen");
         let place = seen.place_at(seen.path.len() - 1, size);
+        if gone(place) {
+            continue;
+        }
         let wide = if searches > 0 { size.1 / 3 } else { 3 };
         match shift(place, frames, size, &ways, wide) {
-            Some((0, 0)) => {}
+            Some((0, 0)) => went(&mut ways, (0, 0)),
             Some((dx, dy)) => {
                 scrolled += 1;
                 seen.path.push((at, x + dx, y + dy));
-                if !ways.contains(&(dx, dy)) {
+                if !ways.iter().any(|(way, _)| *way == (dx, dy)) {
                     searches -= i32::from(searches > 0);
-                    ways.push((dx, dy));
                 }
+                went(&mut ways, (dx, dy));
             }
             None => {
                 searches -= i32::from(searches > 0);
@@ -493,11 +560,13 @@ fn shift(
     place: Rect,
     (a, b): (&[u8], &[u8]),
     (w, h): (usize, usize),
-    ways: &[(i32, i32)],
+    ways: &Ways,
     wide: usize,
 ) -> Option<(i32, i32)> {
     /// The mean difference of a pixel up to which it is the same picture, encoded twice.
     const SAME: u32 = 9;
+    /// The least difference between ink and paper. An empty strip looks the same everywhere.
+    const INK: u8 = 30;
     let side = |from: f32, len: f32, full: usize| {
         let at = |v: f32| (v * full as f32).clamp(0.0, full as f32 - 1.0) as i32;
         (at(from), at(from + len))
@@ -515,30 +584,55 @@ fn shift(
         .collect();
     let other = |(dx, dy): (i32, i32), limit: u32| {
         let (mut sum, mut count) = (0, 0);
+        let (mut dark, mut light) = (u8::MAX, 0);
         for &(x, y, was) in &points {
             let (x, y) = (x + dx, y + dy);
             if (0..w as i32).contains(&x) && (0..h as i32).contains(&y) {
                 sum += u32::from(was.abs_diff(b[y as usize * w + x as usize]));
                 count += 1;
+                (dark, light) = (dark.min(was), light.max(was));
                 if sum > limit * points.len() as u32 {
                     return u32::MAX;
                 }
             }
         }
         // Out of the picture but for an edge
-        if count * 4 < points.len() as u32 {
+        if count * 4 < points.len() as u32 || light.saturating_sub(dark) < INK {
             u32::MAX
         } else {
             sum / count
         }
     };
     let fits = |way: &&(i32, i32)| other(**way, SAME) <= SAME;
-    if let Some(way) = ways.iter().find(fits) {
+    if let Some(way) = ways.iter().map(|(way, _)| way).find(fits) {
         return Some(*way);
     }
-    let base = ways.last().copied().unwrap_or_default();
+    // Where three lines went the same way, that is what the page did.
+    let page = ways
+        .iter()
+        .find(|(way, lines)| *way != (0, 0) && *lines > 2);
+    if let Some(&((dx, dy), _)) = page {
+        // A little blurred by its speed
+        if other((dx, dy), 2 * SAME) <= 2 * SAME {
+            return Some((dx, dy));
+        }
+        // It took its letters out of the picture. What looks like it in there is another one.
+        let there = points.iter().filter(|(x, y, _)| {
+            (0..w as i32).contains(&(x + dx)) && (0..h as i32).contains(&(y + dy))
+        });
+        let (mut count, mut dark, mut light) = (0, u8::MAX, 0);
+        for &(.., was) in there {
+            (count, dark, light) = (count + 1, dark.min(was), light.max(was));
+        }
+        if count * 4 < points.len() || light.saturating_sub(dark) < INK {
+            return Some((dx, dy));
+        }
+    }
+    let base = ways[0].0;
     let wide = wide as i32;
-    let near = (-wide..=wide).map(|dy| {
+    // A strip at the edge of the picture looks like many lines.
+    let whole = |dy: &i32| wide <= 3 || y0 + dy >= 0 && y1 + dy < h as i32;
+    let near = (-wide..=wide).filter(whole).map(|dy| {
         (
             base.0 * i32::from(wide <= 3),
             base.1 * i32::from(wide <= 3) + dy,
@@ -546,7 +640,7 @@ fn shift(
     });
     let best = near
         .map(|way| (other(way, SAME), way))
-        .min_by_key(|(other, _)| *other)?;
+        .min_by_key(|(other, way)| (*other, way.1.abs()))?;
     (best.0 <= SAME).then_some(best.1)
 }
 
@@ -594,12 +688,30 @@ fn around(words: &[Word]) -> Rect {
     })
 }
 
+/// From which frame to which, and where.
+type Stay = (usize, usize, Rect);
+
+/// How far the page went to get to each frame on which it moved: what most of its lines did.
+fn ways(page: &Page) -> BTreeMap<usize, (i32, i32)> {
+    let mut all: BTreeMap<usize, BTreeMap<(i32, i32), usize>> = BTreeMap::new();
+    for step in page.lines.iter().flat_map(|seen| seen.path.windows(2)) {
+        let way = (step[1].1 - step[0].1, step[1].2 - step[0].2);
+        *all.entry(step[1].0).or_default().entry(way).or_default() += 1;
+    }
+    let most = |ways: BTreeMap<(i32, i32), usize>| ways.into_iter().max_by_key(|(_, n)| *n);
+    all.into_iter()
+        .filter_map(|(frame, ways)| Some((frame, most(ways)?.0)))
+        .collect()
+}
+
 /// Where and when to cover what is `wanted` of a page.
 fn spots(page: &Page, wanted: &Wanted) -> Vec<Spot> {
     // By what they say, to follow each one where it moves.
-    let mut texts: BTreeMap<String, Vec<(usize, usize, Rect)>> = BTreeMap::new();
+    let mut texts: BTreeMap<String, (Vec<Stay>, Vec<(usize, Rect)>)> = BTreeMap::new();
+    let mut followed: Vec<Stay> = Vec::new();
     let fade = (FADE * page.fps) as usize;
     let mut rooms = Vec::new();
+    let ways = ways(page);
     for seen in &page.lines {
         for range in wanted.in_line(&seen.words) {
             let words = &seen.words[range];
@@ -614,48 +726,68 @@ fn spots(page: &Page, wanted: &Wanted) -> Vec<Spot> {
                 h: place.h + 2.0 * y,
             };
             let key = says.join(" ").to_lowercase();
-            let all = texts.entry(key).or_default();
+            let (ends, starts) = texts.entry(key).or_default();
             let (w, h) = (page.size.0 as f32, page.size.1 as f32);
-            if let [(from, ..), ..] = seen.path[..] {
+            let at = |(_, x, y): (usize, i32, i32)| moved(place, (x as f32 / w, y as f32 / h));
+            // Before it could be read it was already there: where it stands, or on its way to there.
+            let mut then = seen.path[0];
+            let before = then.0.saturating_sub(fade)..then.0;
+            if before.clone().any(|frame| ways.contains_key(&(frame + 1))) {
+                for frame in before.rev() {
+                    let (x, y) = ways.get(&(frame + 1)).copied().unwrap_or_default();
+                    then = (frame, then.1 - x, then.2 - y);
+                    rooms.push((frame, frame + 1, at(then)));
+                }
+            } else {
                 // It can slide into its place by a line while it fades in.
+                let place = at(then);
                 let room = Rect {
                     y: place.y - place.h,
                     h: place.h * 3.0,
                     ..place
                 };
-                rooms.push((from.saturating_sub(fade), from, room));
+                rooms.push((before.start, before.end, room));
             }
-            for (i, (from, x, y)) in seen.path.iter().enumerate() {
-                let to = seen.path.get(i + 1).map_or(seen.to, |step| step.0);
-                all.push((*from, to, moved(place, (*x as f32 / w, *y as f32 / h))));
+            for (i, step) in seen.path.iter().enumerate() {
+                let next = seen.path.get(i + 1);
+                let to = next.map_or(seen.to, |next| next.0);
+                let place = at(*step);
+                if let Some(next) = next {
+                    followed.push((step.0, to, place));
+                    // Blurred by its speed it is a little early in the new place, or late in the
+                    // old one. A bar over a long way would hide the page between them.
+                    let there = at(*next);
+                    if (there.y - place.y).abs() < place.h {
+                        followed.push((to.saturating_sub(1), to + 1, hull(place, there)));
+                    }
+                } else {
+                    ends.push((step.0, to, place));
+                }
+                if i == 0 {
+                    starts.push((step.0, place));
+                }
             }
         }
     }
     let gap = (GAP * page.fps) as usize;
-    let mut all: Vec<(usize, usize, Rect)> = Vec::new();
-    for mut places in texts.into_values() {
-        places.sort_by_key(|(from, ..)| *from);
+    let mut all = followed;
+    for (ends, starts) in texts.into_values() {
         // Where it was not read for a moment it was on its way from one place to the next.
-        for i in 0..places.len() {
-            let (from, to, place) = places[i];
+        for (from, to, place) in ends {
             // Farther than that it is the same words elsewhere.
-            let near = |(.., b): &&(usize, usize, Rect)| {
+            let near = |(_, b): &&(usize, Rect)| {
                 let far = 4.0 * place.h;
                 (b.x - place.x).abs() < far && (b.y - place.y).abs() < far
             };
-            let later = places[i + 1..]
-                .iter()
-                .take_while(|(from, ..)| *from <= to + gap);
             // The nearest: a page can have the same name on every line.
-            let way =
-                |(.., b): &&(usize, usize, Rect)| (b.x - place.x).abs() + (b.y - place.y).abs();
-            let next = later
-                .filter(|(next, ..)| *next >= to)
+            let way = |(_, b): &&(usize, Rect)| (b.x - place.x).abs() + (b.y - place.y).abs();
+            let next = starts
+                .iter()
+                .filter(|(next, _)| (to..=to + gap).contains(next))
                 .filter(near)
                 .min_by(|a, b| way(a).total_cmp(&way(b)));
             all.push((from, to, place));
-            // Blurred by its speed it is a little early in the new place, or late in the old one.
-            if let Some(&(next, _, there)) = next {
+            if let Some(&(next, there)) = next {
                 all.push((to.saturating_sub(1), next + 1, hull(place, there)));
             }
         }
@@ -663,7 +795,7 @@ fn spots(page: &Page, wanted: &Wanted) -> Vec<Spot> {
     let all = fewer(all, rooms);
     let second = |frame: usize| frame as f64 / page.fps;
     // A frame more on both sides: the edit can have another frame rate than the recording.
-    let spot = |(from, to, place): (usize, usize, Rect)| Spot {
+    let spot = |(from, to, place): Stay| Spot {
         from: second(from.saturating_sub(1)),
         to: second(to + 1),
         place,
@@ -671,14 +803,11 @@ fn spots(page: &Page, wanted: &Wanted) -> Vec<Spot> {
     all.into_iter().map(spot).collect()
 }
 
-/// The same places in fewer spots: what moves is taken three frames at a time, and places that lie
-/// on each other become one. Of `rooms`, before a text could be read, only those count where nothing was
+/// The same places in fewer spots: what moves slowly is taken some frames at a time, and places that
+/// lie on each other become one. Of `rooms`, before a text could be read, only those count where nothing was
 /// covered until then: elsewhere it is one that was read in another way.
-fn fewer(
-    all: Vec<(usize, usize, Rect)>,
-    rooms: Vec<(usize, usize, Rect)>,
-) -> Vec<(usize, usize, Rect)> {
-    const STEP: usize = 3;
+fn fewer(all: Vec<Stay>, rooms: Vec<Stay>) -> Vec<Stay> {
+    const TOGETHER: usize = 6;
     let near = |a: Rect, b: Rect| {
         let same = |a: f32, b: f32| (a - b).abs() < 0.003;
         same(a.x, b.x) && same(a.y, b.y) && same(a.w, b.w) && same(a.h, b.h)
@@ -696,16 +825,13 @@ fn fewer(
     };
     let mut covered: BTreeMap<usize, Vec<Rect>> = BTreeMap::new();
     for (from, to, place) in &all {
-        for slice in from / STEP..to.div_ceil(STEP) {
-            covered.entry(slice).or_default().push(*place);
+        for frame in *from..*to {
+            covered.entry(frame).or_default().push(*place);
         }
     }
-    let new = |(_, from, room): &(usize, usize, Rect)| {
+    let new = |(_, from, room): &Stay| {
         let (x, y) = (room.x + room.w / 2.0, room.y + room.h / 2.0);
-        let before = covered
-            .get(&(from / STEP).saturating_sub(1))
-            .into_iter()
-            .flatten();
+        let before = covered.get(&from.saturating_sub(1)).into_iter().flatten();
         let over = |r: &Rect| (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y);
         !before.into_iter().any(over)
     };
@@ -713,10 +839,12 @@ fn fewer(
     let (mut long, short): (Vec<_>, Vec<_>) =
         all.into_iter().partition(|(from, to, _)| to - from > 30);
     long.sort_by_key(|(from, ..)| *from);
-    let mut slices: BTreeMap<usize, Vec<Rect>> = BTreeMap::new();
-    for (from, to, mut place) in short {
-        for slice in from / STEP..to.max(from + 1).div_ceil(STEP) {
-            let places = slices.entry(slice).or_default();
+    let mut frames: BTreeMap<usize, Vec<Rect>> = BTreeMap::new();
+    for (from, to, place) in short {
+        for frame in from..to.max(from + 1) {
+            // Each time from its own place: what it was joined with has gone on since.
+            let mut place = place;
+            let places = frames.entry(frame).or_default();
             while let Some(i) = places.iter().position(|other| over(*other, place)) {
                 place = hull(place, places.swap_remove(i));
             }
@@ -724,16 +852,16 @@ fn fewer(
         }
     }
     let mut done = long.clone();
-    let mut open: Vec<(usize, usize, Rect)> = Vec::new();
-    for (slice, places) in slices {
-        let (from, to) = (slice * STEP, (slice + 1) * STEP);
+    let mut open: Vec<Stay> = Vec::new();
+    let size = |r: Rect| r.w * r.h;
+    for (from, places) in frames {
+        let to = from + 1;
         let (on, ended): (Vec<_>, Vec<_>) = open.into_iter().partition(|(_, end, _)| *end >= from);
         done.extend(ended);
         open = on;
         for place in places {
-            let held = |(start, end, other): &(usize, usize, Rect)| {
-                *start <= from && *end >= to && inside(place, *other)
-            };
+            let held =
+                |(start, end, other): &Stay| *start <= from && *end >= to && inside(place, *other);
             if long
                 .iter()
                 .take_while(|(start, ..)| *start <= from)
@@ -741,10 +869,12 @@ fn fewer(
             {
                 continue;
             }
-            match open
-                .iter_mut()
-                .find(|(_, end, other)| *end == from && near(*other, place))
-            {
+            match open.iter_mut().find(|(start, end, other)| {
+                let slow = to - start <= TOGETHER
+                    && over(*other, place)
+                    && size(hull(*other, place)) < 1.6 * size(place);
+                *end == from && (near(*other, place) || slow)
+            }) {
                 Some(same) => (same.1, same.2) = (to, hull(same.2, place)),
                 None => open.push((from, to, place)),
             }

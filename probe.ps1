@@ -27,8 +27,8 @@ foreach ($flip in $false, $true) { foreach ($scale in 1.0, 1.33, 1.5, 2.0, 2.5, 
   foreach ($top in 0, 300, 700, 1100, 1700, 2250, 2900, 3400, 4000, 4400, 4920) {
     $w = [int](1920 * $scale); $h = [int](1080 * $scale)
     $bytes = [Pic]::Grey($page, $top, $w, $h, $flip)
-    $writer = New-Object Windows.Storage.Streams.DataWriter; $writer.WriteBytes($bytes)
-    $bmp = [Windows.Graphics.Imaging.SoftwareBitmap]::CreateCopyFromBuffer($writer.DetachBuffer(), [Windows.Graphics.Imaging.BitmapPixelFormat]::Gray8, $w, $h)
+    $buffer = [System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions]::AsBuffer($bytes)
+    $bmp = [Windows.Graphics.Imaging.SoftwareBitmap]::CreateCopyFromBuffer($buffer, [Windows.Graphics.Imaging.BitmapPixelFormat]::Gray8, $w, $h)
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $r = Await ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult]); $ms += $sw.ElapsedMilliseconds
     $lines = @($r.Lines | ForEach-Object { , @($_.Words | ForEach-Object { , @($_.Text, [math]::Round($_.BoundingRect.X / $scale, 1), [math]::Round($_.BoundingRect.Y / $scale, 1), [math]::Round($_.BoundingRect.Width / $scale, 1), [math]::Round($_.BoundingRect.Height / $scale, 1)) }) })
